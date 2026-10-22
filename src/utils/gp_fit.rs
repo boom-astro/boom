@@ -136,7 +136,9 @@ type Field = (&'static str, fn(&BandFeatures) -> Option<f64>);
 /// key is written, null where a band has no value, so the schema is fixed.
 ///
 /// The reduced χ² is over the detections left after outlier clipping, with the
-/// GP's effective number of parameters taken off the degrees of freedom.
+/// GP's effective number of parameters taken off the degrees of freedom. It is
+/// null unless some band has features, so it never rates a fit with nothing
+/// to report.
 fn to_document(quality: &FitQuality, features: &[BandFeatures]) -> Document {
     let fields: [Field; 10] = [
         ("peak_jd", |f| f.peak_time),
@@ -154,11 +156,14 @@ fn to_document(quality: &FitQuality, features: &[BandFeatures]) -> Document {
         .iter()
         .map(|band| features.iter().find(|f| f.band == *band))
         .collect();
+    // Every other feature of a band is null when its peak is.
+    let any_features = per_band.iter().flatten().any(|f| f.peak_mag.is_some());
 
     let mut doc = doc! {
         // "chi2": quality.chi2,
         // "dof": quality.dof,
-        "reduced_chi2": quality.reduced_chi2,
+        // "reduced_chi2": quality.reduced_chi2,
+        "reduced_chi2": any_features.then_some(quality.reduced_chi2),
     };
     for (name, value) in fields {
         for (band, f) in BANDS.iter().zip(&per_band) {
@@ -347,6 +352,30 @@ mod tests {
         // No i-band data: counted as zero, every value null.
         assert_eq!(doc.get_i32("n_detections_i"), Ok(0));
         assert_eq!(doc.get("peak_mag_i"), Some(&Bson::Null));
+    }
+
+    // Still brightening, so no band has a peak inside its data.
+    #[test]
+    fn a_fit_without_features_reports_no_chi2() {
+        let config = gp_config();
+        let rising: Vec<GpPoint> = (0..8)
+            .flat_map(|d| {
+                let mag = 19.5 - 0.25 * d as f64;
+                [
+                    detection(d as f64, mag, Band::G),
+                    detection(d as f64 + 0.1, mag + 0.1, Band::R),
+                ]
+            })
+            .collect();
+        let doc = fit(&observations(rising, &config), &config).expect("fittable");
+
+        assert_eq!(doc.get("reduced_chi2"), Some(&Bson::Null), "{doc}");
+        assert_eq!(doc.get("peak_mag_r"), Some(&Bson::Null), "{doc}");
+        assert_eq!(
+            doc.get_i32("n_detections_r"),
+            Ok(8),
+            "fitted, so still counted"
+        );
     }
 
     #[test]
