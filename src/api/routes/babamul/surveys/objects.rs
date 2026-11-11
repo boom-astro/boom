@@ -288,11 +288,18 @@ pub async fn get_object(
                 Err(response) => return response,
             };
             let position = aux_entry.coordinates.get_radec();
-            let nearest_lsst =
-                match nearest_aux::<LsstObject>(&db, &survey, &Survey::Lsst, position).await {
-                    Ok(entry) => entry,
-                    Err(response) => return response,
-                };
+            let nearest_lsst = match nearest_aux::<LsstObject>(
+                &db,
+                &survey,
+                &Survey::Lsst,
+                position,
+                &ztf_programids,
+            )
+            .await
+            {
+                Ok(entry) => entry,
+                Err(response) => return response,
+            };
 
             let tns_photometry = tns_photometry_of(&db, aux_entry.cross_matches.as_ref()).await;
             let obj = ZtfObj {
@@ -337,11 +344,18 @@ pub async fn get_object(
                 Err(response) => return response,
             };
             let position = aux_entry.coordinates.get_radec();
-            let nearest_ztf =
-                match nearest_aux::<ZtfObject>(&db, &survey, &Survey::Ztf, position).await {
-                    Ok(entry) => entry,
-                    Err(response) => return response,
-                };
+            let nearest_ztf = match nearest_aux::<ZtfObject>(
+                &db,
+                &survey,
+                &Survey::Ztf,
+                position,
+                &ztf_programids,
+            )
+            .await
+            {
+                Ok(entry) => entry,
+                Err(response) => return response,
+            };
 
             let tns_photometry = tns_photometry_of(&db, aux_entry.cross_matches.as_ref()).await;
             let obj = LsstObj {
@@ -480,22 +494,41 @@ where
     }
 }
 
+/// Private ZTF programs share the aux collection, so a ZTF object is listed only
+/// once it has a detection in one of the user's programids.
+fn visible_objects(
+    survey: &Survey,
+    mut filter: mongodb::bson::Document,
+    ztf_programids: &[i32],
+) -> mongodb::bson::Document {
+    if *survey == Survey::Ztf {
+        filter.insert("prv_candidates.programid", doc! { "$in": ztf_programids });
+    }
+    filter
+}
+
 async fn nearest_aux<T>(
     db: &Database,
     survey: &Survey,
     other: &Survey,
     (ra, dec): (f64, f64),
+    ztf_programids: &[i32],
 ) -> Result<Option<T>, HttpResponse>
 where
     T: serde::de::DeserializeOwned + Send + Sync,
 {
-    db.collection::<T>(&format!("{}_alerts_aux", other))
-        .find_one(doc! {
+    let filter = visible_objects(
+        other,
+        doc! {
             "coordinates.radec_geojson": {
                 "$nearSphere": [ra - 180.0, dec],
                 "$maxDistance": xmatch_radius(survey, other),
             },
-        })
+        },
+        ztf_programids,
+    );
+    db.collection::<T>(&format!("{}_alerts_aux", other))
+        .find_one(filter)
         .await
         .map_err(|error| {
             response::internal_error(&format!(
@@ -548,8 +581,10 @@ async fn ground_survey_matches(
     position: (f64, f64),
     ztf_programids: &[i32],
 ) -> Result<GroundSurveyMatches, HttpResponse> {
-    let nearest_ztf = nearest_aux::<ZtfObject>(db, survey, &Survey::Ztf, position).await?;
-    let nearest_lsst = nearest_aux::<LsstObject>(db, survey, &Survey::Lsst, position).await?;
+    let nearest_ztf =
+        nearest_aux::<ZtfObject>(db, survey, &Survey::Ztf, position, ztf_programids).await?;
+    let nearest_lsst =
+        nearest_aux::<LsstObject>(db, survey, &Survey::Lsst, position, ztf_programids).await?;
     Ok(GroundSurveyMatches {
         ztf: nearest_ztf.map(|ztf_obj| ztf_match(ztf_obj, position, ztf_programids)),
         lsst: nearest_lsst.map(|lsst_obj| lsst_match(lsst_obj, position)),
@@ -716,6 +751,7 @@ pub async fn get_objects(
     let Some(current_user) = current_user else {
         return HttpResponse::Unauthorized().body("Unauthorized");
     };
+    let ztf_programids = current_user.ztf_programids();
 
     let limit = if query.limit < 1 || query.limit > 100 {
         return response::bad_request("Limit must be between 1 and 100");
@@ -744,9 +780,11 @@ pub async fn get_objects(
         }
 
         let collection = db.collection::<ObjectMini>(&format!("{}_alerts_aux", survey));
-        let filter = doc! {
-            "_id": { "$regex": format!("^{}", normalized_id) }
-        };
+        let filter = visible_objects(
+            &survey,
+            doc! { "_id": { "$regex": format!("^{}", normalized_id) } },
+            &ztf_programids,
+        );
 
         match collection
             .find(filter)
@@ -819,7 +857,8 @@ pub async fn get_objects(
             .filter(|survey| current_user.survey_access(survey).is_ok())
         {
             let collection = db.collection::<ObjectMini>(&format!("{}_alerts_aux", survey));
-            match collection.find(near_filter.clone()).limit(limit).await {
+            let filter = visible_objects(&survey, near_filter.clone(), &ztf_programids);
+            match collection.find(filter).limit(limit).await {
                 Ok(mut cursor) => {
                     while let Ok(Some(obj)) = cursor.try_next().await {
                         let (obj_ra, obj_dec) = obj.coordinates.get_radec();
@@ -909,6 +948,7 @@ pub async fn cone_search_objects(
     if let Err(response) = current_user.survey_access(&survey) {
         return response;
     }
+    let ztf_programids = current_user.ztf_programids();
     let collection = db.collection::<ObjectMini>(&format!("{}_alerts_aux", survey));
     for (object_name, radec) in coordinates {
         if radec.len() != 2 {
@@ -932,16 +972,20 @@ pub async fn cone_search_objects(
                 object_name
             ));
         }
-        let filter = doc! {
-            "coordinates.radec_geojson": {
-                "$geoWithin": {
-                    "$centerSphere": [
-                        [ra - 180.0, dec],
-                        radius_radians
-                    ]
+        let filter = visible_objects(
+            &survey,
+            doc! {
+                "coordinates.radec_geojson": {
+                    "$geoWithin": {
+                        "$centerSphere": [
+                            [ra - 180.0, dec],
+                            radius_radians
+                        ]
+                    }
                 }
-            }
-        };
+            },
+            &ztf_programids,
+        );
 
         match collection.find(filter).await {
             Ok(mut cursor) => {
