@@ -1056,22 +1056,19 @@ async fn stamp(
 pub async fn delete_track(
     db: &mongodb::Database,
     track: &StoredTrack,
-) -> Result<u64, mongodb::error::Error> {
-    let mut unstamped = 0;
+) -> Result<(), mongodb::error::Error> {
     for (survey, ids) in alerts_by_survey(&track.member_keys()) {
-        unstamped += db
-            .collection::<Document>(&format!("{survey}_alerts"))
+        db.collection::<Document>(&format!("{survey}_alerts"))
             .update_many(
                 doc! { "_id": { "$in": ids }, "track.id": &track.id },
                 doc! { "$unset": { "track": "" } },
             )
-            .await?
-            .modified_count;
+            .await?;
     }
     db.collection::<Document>(TRACKS_COLLECTION)
         .delete_one(doc! { "_id": &track.id })
         .await?;
-    Ok(unstamped)
+    Ok(())
 }
 
 /// One track by id, which is how a consumer reaches the epochs the alert block
