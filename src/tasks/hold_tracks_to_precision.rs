@@ -1,0 +1,428 @@
+use super::context::TaskContext;
+use super::ledger::{MutationTarget, Operation};
+use super::TaskError;
+use crate::utils::discovery::{
+    fails_two_night_rule, held_to_precision, hold_to_precision, load_positions, with_mag_spread,
+};
+use crate::utils::heliolinc::LinkConfig;
+use crate::utils::linking::{Detection, TrackletConfig};
+use crate::utils::tracks::{
+    acquire_lock, commit_upsert, delete_track, detection_id, release_lock, renew_lock,
+    stamp_members, Member, StoredTrack, TracksLock, UpsertPlan, COUNTERS_COLLECTION,
+    LOCK_RENEW_EVERY, TRACKS_COLLECTION,
+};
+use futures::TryStreamExt;
+use mongodb::bson::{doc, Document};
+use mongodb::Database;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
+use utoipa::ToSchema;
+
+pub const TASK_TYPE: &str = "hold_tracks_to_precision";
+
+const MAX_BATCH_SIZE: usize = 1_000;
+const LOCK_RETRY: Duration = Duration::from_secs(30);
+
+fn default_batch_size() -> usize {
+    100
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct HoldTracksToPrecisionParams {
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Start after this track id, e.g. the one a canceled run stopped at.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// Tracks checked per hold of the tracks lock.
+    #[serde(default = "default_batch_size")]
+    pub batch_size: usize,
+}
+
+impl HoldTracksToPrecisionParams {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.batch_size == 0 || self.batch_size > MAX_BATCH_SIZE {
+            return Err(format!("batch_size must be between 1 and {MAX_BATCH_SIZE}"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Counts {
+    unchanged: u64,
+    not_checked: u64,
+    cleaned: u64,
+    deleted: u64,
+    detections_dropped: u64,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Pass {
+    last_id: Option<String>,
+    tracks: u64,
+    by_survey: BTreeMap<String, Counts>,
+    missing_alerts: u64,
+    unreadable: u64,
+    failed: u64,
+}
+
+impl Pass {
+    fn total(&self, field: fn(&Counts) -> u64) -> u64 {
+        self.by_survey.values().map(field).sum()
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "{} cleaned, {} deleted",
+            self.total(|c| c.cleaned),
+            self.total(|c| c.deleted)
+        )
+    }
+}
+
+enum Outcome {
+    MissingAlerts,
+    NotChecked,
+    Unchanged,
+    Cleaned(UpsertPlan),
+    Deleted(&'static str),
+}
+
+fn failed(e: impl std::fmt::Display) -> TaskError {
+    TaskError::Failed(e.to_string())
+}
+
+fn after(last_id: &Option<String>) -> Document {
+    match last_id {
+        Some(id) => doc! { "_id": { "$gt": id } },
+        None => doc! {},
+    }
+}
+
+fn surveys_of(members: &[Member]) -> String {
+    let mut surveys: Vec<&str> = members.iter().map(|(survey, _)| survey.as_str()).collect();
+    surveys.sort_unstable();
+    surveys.dedup();
+    surveys.join("+")
+}
+
+async fn vet(
+    db: &Database,
+    track: &StoredTrack,
+    positions: &HashMap<i64, Detection>,
+) -> Result<Outcome, mongodb::error::Error> {
+    let mut plan = UpsertPlan::from(track.clone());
+    let Some(epochs) = plan
+        .members
+        .iter()
+        .map(|(survey, id)| positions.get(&detection_id(survey, *id)).map(|d| d.jd))
+        .collect::<Option<Vec<f64>>>()
+    else {
+        return Ok(Outcome::MissingAlerts);
+    };
+    if plan.epochs.len() != plan.members.len() {
+        plan.epochs = epochs;
+    }
+    if !held_to_precision(&plan) {
+        return Ok(Outcome::NotChecked);
+    }
+    let run = HashMap::new();
+    let Some(plan) = hold_to_precision(db, plan, &run, positions).await? else {
+        return Ok(Outcome::Deleted(
+            "too many detections beyond their astrometric precision",
+        ));
+    };
+    if plan.dropped.is_empty() {
+        return Ok(Outcome::Unchanged);
+    }
+    let plan = with_mag_spread(db, plan, &run, positions).await?;
+    if !plan.meets(
+        TrackletConfig::default().min_detections,
+        LinkConfig::default().min_nights,
+    ) {
+        return Ok(Outcome::Deleted("too few detections or nights left"));
+    }
+    if fails_two_night_rule(&plan, plan.kind.as_deref()) {
+        return Ok(Outcome::Deleted(
+            "unidentified over two nights and failing the two-night rule",
+        ));
+    }
+    Ok(Outcome::Cleaned(plan))
+}
+
+async fn take_lock(ctx: &TaskContext, db: &Database) -> Result<TracksLock, TaskError> {
+    loop {
+        if let Some(lock) = acquire_lock(db).await.map_err(failed)? {
+            return Ok(lock);
+        }
+        if ctx.is_canceled() {
+            return Err(TaskError::Canceled);
+        }
+        tokio::time::sleep(LOCK_RETRY).await;
+    }
+}
+
+async fn apply(
+    ctx: &TaskContext,
+    db: &Database,
+    track: &StoredTrack,
+    outcome: Outcome,
+    dry_run: bool,
+    pass: &mut Pass,
+) {
+    let name = track.designation.as_deref().unwrap_or("unidentified");
+    let counts = pass
+        .by_survey
+        .entry(surveys_of(&track.member_keys()))
+        .or_default();
+    match outcome {
+        Outcome::MissingAlerts => {
+            counts.not_checked += 1;
+            pass.missing_alerts += 1;
+        }
+        Outcome::NotChecked => counts.not_checked += 1,
+        Outcome::Unchanged => counts.unchanged += 1,
+        Outcome::Cleaned(plan) => {
+            let dropped = plan.dropped.len() as u64;
+            ctx.info(format!(
+                "{} {} ({name}): {dropped} of {} detections off its orbit, residual {:.2}\" to {:.2}\"",
+                if dry_run { "would clean" } else { "cleaned" },
+                track.id,
+                track.n_detections,
+                track.bound_fit_residual_arcsec.unwrap_or(f64::NAN),
+                plan.bound_fit_residual_arcsec.unwrap_or(f64::NAN),
+            ));
+            if !dry_run {
+                let written = match commit_upsert(db, plan).await {
+                    Ok(up) => stamp_members(db, &up.track).await.map(|_| ()),
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = written {
+                    ctx.error(format!("could not clean {}: {e}", track.id));
+                    pass.failed += 1;
+                    return;
+                }
+            }
+            counts.cleaned += 1;
+            counts.detections_dropped += dropped;
+        }
+        Outcome::Deleted(reason) => {
+            ctx.info(format!(
+                "{} {} ({name}): {} detections over {} nights, {reason}",
+                if dry_run { "would delete" } else { "deleted" },
+                track.id,
+                track.n_detections,
+                track.n_nights,
+            ));
+            if !dry_run {
+                if let Err(e) = delete_track(db, track).await {
+                    ctx.error(format!("could not delete {}: {e}", track.id));
+                    pass.failed += 1;
+                    return;
+                }
+            }
+            counts.deleted += 1;
+        }
+    }
+}
+
+async fn check_batch(
+    ctx: &TaskContext,
+    db: &Database,
+    params: &HoldTracksToPrecisionParams,
+    lock: Option<&TracksLock>,
+    pass: &mut Pass,
+) -> Result<usize, TaskError> {
+    let docs: Vec<Document> = db
+        .collection::<Document>(TRACKS_COLLECTION)
+        .find(after(&pass.last_id))
+        .sort(doc! { "_id": 1 })
+        .limit(params.batch_size as i64)
+        .await
+        .map_err(failed)?
+        .try_collect()
+        .await
+        .map_err(failed)?;
+    let mut tracks = Vec::with_capacity(docs.len());
+    for doc in &docs {
+        match mongodb::bson::from_document::<StoredTrack>(doc.clone()) {
+            Ok(track) => tracks.push(track),
+            Err(e) => {
+                ctx.warn(format!("could not read track {:?}: {e}", doc.get("_id")));
+                pass.unreadable += 1;
+            }
+        }
+    }
+    let members: Vec<Member> = tracks.iter().flat_map(|t| t.member_keys()).collect();
+    let positions = load_positions(db, &members).await.map_err(failed)?;
+    let mut renewed = Instant::now();
+    for doc in &docs {
+        if ctx.is_canceled() {
+            return Err(TaskError::Canceled);
+        }
+        if let Some(lock) = lock {
+            if renewed.elapsed() >= LOCK_RENEW_EVERY {
+                if !renew_lock(db, lock).await.map_err(failed)? {
+                    return Err(failed("lost the tracks lock"));
+                }
+                renewed = Instant::now();
+            }
+        }
+        let id = doc.get_str("_id").map_err(failed)?.to_string();
+        if let Some(track) = tracks.iter().find(|t| t.id == id) {
+            match vet(db, track, &positions).await {
+                Ok(outcome) => apply(ctx, db, track, outcome, params.dry_run, pass).await,
+                Err(e) => {
+                    ctx.error(format!("could not check {id}: {e}"));
+                    pass.failed += 1;
+                }
+            }
+            pass.tracks += 1;
+        }
+        pass.last_id = Some(id);
+    }
+    Ok(docs.len())
+}
+
+pub async fn run(
+    ctx: &TaskContext,
+    params: HoldTracksToPrecisionParams,
+) -> Result<serde_json::Value, TaskError> {
+    let db = ctx.db();
+    let checkpoints = db.collection::<Document>(COUNTERS_COLLECTION);
+    let checkpoint_id = format!("{TASK_TYPE}:{}", ctx.task_id());
+    let resumed = checkpoints
+        .find_one(doc! { "_id": &checkpoint_id })
+        .await
+        .map_err(failed)?
+        .and_then(|d| d.get_document("pass").ok().cloned())
+        .and_then(|p| mongodb::bson::from_document::<Pass>(p).ok());
+    let mut pass = match resumed {
+        Some(pass) => {
+            ctx.info(format!(
+                "resuming after {}",
+                pass.last_id.as_deref().unwrap_or("the start")
+            ));
+            pass
+        }
+        None => Pass {
+            last_id: params.after.clone(),
+            ..Pass::default()
+        },
+    };
+    let remaining = db
+        .collection::<Document>(TRACKS_COLLECTION)
+        .count_documents(after(&pass.last_id))
+        .await
+        .map_err(failed)?;
+    let total = pass.tracks + remaining;
+    ctx.info(format!(
+        "{remaining} track(s) to check{}",
+        if params.dry_run {
+            ", dry run: nothing is written"
+        } else {
+            ""
+        }
+    ));
+
+    let outcome = loop {
+        let lock = if params.dry_run {
+            None
+        } else {
+            match take_lock(ctx, db).await {
+                Ok(lock) => Some(lock),
+                Err(e) => break Err(e),
+            }
+        };
+        let checked = check_batch(ctx, db, &params, lock.as_ref(), &mut pass).await;
+        if let Some(lock) = &lock {
+            if let Err(e) = release_lock(db, lock).await {
+                ctx.warn(format!("could not release the tracks lock: {e}"));
+            }
+        }
+        if !ctx.task_id().is_empty() {
+            let saved = mongodb::bson::to_document(&pass).map_err(failed)?;
+            checkpoints
+                .replace_one(
+                    doc! { "_id": &checkpoint_id },
+                    doc! { "_id": &checkpoint_id, "pass": saved },
+                )
+                .upsert(true)
+                .await
+                .map_err(failed)?;
+        }
+        match checked {
+            Ok(0) => break Ok(()),
+            Ok(_) => {
+                ctx.progress(pass.tracks, total.max(pass.tracks), pass.summary())
+                    .await
+            }
+            Err(e) => break Err(e),
+        }
+    };
+    // A deploy cancels the run and requeues it under the same id, which resumes from the checkpoint.
+    if !matches!(outcome, Err(TaskError::Canceled)) {
+        if let Err(e) = checkpoints.delete_one(doc! { "_id": &checkpoint_id }).await {
+            ctx.warn(format!("could not remove the checkpoint: {e}"));
+        }
+    }
+    if let Err(e) = outcome {
+        ctx.warn(format!(
+            "stopped after track {}; submit again with after set to it to check the rest",
+            pass.last_id.as_deref().unwrap_or("none")
+        ));
+        return Err(e);
+    }
+
+    let (cleaned, deleted) = (pass.total(|c| c.cleaned), pass.total(|c| c.deleted));
+    if !params.dry_run {
+        let target = MutationTarget {
+            database: db.name().to_string(),
+            collection: TRACKS_COLLECTION.to_string(),
+            catalog: None,
+            survey: None,
+        };
+        if cleaned > 0 {
+            ctx.record_mutation(
+                target.clone(),
+                Operation::Recompute,
+                doc! {
+                    "cleaned": cleaned as i64,
+                    "detections_dropped": pass.total(|c| c.detections_dropped) as i64,
+                },
+            )
+            .await;
+        }
+        if deleted > 0 {
+            ctx.record_mutation(
+                target,
+                Operation::Delete,
+                doc! { "deleted": deleted as i64 },
+            )
+            .await;
+        }
+    }
+    if pass.missing_alerts > 0 {
+        ctx.warn(format!(
+            "{} track(s) not checked: some of their alerts are gone",
+            pass.missing_alerts
+        ));
+    }
+    ctx.info(format!(
+        "{} track(s) checked, {}",
+        pass.tracks,
+        pass.summary()
+    ));
+
+    Ok(serde_json::json!({
+        "dry_run": params.dry_run,
+        "tracks": pass.tracks,
+        "by_survey": pass.by_survey,
+        "missing_alerts": pass.missing_alerts,
+        "unreadable": pass.unreadable,
+        "failed": pass.failed,
+        "last_id": pass.last_id,
+    }))
+}
