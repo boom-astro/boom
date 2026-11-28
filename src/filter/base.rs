@@ -1043,6 +1043,11 @@ pub async fn build_loaded_filters(
     Ok(filters)
 }
 
+/// The linker runs these: a track is stamped after its alerts were filtered.
+pub fn without_track_filters(filters: Vec<LoadedFilter>) -> Vec<LoadedFilter> {
+    filters.into_iter().filter(|f| !f.reads_track).collect()
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum FilterWorkerError {
     #[error("error from avro")]
