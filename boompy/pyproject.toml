@@ -8,6 +8,7 @@ dependencies = [
     # Reads the archives BOOM sources catalogs from, and converts the awkward
     # formats to parquet so Rust only ever reads one columnar format.
     "astropy>=6.0",
+    "astropy-healpix>=1.0",
     "lsdb>=0.6",
     "pandas>=2.0",
     "pyarrow>=17",

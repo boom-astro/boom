@@ -53,9 +53,10 @@ The cone importer fails when a bounded archive query reaches its row limit.
 
 ## Search for repeat radial velocities
 
-Scan a completed release manifest after backfill:
+Scan a completed release manifest after backfill.
 
 ```bash
+mkdir -p archival-spectra/scratch
 uv run python -m boompy.archival_spectra.search_archival_rv \
   --manifest archival-spectra/manifest.json \
   --scratch-dir archival-spectra/scratch \

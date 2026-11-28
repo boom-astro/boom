@@ -76,6 +76,24 @@ class FootprintTests(unittest.TestCase):
         self.assertEqual(fits_url, cas_url)
         self.assertIn("/spectro/apogee/", fits_url["url"])
 
+    def test_desi_cone_selects_matching_release_pixel(self):
+        cone = importer.Cone(132.825, 11.8, 0.01)
+        client = Mock()
+        with (
+            patch.object(
+                importer,
+                "desi_tilepix",
+                return_value={4298: {("main", "dark")}},
+            ),
+            patch.object(
+                importer, "desi_pixel", return_value=[{"_id": "desi:test"}]
+            ) as read_pixel,
+        ):
+            self.assertEqual(
+                list(importer.desi(client, cone)), [{"_id": "desi:test"}]
+            )
+        read_pixel.assert_called_once_with(client, cone, "main", "dark", 4298)
+
     def test_desi_mws_accepts_checksummed_empty_release_products(self):
         client = Mock()
         response = client.get.return_value

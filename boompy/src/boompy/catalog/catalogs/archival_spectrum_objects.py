@@ -1,4 +1,4 @@
-"""Local archival spectrum objects staged by boom-catalogs."""
+"""Read staged archival spectrum objects."""
 
 from pathlib import Path
 

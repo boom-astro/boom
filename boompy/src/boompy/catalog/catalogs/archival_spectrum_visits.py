@@ -1,4 +1,4 @@
-"""Local archival spectrum visits staged by boom-catalogs."""
+"""Read staged archival spectrum visits."""
 
 from pathlib import Path
 

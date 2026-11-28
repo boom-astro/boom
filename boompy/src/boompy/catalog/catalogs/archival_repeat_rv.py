@@ -1,4 +1,4 @@
-"""Stage the ranked repeat-RV output produced by boom-catalogs."""
+"""Stage ranked candidates from the archival RV workflow."""
 
 import os
 from pathlib import Path
