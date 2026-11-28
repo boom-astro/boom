@@ -19,7 +19,7 @@ import { toast } from "sonner";
 import { useAppStore } from "@/lib/store";
 import { SURVEY_COLORS } from "@/lib/constants";
 
-const SURVEY_ORDER = ["ztf", "lsst", "decam", "winter"] as const;
+const SURVEY_ORDER = ["ztf", "lsst", "decam", "winter", "askap"] as const;
 
 type Survey = (typeof SURVEY_ORDER)[number];
 
@@ -28,6 +28,7 @@ const chartConfig = {
   lsst: { label: "LSST", color: SURVEY_COLORS.lsst },
   decam: { label: "DECam", color: SURVEY_COLORS.decam },
   winter: { label: "WINTER", color: SURVEY_COLORS.winter },
+  askap: { label: "ASKAP", color: SURVEY_COLORS.askap },
 } satisfies ChartConfig;
 
 const FIRST_NIGHT = "2018-01-01";
@@ -40,6 +41,7 @@ const OBSERVATORIES: Record<Survey, string> = {
   lsst: "Cerro Pachón",
   decam: "Cerro Tololo",
   winter: "Palomar",
+  askap: "Murchison",
 };
 
 function nightConvention(surveys: readonly Survey[]): string {
@@ -111,7 +113,7 @@ function formatBytes(bytes: number | undefined): string {
   return `${val < 10 ? val.toFixed(1) : Math.round(val)} ${units[i]}`;
 }
 
-const ALERT_COLLECTION = /^(ZTF|LSST|DECAM|WINTER)_(.+)$/;
+const ALERT_COLLECTION = /^(ZTF|LSST|DECAM|WINTER|ASKAP)_(.+)$/;
 
 const isAlertCollection = (name: string) => ALERT_COLLECTION.test(name);
 
