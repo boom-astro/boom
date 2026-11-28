@@ -71,7 +71,7 @@ function LiveDot() {
 export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
   const [now, setNow] = useState(Date.now);
   const [width, setWidth] = useState(0);
-  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(ORDER));
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(ORDER.filter((id) => id !== "winter")));
   const [hover, setHover] = useState<{ slot: number; x: number; y: number; right: number | null } | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const axisRef = useRef<HTMLDivElement>(null);

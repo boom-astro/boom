@@ -193,7 +193,7 @@ function CollectionsCard({ title, description, collections, formatName, nameClas
 export default function Dashboard() {
   const todayUTC = formatDate(new Date());
 
-  const [surveys, setSurveys] = useState<Set<Survey>>(new Set(SURVEY_ORDER));
+  const [surveys, setSurveys] = useState<Set<Survey>>(() => new Set(SURVEY_ORDER.filter((s) => s !== "winter")));
   const [startDate, setStartDate] = useState(() => monthsBefore(todayUTC, 1));
   const [endDate, setEndDate] = useState(todayUTC);
   const [statsData, setStatsData] = useState<NightlyStat[]>([]);
