@@ -7,9 +7,9 @@ use crate::conf::AppConfig;
 use crate::enrichment::fetch_alerts;
 use crate::filter::{
     build_loaded_filters, record_filter_result, run_filter, uses_field_in_filter,
-    validate_filter_pipeline, watchlist_projections, Alert, Classification, Filter, FilterError,
-    FilterResults, FilterWorker, FilterWorkerError, LoadedFilter, Origin, Photometry,
-    SurveyMatches,
+    validate_filter_pipeline, watchlist_projections, without_track_filters, Alert, Classification,
+    Filter, FilterError, FilterResults, FilterWorker, FilterWorkerError, LoadedFilter, Origin,
+    Photometry, SurveyMatches,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
@@ -306,6 +306,7 @@ pub async fn build_winter_filter_pipeline(
                 "candidate": 1,
                 "properties": 1,
                 "coordinates": 1,
+                "track": 1,
             }
         },
     ];
@@ -363,13 +364,15 @@ impl FilterWorker for WinterFilterWorker {
         let output_topic = "WINTER_alerts_results".to_string();
 
         let watchlist_projections = watchlist_projections(&config, &Survey::Winter);
-        let filters = build_loaded_filters(
-            &filter_ids,
-            &Survey::Winter,
-            &filter_collection,
-            &watchlist_projections,
-        )
-        .await?;
+        let filters = without_track_filters(
+            build_loaded_filters(
+                &filter_ids,
+                &Survey::Winter,
+                &filter_collection,
+                &watchlist_projections,
+            )
+            .await?,
+        );
 
         Ok(WinterFilterWorker {
             alert_pipeline: create_winter_filter_alert_pipeline(),
@@ -386,13 +389,15 @@ impl FilterWorker for WinterFilterWorker {
 
     async fn refresh_filters(&mut self) -> Result<(), FilterWorkerError> {
         info!("refreshing WINTER filters from database");
-        self.filters = build_loaded_filters(
-            &self.filter_ids,
-            &Survey::Winter,
-            &self.filter_collection,
-            &self.watchlist_projections,
-        )
-        .await?;
+        self.filters = without_track_filters(
+            build_loaded_filters(
+                &self.filter_ids,
+                &Survey::Winter,
+                &self.filter_collection,
+                &self.watchlist_projections,
+            )
+            .await?,
+        );
         info!(
             "refreshed WINTER filters from database; now tracking {} filters",
             self.filters.len()
