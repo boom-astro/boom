@@ -35,6 +35,7 @@
   --color-lsst: var(--lsst);
   --color-decam: var(--decam);
   --color-winter: var(--winter);
+  --color-askap: var(--askap);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -83,6 +84,7 @@
   --lsst: oklch(0.745 0.14 166.64);
   --decam: oklch(0.6 0.2 303.9);
   --winter: oklch(0.62 0.2 16.439);
+  --askap: oklch(0.65 0.19 130);
 }
 
 .dark {
@@ -121,6 +123,7 @@
   --lsst: oklch(0.773 0.153 163.223);
   --decam: oklch(0.7 0.18 303.9);
   --winter: oklch(0.7 0.18 16.439);
+  --askap: oklch(0.75 0.18 130);
 }
 
 @layer base {
