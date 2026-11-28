@@ -27,7 +27,6 @@ const COVER_CELL = 2;
 const REPAINT_SIM_MS = 20_000;
 const DAYLIGHT_EDGES = [Math.sin(-16 * DEG), Math.sin(3 * DEG)] as const;
 const RINGS = 3;
-const MARKER_RADIUS = 7;
 const RING_PERIOD_MS = 2600;
 const FLOW_PX_PER_SECOND = 70;
 const FLOW_DOT_SPACING = 56;
@@ -56,7 +55,6 @@ const PALETTES = {
     terminator: "rgba(251, 191, 36, 0.45)",
     darkEdge: "rgba(129, 140, 248, 0.55)",
     markerEdge: "rgba(255, 255, 255, 0.9)",
-    markerHalo: "rgba(5, 8, 22, 0.85)",
     flow: "rgba(148, 163, 184, 0.45)",
   },
   light: {
@@ -71,7 +69,6 @@ const PALETTES = {
     terminator: "rgba(217, 119, 6, 0.6)",
     darkEdge: "rgba(129, 140, 248, 0.7)",
     markerEdge: "rgba(255, 255, 255, 0.95)",
-    markerHalo: "rgba(11, 20, 51, 0.8)",
     flow: "rgba(71, 85, 105, 0.4)",
   },
 };
@@ -622,33 +619,25 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
             ctx.strokeStyle = siteColors[k % siteColors.length];
             ctx.lineWidth = 1.5;
             ctx.beginPath();
-            ctx.arc(x, y, MARKER_RADIUS + 2 + phase * 30, 0, 2 * Math.PI);
+            ctx.arc(x, y, 6 + phase * 30, 0, 2 * Math.PI);
             ctx.stroke();
           }
         }
 
         ctx.globalAlpha = 1;
-        ctx.save();
-        ctx.shadowColor = siteColors[0];
-        ctx.shadowBlur = 14 * scene.dpr;
-        ctx.fillStyle = palette.markerHalo;
-        ctx.beginPath();
-        ctx.arc(x, y, MARKER_RADIUS + 3, 0, 2 * Math.PI);
-        ctx.fill();
-        ctx.restore();
         const slice = (2 * Math.PI) / siteColors.length;
         siteColors.forEach((color, k) => {
           ctx.fillStyle = color;
           ctx.beginPath();
           ctx.moveTo(x, y);
-          ctx.arc(x, y, MARKER_RADIUS, -Math.PI / 2 + k * slice, -Math.PI / 2 + (k + 1) * slice);
+          ctx.arc(x, y, 5, -Math.PI / 2 + k * slice, -Math.PI / 2 + (k + 1) * slice);
           ctx.closePath();
           ctx.fill();
         });
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 1.25;
         ctx.strokeStyle = palette.markerEdge;
         ctx.beginPath();
-        ctx.arc(x, y, MARKER_RADIUS + 1, 0, 2 * Math.PI);
+        ctx.arc(x, y, 5.5, 0, 2 * Math.PI);
         ctx.stroke();
       });
     }
