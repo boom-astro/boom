@@ -202,7 +202,7 @@ function CollectionsCard({ title, description, collections, formatName, nameClas
 export default function Dashboard() {
   const todayUTC = formatDate(new Date());
 
-  const [surveys, setSurveys] = useState<Set<Survey>>(() => new Set(SURVEY_ORDER.filter((s) => s !== "winter")));
+  const [surveys, setSurveys] = useState<Set<Survey>>(() => new Set(SURVEY_ORDER));
   const [startDate, setStartDate] = useState(() => monthsBefore(todayUTC, 1));
   const [endDate, setEndDate] = useState(todayUTC);
   const [statsData, setStatsData] = useState<NightlyStat[]>([]);
@@ -226,6 +226,11 @@ export default function Dashboard() {
   const [chartWidth, setChartWidth] = useState(0);
   const [now, setNow] = useState(Date.now);
   const isAdmin = useAppStore((s) => s.profile?.is_admin === true);
+  const privateKey = `babamul-dashboard-private:${useAppStore((s) => s.profile?.id) ?? "anonymous"}`;
+  const [privateChoices, setPrivateChoices] = useState<Record<string, boolean>>({});
+  const hasPrivateAccess = useAppStore((s) => s.profile?.is_admin === true || (s.profile?.acls?.length ?? 0) > 0);
+  const storedPrivate = localStorage.getItem(privateKey);
+  const showPrivate = privateChoices[privateKey] ?? (storedPrivate === null ? hasPrivateAccess : storedPrivate === "true");
   const [night, setNight] = useState<LiveNight>("current");
   const live = useLiveIngest(true, night);
 
@@ -267,8 +272,8 @@ export default function Dashboard() {
   }, []);
 
   const availableSurveys = useMemo(() =>
-      SURVEY_ORDER.filter((s) => statsData.some((d) => d[s] !== undefined)),
-    [statsData]);
+      SURVEY_ORDER.filter((s) => (showPrivate || s !== "winter") && statsData.some((d) => d[s] !== undefined)),
+    [statsData, showPrivate]);
 
   const shownSurveys = useMemo(() =>
       availableSurveys.filter((s) => surveys.has(s)),
@@ -279,9 +284,9 @@ export default function Dashboard() {
         date: d.date,
         windows: d.windows,
         ...Object.fromEntries(shownSurveys.map((s) => [s, d[s]])),
-        ...(shownSurveys.includes("ztf") ? { ztf_private: d.ztf_private } : {}),
+        ...(showPrivate && shownSurveys.includes("ztf") ? { ztf_private: d.ztf_private } : {}),
       }) as NightlyStat),
-    [statsData, shownSurveys]);
+    [statsData, shownSurveys, showPrivate]);
 
   const chartData = useMemo(() =>
       zoomSlice ? visibleData.slice(zoomSlice[0], zoomSlice[1] + 1) : visibleData,
@@ -337,8 +342,17 @@ export default function Dashboard() {
     [collections]);
 
   const alertCollections = useMemo(() =>
-      collections.filter((c) => isAlertCollection(c.name)),
-    [collections]);
+      collections.filter((c) => isAlertCollection(c.name) && (showPrivate || !c.name.startsWith("WINTER_"))),
+    [collections, showPrivate]);
+
+  const liveData = useMemo(() =>
+      showPrivate || !live.data ? live.data : { ...live.data, surveys: live.data.surveys.filter((s) => s.survey !== "winter") },
+    [live.data, showPrivate]);
+
+  function setShowPrivate(on: boolean) {
+    setPrivateChoices((choices) => ({ ...choices, [privateKey]: on }));
+    localStorage.setItem(privateKey, String(on));
+  }
 
   async function refreshCaches() {
     setRefreshing(true);
@@ -398,20 +412,31 @@ export default function Dashboard() {
     <div className="px-4 lg:px-6 space-y-4">
       <div className="flex items-center justify-between gap-4">
         <h1 className="text-2xl font-bold">Dashboard</h1>
-        {isLoggedIn && (
+        <div className="flex items-center gap-4">
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="outline" size="sm" onClick={refreshCaches} disabled={busy}>
-                <IconRefresh className={busy ? "animate-spin" : ""} />
-                Refresh
-              </Button>
+              <span className="flex items-center gap-2">
+                <Switch id="show-private" checked={showPrivate} onCheckedChange={setShowPrivate} />
+                <Label htmlFor="show-private" className="text-sm font-normal cursor-pointer">Private</Label>
+              </span>
             </TooltipTrigger>
-            <TooltipContent side="left" className="max-w-xs">
-              Drop the cached stats and recount the collections, the Kafka topics, and the displayed
-              nights{isAdmin ? "" : `, up to the last ${MAX_REFRESH_MONTHS} months`}.
-            </TooltipContent>
+            <TooltipContent side="bottom">Include private ZTF and WINTER alerts</TooltipContent>
           </Tooltip>
-        )}
+          {isLoggedIn && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="outline" size="sm" onClick={refreshCaches} disabled={busy}>
+                  <IconRefresh className={busy ? "animate-spin" : ""} />
+                  Refresh
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="left" className="max-w-xs">
+                Drop the cached stats and recount the collections, the Kafka topics, and the displayed
+                nights{isAdmin ? "" : `, up to the last ${MAX_REFRESH_MONTHS} months`}.
+              </TooltipContent>
+            </Tooltip>
+          )}
+        </div>
       </div>
       {visibleData.length > 0 ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -617,7 +642,7 @@ export default function Dashboard() {
           {live.error && <p className="text-sm text-destructive">{live.error}</p>}
         </CardHeader>
         <CardContent>
-          <LiveIngest data={live.data} />
+          <LiveIngest data={liveData} />
         </CardContent>
       </Card>
 
