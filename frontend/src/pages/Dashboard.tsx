@@ -25,6 +25,7 @@ type Survey = (typeof SURVEY_ORDER)[number];
 
 const chartConfig = {
   ztf: { label: "ZTF", color: SURVEY_COLORS.ztf },
+  ztf_private: { label: "ZTF private", color: `color-mix(in oklch, ${SURVEY_COLORS.ztf} 50%, white)` },
   lsst: { label: "LSST", color: SURVEY_COLORS.lsst },
   decam: { label: "DECam", color: SURVEY_COLORS.decam },
   winter: { label: "WINTER", color: SURVEY_COLORS.winter },
@@ -269,6 +270,7 @@ export default function Dashboard() {
         date: d.date,
         windows: d.windows,
         ...Object.fromEntries(shownSurveys.map((s) => [s, d[s]])),
+        ...(shownSurveys.includes("ztf") ? { ztf_private: d.ztf_private } : {}),
       }) as NightlyStat),
     [statsData, shownSurveys]);
 
@@ -313,7 +315,7 @@ export default function Dashboard() {
     let nights = 0;
     let peak: { date: string; total: number } | null = null;
     for (const d of visibleData) {
-      const n = SURVEY_ORDER.reduce((sum, s) => sum + (d[s] ?? 0), 0);
+      const n = SURVEY_ORDER.reduce((sum, s) => sum + (d[s] ?? 0), d.ztf_private ?? 0);
       total += n;
       if (n > 0) nights += 1;
       if (!peak || n > peak.total) peak = {date: d.date, total: n};
@@ -547,7 +549,10 @@ export default function Dashboard() {
                     />
                   }
                 />
-                {shownSurveys.map((s) => (
+                {shownSurveys.map((s) => s === "ztf" ? [
+                  <Bar key={s} dataKey={s} stackId={s} fill={`var(--color-${s})`}/>,
+                  <Bar key="ztf_private" dataKey="ztf_private" stackId={s} fill="var(--color-ztf_private)" radius={[2, 2, 0, 0]}/>,
+                ] : (
                   <Bar key={s} dataKey={s} fill={`var(--color-${s})`} radius={[2, 2, 0, 0]}/>
                 ))}
                 {nowX !== null && (
