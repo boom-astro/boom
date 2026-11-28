@@ -23,9 +23,18 @@ const SURVEY_ORDER = ["ztf", "lsst", "decam", "winter"] as const;
 
 type Survey = (typeof SURVEY_ORDER)[number];
 
+function PrivateHatchIcon() {
+  return (
+    <div
+      className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
+      style={{ background: `repeating-linear-gradient(-45deg, rgb(255 255 255 / 0.45) 0 1px, transparent 1px 3px), ${SURVEY_COLORS.ztf}` }}
+    />
+  );
+}
+
 const chartConfig = {
   ztf: { label: "ZTF", color: SURVEY_COLORS.ztf },
-  ztf_private: { label: "ZTF private", color: `color-mix(in oklch, ${SURVEY_COLORS.ztf} 50%, white)` },
+  ztf_private: { label: "ZTF private", icon: PrivateHatchIcon },
   lsst: { label: "LSST", color: SURVEY_COLORS.lsst },
   decam: { label: "DECam", color: SURVEY_COLORS.decam },
   winter: { label: "WINTER", color: SURVEY_COLORS.winter },
@@ -504,6 +513,12 @@ export default function Dashboard() {
                 onMouseLeave={zoomIntoSelection}
                 onDoubleClick={resetZoom}
               >
+                <defs>
+                  <pattern id="ztf-private-hatch" width={3} height={3} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                    <rect width={3} height={3} fill="var(--color-ztf)"/>
+                    <rect width={1} height={3} fill="white" fillOpacity={0.45}/>
+                  </pattern>
+                </defs>
                 <CartesianGrid vertical={false}/>
                 <XAxis
                   dataKey="date"
@@ -534,8 +549,12 @@ export default function Dashboard() {
                   tickFormatter={formatCount}
                 />
                 <ChartTooltip
-                  content={
+                  content={({ active, label, payload }) => (
                     <ChartTooltipContent
+                      active={active}
+                      label={label}
+                      payload={payload?.map((p) =>
+                        p.dataKey === "ztf" ? { ...p, value: p.payload.ztf + (p.payload.ztf_private ?? 0) } : p)}
                       labelFormatter={(_, payload) => {
                         const date: string | undefined = payload?.[0]?.payload?.date;
                         if (!date) return "";
@@ -547,11 +566,11 @@ export default function Dashboard() {
                         );
                       }}
                     />
-                  }
+                  )}
                 />
                 {shownSurveys.map((s) => s === "ztf" ? [
                   <Bar key={s} dataKey={s} stackId={s} fill={`var(--color-${s})`}/>,
-                  <Bar key="ztf_private" dataKey="ztf_private" stackId={s} fill="var(--color-ztf_private)" radius={[2, 2, 0, 0]}/>,
+                  <Bar key="ztf_private" dataKey="ztf_private" stackId={s} fill="url(#ztf-private-hatch)" radius={[2, 2, 0, 0]}/>,
                 ] : (
                   <Bar key={s} dataKey={s} fill={`var(--color-${s})`} radius={[2, 2, 0, 0]}/>
                 ))}
