@@ -12,9 +12,9 @@ use crate::filter::{
     add_decam_survey_match, build_decam_aux_data, build_loaded_filters, build_ztf_aux_data,
     decam_survey_match, insert_decam_aux_pipeline_if_needed, insert_ztf_aux_pipeline_if_needed,
     record_filter_result, run_filter, update_aliases_index_multiple, uses_field_in_filter,
-    validate_filter_pipeline, watchlist_projections, ztf_survey_match, Alert, AlertHostGalaxy,
-    Classification, DecamMatch, Filter, FilterError, FilterResults, FilterWorker,
-    FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatch, SurveyMatches,
+    validate_filter_pipeline, watchlist_projections, without_track_filters, ztf_survey_match,
+    Alert, AlertHostGalaxy, Classification, DecamMatch, Filter, FilterError, FilterResults,
+    FilterWorker, FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatch, SurveyMatches,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
@@ -170,6 +170,12 @@ pub struct LsstAlertForFilter {
     #[serde(default)]
     pub host_galaxy: Option<HostGalaxyAssociation>,
     pub survey_matches: Option<LsstOutputSurveyMatches>,
+}
+
+pub fn create_lsst_filter_alert_pipeline() -> Vec<Document> {
+    let mut pipeline = create_lsst_alert_pipeline();
+    add_decam_survey_match(&mut pipeline);
+    pipeline
 }
 
 /// Builds LSST Alert objects from the provided filter results and alert collection.
@@ -431,6 +437,7 @@ pub async fn build_lsst_filter_pipeline(
                 "ss_source": 1,
                 "properties": 1,
                 "coordinates": 1,
+                "track": 1,
                 // The threshold a forced epoch had to clear for `isdiffpos` and
                 // `snr_psf` to be set, so a filter can say so rather than
                 // hard-coding the number.
@@ -507,19 +514,18 @@ impl FilterWorker for LsstFilterWorker {
         let output_topic = "LSST_alerts_results".to_string();
 
         let watchlist_projections = watchlist_projections(&config, &Survey::Lsst);
-        let filters = build_loaded_filters(
-            &filter_ids,
-            &Survey::Lsst,
-            &filter_collection,
-            &watchlist_projections,
-        )
-        .await?;
-
-        let mut alert_pipeline = create_lsst_alert_pipeline();
-        add_decam_survey_match(&mut alert_pipeline);
+        let filters = without_track_filters(
+            build_loaded_filters(
+                &filter_ids,
+                &Survey::Lsst,
+                &filter_collection,
+                &watchlist_projections,
+            )
+            .await?,
+        );
 
         Ok(LsstFilterWorker {
-            alert_pipeline,
+            alert_pipeline: create_lsst_filter_alert_pipeline(),
             alert_collection,
             alert_cutout_storage,
             filter_collection,
@@ -533,13 +539,15 @@ impl FilterWorker for LsstFilterWorker {
 
     async fn refresh_filters(&mut self) -> Result<(), FilterWorkerError> {
         info!("refreshing LSST filters from database");
-        self.filters = build_loaded_filters(
-            &self.filter_ids,
-            &Survey::Lsst,
-            &self.filter_collection,
-            &self.watchlist_projections,
-        )
-        .await?;
+        self.filters = without_track_filters(
+            build_loaded_filters(
+                &self.filter_ids,
+                &Survey::Lsst,
+                &self.filter_collection,
+                &self.watchlist_projections,
+            )
+            .await?,
+        );
         info!(
             "refreshed LSST filters from database; now tracking {} filters",
             self.filters.len()

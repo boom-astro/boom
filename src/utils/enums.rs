@@ -32,6 +32,8 @@ pub enum Survey {
     Askap,
     #[serde(alias = "argus")]
     Argus,
+    #[serde(alias = "roman")]
+    Roman,
 }
 
 impl Survey {
@@ -43,11 +45,20 @@ impl Survey {
             Survey::Winter => "WINTER",
             Survey::Askap => "ASKAP",
             Survey::Argus => "ARGUS",
+            Survey::Roman => "ROMAN",
         }
     }
 
     pub fn alert_input_queue(&self) -> String {
         format!("{}_alerts_packets_queue", self)
+    }
+
+    pub fn enrichment_input_queue(&self) -> String {
+        format!("{}_alerts_enrichment_queue", self)
+    }
+
+    pub fn filter_input_queue(&self) -> String {
+        format!("{}_alerts_filter_queue", self)
     }
 
     fn observatory_timezone(&self) -> Tz {
@@ -56,6 +67,7 @@ impl Survey {
             Survey::Lsst | Survey::Decam => Tz::America__Santiago,
             Survey::Askap => Tz::Australia__Perth,
             Survey::Argus => Tz::America__Chicago,
+            Survey::Roman => Tz::UTC,
         }
     }
 

@@ -3,7 +3,8 @@ use crate::{
     conf::{self, AppConfig},
     filter::{
         build_argus_filter_pipeline, build_askap_filter_pipeline, build_decam_filter_pipeline,
-        build_lsst_filter_pipeline, build_winter_filter_pipeline, build_ztf_filter_pipeline,
+        build_lsst_filter_pipeline, build_roman_filter_pipeline, build_winter_filter_pipeline,
+        build_ztf_filter_pipeline,
     },
     scheduler::{count_filtered_alerts, record_kafka_alert_published, record_worker_retry},
     utils::{
@@ -14,12 +15,12 @@ use crate::{
         retry::{
             is_transient_redis_error, retry_transient, DEFAULT_BASE_BACKOFF, DEFAULT_MAX_RETRIES,
         },
-        worker::{should_terminate, WorkerCmd, WorkerQueues},
+        worker::{claim_batch, in_flight_queue_name, should_terminate, WorkerCmd, WorkerQueues},
     },
 };
 
 use std::time::{Duration, Instant};
-use std::{collections::HashMap, num::NonZero, sync::LazyLock};
+use std::{collections::HashMap, sync::LazyLock};
 
 use apache_avro::{serde_avro_bytes, Writer};
 use apache_avro::{AvroSchema, Schema};
@@ -440,6 +441,7 @@ fn candidate_fields(survey: &Survey) -> std::collections::HashSet<String> {
         Survey::Decam => crate::alert::DecamCandidate::get_schema(),
         Survey::Askap => crate::alert::AskapCandidate::get_schema(),
         Survey::Argus => return crate::alert::argus_candidate_fields(),
+        Survey::Roman => crate::alert::RomanCandidate::get_schema(),
     };
     match schema {
         Schema::Record(record) => record.fields.iter().map(|f| f.name.clone()).collect(),
@@ -878,6 +880,7 @@ pub async fn build_filter_pipeline(
         Survey::Winter => build_winter_filter_pipeline(pipeline, permissions).await?,
         Survey::Askap => build_askap_filter_pipeline(pipeline, permissions).await?,
         Survey::Argus => build_argus_filter_pipeline(pipeline, permissions).await?,
+        Survey::Roman => build_roman_filter_pipeline(pipeline, permissions).await?,
     };
     Ok(pipeline)
 }
@@ -1040,6 +1043,11 @@ pub async fn build_loaded_filters(
     Ok(filters)
 }
 
+/// The linker runs these: a track is stamped after its alerts were filtered.
+pub fn without_track_filters(filters: Vec<LoadedFilter>) -> Vec<LoadedFilter> {
+    filters.into_iter().filter(|f| !f.reads_track).collect()
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum FilterWorkerError {
     #[error("error from avro")]
@@ -1123,6 +1131,7 @@ pub async fn run_filter_worker<T: FilterWorker>(
     let output_topic = queues
         .output
         .unwrap_or_else(|| filter_worker.output_topic_name());
+    let in_flight_queue = in_flight_queue_name(&input_queue, &worker_id);
     let survey = input_queue
         .split('_')
         .next()
@@ -1211,18 +1220,12 @@ pub async fn run_filter_worker<T: FilterWorker>(
 
         ACTIVE.add(1, &active_attrs);
         let alerts: Vec<String> = match retry_transient(
-            "valkey_rpop",
+            "valkey_claim",
             DEFAULT_MAX_RETRIES,
             DEFAULT_BASE_BACKOFF,
             is_transient_redis_error,
-            || record_worker_retry("filter", &survey, "valkey_rpop"),
-            || {
-                // Clone the multiplexed connection so the future owns it rather
-                // than borrowing `con` through the FnMut closure.
-                let mut con = con.clone();
-                let key: &str = &input_queue;
-                async move { con.rpop::<&str, Vec<String>>(key, NonZero::new(1000)).await }
-            },
+            || record_worker_retry("filter", &survey, "valkey_claim"),
+            || claim_batch(&con, &input_queue, &in_flight_queue, 1000),
         )
         .await
         {
@@ -1330,6 +1333,21 @@ pub async fn run_filter_worker<T: FilterWorker>(
             return Err(error);
         }
 
+        retry_transient(
+            "valkey_del",
+            DEFAULT_MAX_RETRIES,
+            DEFAULT_BASE_BACKOFF,
+            is_transient_redis_error,
+            || record_worker_retry("filter", &survey, "valkey_del"),
+            || {
+                let mut con = con.clone();
+                let key: &str = &in_flight_queue;
+                async move { con.del::<&str, ()>(key).await }
+            },
+        )
+        .await
+        .inspect_err(|_| ACTIVE.add(-1, &active_attrs))?;
+
         ACTIVE.add(-1, &active_attrs);
     }
 
@@ -1400,6 +1418,7 @@ mod tests {
             posterior: 0.95,
             z: Some(0.009727),
             z_err: Some(0.000_01),
+            z_type: None,
             dist_mpc: Some(40.0),
             dist_mpc_method: Some("zIndependent".to_string()),
             a_arcsec: 60.0,

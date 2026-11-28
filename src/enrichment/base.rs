@@ -11,7 +11,7 @@ use crate::{
         retry::{
             is_transient_redis_error, retry_transient, DEFAULT_BASE_BACKOFF, DEFAULT_MAX_RETRIES,
         },
-        worker::{should_terminate, WorkerCmd, WorkerQueues},
+        worker::{claim_batch, in_flight_queue_name, should_terminate, WorkerCmd, WorkerQueues},
     },
 };
 
@@ -23,7 +23,6 @@ use opentelemetry::{
     metrics::{Counter, UpDownCounter},
     KeyValue,
 };
-use redis::AsyncCommands;
 use tokio::sync::mpsc;
 use tracing::{debug, instrument};
 use uuid::Uuid;
@@ -204,6 +203,7 @@ pub async fn run_enrichment_worker<T: EnrichmentWorker + Send>(
     let output_queue = queues
         .output
         .unwrap_or_else(|| enrichment_worker.output_queue_name());
+    let in_flight_queue = in_flight_queue_name(&input_queue, &worker_id);
     let survey = input_queue
         .split('_')
         .next()
@@ -257,16 +257,12 @@ pub async fn run_enrichment_worker<T: EnrichmentWorker + Send>(
 
         ACTIVE.add(1, &active_attrs);
         let candids: Vec<i64> = retry_transient(
-            "valkey_rpop",
+            "valkey_claim",
             DEFAULT_MAX_RETRIES,
             DEFAULT_BASE_BACKOFF,
             is_transient_redis_error,
-            || record_worker_retry("enrichment", &survey, "valkey_rpop"),
-            || {
-                let mut con = con.clone();
-                let key: &str = &input_queue;
-                async move { con.rpop::<&str, Vec<i64>>(key, Some(batch_size)).await }
-            },
+            || record_worker_retry("enrichment", &survey, "valkey_claim"),
+            || claim_batch(&con, &input_queue, &in_flight_queue, batch_size.get()),
         )
         .await
         .inspect_err(|_| {
@@ -294,14 +290,6 @@ pub async fn run_enrichment_worker<T: EnrichmentWorker + Send>(
             })?;
         ingest_stats::record_processed(&con, &stats_db, &survey, &candids).await;
 
-        if processed_alerts.is_empty() {
-            let attributes = &ok_attrs;
-            ACTIVE.add(-1, &active_attrs);
-            BATCH_PROCESSED.add(1, attributes);
-            ALERT_PROCESSED.add(candids.len() as u64, attributes);
-            count_enriched_alerts(candids.len());
-            continue;
-        }
         retry_transient(
             "valkey_lpush",
             DEFAULT_MAX_RETRIES,
@@ -310,9 +298,13 @@ pub async fn run_enrichment_worker<T: EnrichmentWorker + Send>(
             || record_worker_retry("enrichment", &survey, "valkey_lpush"),
             || {
                 let mut con = con.clone();
-                let key: &str = &output_queue;
-                let values: &Vec<String> = &processed_alerts;
-                async move { con.lpush::<&str, &Vec<String>, usize>(key, values).await }
+                let mut pipe = redis::pipe();
+                pipe.atomic();
+                if !processed_alerts.is_empty() {
+                    pipe.lpush(&output_queue, &processed_alerts).ignore();
+                }
+                pipe.del(&in_flight_queue).ignore();
+                async move { pipe.query_async::<()>(&mut con).await }
             },
         )
         .await

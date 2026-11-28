@@ -13,9 +13,9 @@ use crate::filter::{
     decam_survey_match, insert_decam_aux_pipeline_if_needed, insert_lsst_aux_pipeline_if_needed,
     lsst_survey_match, parse_programid_candid_tuple, record_filter_result, run_filter,
     update_aliases_index_multiple, uses_field_in_filter, validate_filter_pipeline,
-    watchlist_projections, Alert, AlertHostGalaxy, Classification, DecamMatch, Filter, FilterError,
-    FilterResults, FilterWorker, FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatch,
-    SurveyMatches,
+    watchlist_projections, without_track_filters, Alert, AlertHostGalaxy, Classification,
+    DecamMatch, Filter, FilterError, FilterResults, FilterWorker, FilterWorkerError, LoadedFilter,
+    Origin, Photometry, SurveyMatch, SurveyMatches,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
@@ -754,11 +754,6 @@ pub async fn build_ztf_filter_pipeline(
     }
 
     Ok(pipeline)
-}
-
-/// The linker runs these: a track is stamped after its alerts were filtered.
-fn without_track_filters(filters: Vec<LoadedFilter>) -> Vec<LoadedFilter> {
-    filters.into_iter().filter(|f| !f.reads_track).collect()
 }
 
 /// Where a filter must project `sso_history` for its geometry to be filled in.
