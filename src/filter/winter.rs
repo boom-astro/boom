@@ -306,6 +306,7 @@ pub async fn build_winter_filter_pipeline(
                 "candidate": 1,
                 "properties": 1,
                 "coordinates": 1,
+                "track": 1,
             }
         },
     ];

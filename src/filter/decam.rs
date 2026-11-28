@@ -551,6 +551,7 @@ pub async fn build_decam_filter_pipeline(
                 "candidate": 1,
                 "properties": 1,
                 "coordinates": 1,
+                "track": 1,
             }
         },
     ];
