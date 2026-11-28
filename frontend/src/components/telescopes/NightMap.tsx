@@ -624,7 +624,7 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
           }
         }
 
-        ctx.globalAlpha = intensity > 0 ? 1 : 0.55;
+        ctx.globalAlpha = 1;
         const slice = (2 * Math.PI) / siteColors.length;
         siteColors.forEach((color, k) => {
           ctx.fillStyle = color;
@@ -634,7 +634,6 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
           ctx.closePath();
           ctx.fill();
         });
-        ctx.globalAlpha = 1;
         ctx.lineWidth = 1.25;
         ctx.strokeStyle = palette.markerEdge;
         ctx.beginPath();

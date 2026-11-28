@@ -1,5 +1,6 @@
 import { type NightlyStat } from "@/lib/api";
 import { type Footprint } from "@/lib/coverage";
+import { ASKAP_FOOTPRINT } from "@/lib/footprints";
 
 export const NIGHT_COLOR = "var(--chart-1)";
 
@@ -79,6 +80,25 @@ export const SITES: Site[] = [
         color: "var(--decam)",
         extent: "δ < +32°",
         footprint: { decMax: 32 },
+      },
+    ],
+  },
+  {
+    id: "murchison",
+    name: "Murchison Observatory",
+    place: "Western Australia",
+    lat: -26.697,
+    lon: 116.631,
+    timeZone: "Australia/Perth",
+    telescopes: [
+      {
+        id: "askap",
+        name: "ASKAP",
+        survey: "Australian Square Kilometre Array Pathfinder",
+        instrument: "36 12-m radio dishes, 943 MHz",
+        color: "var(--askap)",
+        extent: "Five deep fields",
+        footprint: { raster: ASKAP_FOOTPRINT },
       },
     ],
   },

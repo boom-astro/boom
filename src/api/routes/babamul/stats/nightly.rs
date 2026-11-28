@@ -37,6 +37,8 @@ pub struct NightlyStat {
     pub decam: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub winter: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub askap: Option<u64>,
     /// The night of each requested survey, keyed like the counts.
     pub windows: BTreeMap<String, NightWindow>,
 }
@@ -85,7 +87,7 @@ fn cache_duration_secs(date: &NaiveDate, today: &NaiveDate) -> f64 {
 /// Get nightly alert counts for a date range.
 ///
 /// Returns the number of alerts processed per night (noon-to-noon JD window).
-/// Without the `survey` query parameter, returns stats for ZTF, LSST and DECam, plus
+/// Without the `survey` query parameter, returns stats for ZTF, LSST, DECam and ASKAP, plus
 /// WINTER for admins and users with the `winter` ACL.
 /// ZTF counts only include public alerts (programid = 1).
 /// Results are cached in MongoDB; cache lifetime grows with the age of the night.
@@ -111,7 +113,7 @@ pub async fn get_nightly_stats(
     db: web::Data<Database>,
 ) -> HttpResponse {
     let surveys: Vec<Survey> = query.survey.map(|s| vec![s.into()]).unwrap_or_else(|| {
-        let mut surveys = vec![Survey::Ztf, Survey::Lsst, Survey::Decam];
+        let mut surveys = vec![Survey::Ztf, Survey::Lsst, Survey::Decam, Survey::Askap];
         if current_user.is_some_and(|user| user.has_acl(BabamulAcl::Winter)) {
             surveys.push(Survey::Winter);
         }
@@ -272,6 +274,7 @@ pub async fn get_nightly_stats(
                 lsst: count(Survey::Lsst),
                 decam: count(Survey::Decam),
                 winter: count(Survey::Winter),
+                askap: count(Survey::Askap),
                 windows: surveys
                     .iter()
                     .map(|survey| {

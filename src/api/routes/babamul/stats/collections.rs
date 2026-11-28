@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use utoipa::ToSchema;
 
 /// Surveys whose alert collections are reported, and the collections each one owns.
-const ALERT_SURVEYS: [&str; 4] = ["ZTF", "LSST", "DECAM", "WINTER"];
+const ALERT_SURVEYS: [&str; 5] = ["ZTF", "LSST", "DECAM", "WINTER", "ASKAP"];
 const ALERT_COLLECTION_SUFFIXES: [&str; 3] = ["alerts", "alerts_aux", "alerts_cutouts"];
 
 pub(super) const COLLECTION_STATS_CACHE_KEY: &str = "collection_stats";
