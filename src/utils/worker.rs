@@ -1,5 +1,5 @@
 use config::Config;
-use redis::{aio::MultiplexedConnection, FromRedisValue, RedisResult, Script};
+use redis::{aio::MultiplexedConnection, AsyncCommands, FromRedisValue, RedisResult, Script};
 use std::{
     fmt,
     sync::{Arc, LazyLock, Mutex},
@@ -126,6 +126,31 @@ pub async fn claim_batch<T: FromRedisValue>(
         .arg(count)
         .invoke_async(&mut con)
         .await
+}
+
+pub async fn recover_in_flight_queues(
+    con: &mut MultiplexedConnection,
+    input_queue: &str,
+) -> RedisResult<usize> {
+    let mut keys = Vec::new();
+    {
+        let mut iter: redis::AsyncIter<String> =
+            con.scan_match(format!("{input_queue}_in_flight_*")).await?;
+        while let Some(key) = iter.next_item().await {
+            keys.push(key?);
+        }
+    }
+    let mut recovered = 0;
+    for key in keys {
+        loop {
+            let moved: redis::Value = con.rpoplpush(&key, input_queue).await?;
+            if matches!(moved, redis::Value::Nil) {
+                break;
+            }
+            recovered += 1;
+        }
+    }
+    Ok(recovered)
 }
 
 #[cfg(test)]
