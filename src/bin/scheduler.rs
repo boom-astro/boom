@@ -18,7 +18,7 @@ use boom::{
             metrics::init_metrics,
             tracing::init_tracing,
         },
-        worker::WorkerType,
+        worker::{recover_in_flight_queues, WorkerType},
     },
 };
 
@@ -427,6 +427,17 @@ async fn run(
     } else {
         vec![args.survey.alert_input_queue()]
     };
+    let in_flight_queues: Vec<String> = if args.survey == Survey::Argus {
+        ArgusLane::ALL
+            .iter()
+            .flat_map(|lane| [lane.enrichment_queue(), lane.filter_queue()])
+            .collect()
+    } else {
+        vec![
+            args.survey.enrichment_input_queue(),
+            args.survey.filter_input_queue(),
+        ]
+    };
 
     match config.build_redis().await {
         Ok(mut con) => {
@@ -440,6 +451,18 @@ async fn run(
                         )
                     }
                     Err(error) => log_error!(WARN, error, "failed to recover the alert temp queue"),
+                }
+            }
+            for queue in &in_flight_queues {
+                match recover_in_flight_queues(&mut con, queue).await {
+                    Ok(0) => {}
+                    Ok(recovered) => {
+                        warn!(
+                            recovered,
+                            queue, "requeued alerts left in flight by dead workers"
+                        )
+                    }
+                    Err(error) => log_error!(WARN, error, "failed to recover in-flight alerts"),
                 }
             }
         }
