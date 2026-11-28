@@ -241,8 +241,8 @@ nothing downstream could tell.
 
 ### Archival repeat radial velocities
 
-The `archival-repeat-rv` staged catalog ingests the ranked output from
-[`boom-catalogs`](https://github.com/boom-astro/boom-catalogs). Stage
+The `archival-repeat-rv` staged catalog ingests the ranked output from the
+[archival spectroscopy tools](archival-spectroscopy.md) in boompy. Stage
 `candidates-v1.jsonl.gz` at
 `<catalog data path>/staged/archival-repeat-rv/` and run the catalog ingest
 task. The archive-wide scan reads the completed LAMOST, SDSS, and DESI
@@ -622,9 +622,9 @@ re-ingest safe to repeat; they do not make it a way to refresh data. See
 
 ### Archival spectroscopy updates
 
-The `archival-spectrum-visits` and `archival-spectrum-objects` staged catalogs
-are produced by `export_archival_indices.py` in boom-catalogs. The two shard
-families are published under the same immutable revision directory in
+The [archival spectroscopy exporter](archival-spectroscopy.md#publish-archival-spectroscopy-indices)
+produces the `archival-spectrum-visits` and `archival-spectrum-objects` staged
+catalogs. It publishes both shard families under the same immutable revision directory in
 `staged/archival-spectroscopy/`. Run `catalog_ingest` for visits, then objects
 after the visits finish. New chunks resume alongside the prior collection
 contents. Rows use stable IDs and only a higher revision can replace an
