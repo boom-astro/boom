@@ -4,14 +4,13 @@ import { type Footprint } from "@/lib/coverage";
 export const NIGHT_COLOR = "var(--chart-1)";
 
 export type Telescope = {
-  id: Exclude<keyof NightlyStat, "date" | "windows">;
+  id: Exclude<keyof NightlyStat, "date" | "windows" | "ztf_private">;
   name: string;
   survey: string;
   instrument: string;
   color: string;
   extent: string;
   footprint: Footprint;
-  private?: boolean;
 };
 
 export type Site = {
@@ -50,7 +49,6 @@ export const SITES: Site[] = [
         color: "var(--winter)",
         extent: "δ > −31°",
         footprint: { decMin: -31 },
-        private: true,
       },
     ],
   },
