@@ -44,6 +44,7 @@ pub mod catalog_ingest;
 pub mod copy_cutouts;
 pub mod enrich_reprocess;
 pub mod export_catalog;
+pub mod hold_tracks_to_precision;
 pub mod link_tracks;
 pub mod migrate_fp_flux;
 pub mod migrate_snr;
@@ -105,6 +106,7 @@ pub enum TaskType {
     BackfillHostGalaxy,
     BackfillHpx,
     BackfillTrackElements,
+    HoldTracksToPrecision,
     PublishTracks,
     RepairPhotometry,
     ReprocessCrossmatch,
@@ -117,7 +119,7 @@ pub enum TaskType {
 }
 
 impl TaskType {
-    pub const ALL: [TaskType; 23] = [
+    pub const ALL: [TaskType; 24] = [
         Self::CatalogIngest,
         Self::StreamKowalskiAlerts,
         Self::CopyCutouts,
@@ -132,6 +134,7 @@ impl TaskType {
         Self::BackfillHostGalaxy,
         Self::BackfillHpx,
         Self::BackfillTrackElements,
+        Self::HoldTracksToPrecision,
         Self::PublishTracks,
         Self::RepairPhotometry,
         Self::ReprocessCrossmatch,
@@ -159,6 +162,7 @@ impl TaskType {
             Self::BackfillHostGalaxy => backfill_host_galaxy::TASK_TYPE,
             Self::BackfillHpx => backfill_hpx::TASK_TYPE,
             Self::BackfillTrackElements => backfill_track_elements::TASK_TYPE,
+            Self::HoldTracksToPrecision => hold_tracks_to_precision::TASK_TYPE,
             Self::PublishTracks => publish_tracks::TASK_TYPE,
             Self::RepairPhotometry => repair_photometry::TASK_TYPE,
             Self::ReprocessCrossmatch => reprocess_crossmatch::TASK_TYPE,
@@ -283,6 +287,19 @@ pub const TASKS: &[TaskSpec] = &[
         idempotent: true,
         destructive: false,
         params_schema: || schema_of::<backfill_track_elements::BackfillTrackElementsParams>(),
+    },
+    TaskSpec {
+        id: hold_tracks_to_precision::TASK_TYPE,
+        title: "Hold stored tracks to their survey's astrometric precision",
+        description: "Refit every stored track the way the linker refits a new or extended \
+                      one: detections beyond 5 sigma of their survey's precision are dropped \
+                      one at a time or a night at a time, and a track that would lose more \
+                      than a quarter of its detections, or keep fewer than 4, is deleted. \
+                      Unidentified tracks over two nights are left to the two-night rule. \
+                      Holds the tracks lock one batch at a time. Run with dry_run first.",
+        idempotent: true,
+        destructive: true,
+        params_schema: || schema_of::<hold_tracks_to_precision::HoldTracksToPrecisionParams>(),
     },
     TaskSpec {
         id: publish_tracks::TASK_TYPE,
@@ -579,6 +596,12 @@ pub fn validate_params(task_type: &str, params: &serde_json::Value) -> Result<()
                     .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             parsed.validate().map_err(TaskError::InvalidParams)
         }
+        hold_tracks_to_precision::TASK_TYPE => {
+            let parsed: hold_tracks_to_precision::HoldTracksToPrecisionParams =
+                serde_json::from_value(params.clone())
+                    .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            parsed.validate().map_err(TaskError::InvalidParams)
+        }
         publish_tracks::TASK_TYPE => {
             let parsed: publish_tracks::PublishTracksParams =
                 serde_json::from_value(params.clone())
@@ -719,6 +742,7 @@ pub fn single_flight_key(
             .and_then(|c| c.as_str())
             .map(|catalog| doc! { "catalog": catalog }),
         backfill_track_elements::TASK_TYPE => Some(doc! {}),
+        hold_tracks_to_precision::TASK_TYPE => Some(doc! {}),
         publish_tracks::TASK_TYPE => Some(doc! {}),
         // One migration of a collection at a time: two concurrent runs would
         // rewrite the same documents with the same pipeline, wasting a large
@@ -862,6 +886,11 @@ pub async fn dispatch(
             let params = backfill_track_elements::BackfillTrackElementsParams::deserialize(params)
                 .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             backfill_track_elements::run(ctx, params).await
+        }
+        hold_tracks_to_precision::TASK_TYPE => {
+            let params = hold_tracks_to_precision::HoldTracksToPrecisionParams::deserialize(params)
+                .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            hold_tracks_to_precision::run(ctx, params).await
         }
         publish_tracks::TASK_TYPE => {
             let params = publish_tracks::PublishTracksParams::deserialize(params)

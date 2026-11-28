@@ -928,18 +928,22 @@ async fn keep_reproduced(
     })
 }
 
-async fn hold_to_precision(
+pub fn held_to_precision(plan: &UpsertPlan) -> bool {
+    // Dropping one of an unidentified two-night track's few detections lets almost any orbit through.
+    plan.orbit.is_some()
+        && plan.unchanged_since.is_none()
+        && plan.kind.as_deref() != Some(FAST_KIND)
+        && !(plan.n_nights == 2 && plan.designation.is_none())
+        && plan.bound_fit.as_deref() == Some(BoundFit::Good.as_str())
+}
+
+pub async fn hold_to_precision(
     db: &mongodb::Database,
     plan: UpsertPlan,
     run: &HashMap<i64, &Detection>,
     stored: &HashMap<i64, Detection>,
 ) -> Result<Option<UpsertPlan>, mongodb::error::Error> {
-    // Dropping one of an unidentified two-night track's few detections lets almost any orbit through.
-    let skipped = plan.unchanged_since.is_some()
-        || plan.kind.as_deref() == Some(FAST_KIND)
-        || (plan.n_nights == 2 && plan.designation.is_none())
-        || plan.bound_fit.as_deref() != Some(BoundFit::Good.as_str());
-    let Some(orbit) = plan.orbit.filter(|_| !skipped) else {
+    let Some(orbit) = plan.orbit.filter(|_| held_to_precision(&plan)) else {
         return Ok(Some(plan));
     };
     let found = member_detections(db, &plan.members, run, stored).await?;
@@ -1044,7 +1048,7 @@ pub async fn member_residuals(
 /// `plan` with the spread of its nightly magnitudes under its orbit, over every
 /// member, including those of the tracks it extends. Skipped for a plan that
 /// writes nothing.
-async fn with_mag_spread(
+pub async fn with_mag_spread(
     db: &mongodb::Database,
     mut plan: UpsertPlan,
     run: &HashMap<i64, &Detection>,
@@ -1064,7 +1068,7 @@ async fn with_mag_spread(
 }
 
 /// Positions of `members` from their alerts, by detection id.
-async fn load_positions(
+pub async fn load_positions(
     db: &mongodb::Database,
     members: &[Member],
 ) -> Result<HashMap<i64, Detection>, mongodb::error::Error> {
@@ -1244,6 +1248,14 @@ pub async fn persist_fast_tracklets(
         stop,
     )
     .await
+}
+
+pub fn fails_two_night_rule(plan: &UpsertPlan, kind: Option<&str>) -> bool {
+    plan.n_nights == 2
+        && plan.designation.is_none()
+        && kind != Some(FAST_KIND)
+        && (plan.rms_ratio().unwrap_or(0.0) > MAX_TWO_NIGHT_RMS_RATIO
+            || plan.mag_spread.unwrap_or(0.0) > MAX_TWO_NIGHT_MAG_SPREAD)
 }
 
 /// Store each candidate as a track, holding the tracks lock throughout.
@@ -1441,16 +1453,11 @@ async fn persist(
             );
             continue;
         }
-        let rms_ratio = plan.rms_ratio().unwrap_or(0.0);
-        let mag_spread = plan.mag_spread.unwrap_or(0.0);
-        if plan.n_nights == 2
-            && plan.designation.is_none()
-            && kind != Some(FAST_KIND)
-            && (rms_ratio > MAX_TWO_NIGHT_RMS_RATIO || mag_spread > MAX_TWO_NIGHT_MAG_SPREAD)
-        {
+        if fails_two_night_rule(&plan, kind) {
             info!(
                 "dropping an unidentified track over two nights: residual {:.1} times the astrometric precision, nightly magnitudes {:.1} apart",
-                rms_ratio, mag_spread
+                plan.rms_ratio().unwrap_or(0.0),
+                plan.mag_spread.unwrap_or(0.0)
             );
             continue;
         }

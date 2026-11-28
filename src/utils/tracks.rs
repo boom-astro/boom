@@ -722,6 +722,36 @@ impl UpsertPlan {
     }
 }
 
+impl From<StoredTrack> for UpsertPlan {
+    fn from(track: StoredTrack) -> Self {
+        let members = track.member_keys();
+        UpsertPlan {
+            id: Some(track.id),
+            members,
+            epochs: track.epochs,
+            n_detections: track.n_detections,
+            n_nights: track.n_nights,
+            arc_days: track.arc_days,
+            first_jd: track.first_jd,
+            last_jd: track.last_jd,
+            bound_fit: track.bound_fit,
+            bound_fit_residual_arcsec: track.bound_fit_residual_arcsec,
+            bound_fit_detections: track.bound_fit_detections,
+            orbit: track.orbit,
+            seeds: Vec::new(),
+            mag_spread: track.mag_spread,
+            designation: track.designation,
+            kind: track.kind,
+            near_planet: track.near_planet,
+            neo_score: track.neo_score,
+            superseded: Vec::new(),
+            contested: Vec::new(),
+            dropped: Vec::new(),
+            unchanged_since: None,
+        }
+    }
+}
+
 /// What a committed upsert did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Upserted {
@@ -1020,6 +1050,25 @@ async fn stamp(
             .modified_count;
     }
     Ok(modified)
+}
+
+/// Unstamped before the track goes, so an interrupted delete is finished by running it again.
+pub async fn delete_track(
+    db: &mongodb::Database,
+    track: &StoredTrack,
+) -> Result<(), mongodb::error::Error> {
+    for (survey, ids) in alerts_by_survey(&track.member_keys()) {
+        db.collection::<Document>(&format!("{survey}_alerts"))
+            .update_many(
+                doc! { "_id": { "$in": ids }, "track.id": &track.id },
+                doc! { "$unset": { "track": "" } },
+            )
+            .await?;
+    }
+    db.collection::<Document>(TRACKS_COLLECTION)
+        .delete_one(doc! { "_id": &track.id })
+        .await?;
+    Ok(())
 }
 
 /// One track by id, which is how a consumer reaches the epochs the alert block
