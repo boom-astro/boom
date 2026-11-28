@@ -18,10 +18,10 @@ struct NightlyStatCache {
     #[serde(rename = "_id")]
     id: String,
     survey: Survey,
-    #[serde(default)]
-    private: bool,
     date: String,
     n_alerts: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    n_private: Option<u64>,
     updated_at: f64,
     cache_until: f64,
 }
@@ -63,22 +63,13 @@ pub struct StatsQuery {
 
 pub(super) const NIGHTLY_STATS_CACHE_PREFIX: &str = "nightly_stats_";
 
-fn cache_id(survey: &Survey, private: bool, date: &NaiveDate) -> String {
+fn cache_id(survey: &Survey, date: &NaiveDate) -> String {
     format!(
-        "{}{}_{}{}",
+        "{}{}_{}",
         NIGHTLY_STATS_CACHE_PREFIX,
         survey,
-        if private { "private_" } else { "" },
         date.format("%Y-%m-%d")
     )
-}
-
-fn programids(survey: &Survey, private: bool) -> Option<&'static [i32]> {
-    match (survey, private) {
-        (Survey::Ztf, false) => Some(&[1]),
-        (Survey::Ztf, true) => Some(&[2, 3]),
-        _ => None,
-    }
 }
 
 /// Cache duration (in seconds) grows with the age of the night.
@@ -126,15 +117,6 @@ pub async fn get_nightly_stats(
         .survey
         .map(|s| vec![s.into()])
         .unwrap_or_else(|| vec![Survey::Ztf, Survey::Lsst, Survey::Decam, Survey::Winter]);
-    let series: Vec<(Survey, bool)> = surveys
-        .iter()
-        .map(|survey| (survey.clone(), false))
-        .chain(
-            surveys
-                .contains(&Survey::Ztf)
-                .then_some((Survey::Ztf, true)),
-        )
-        .collect();
 
     let start_date = match NaiveDate::parse_from_str(&query.start_date, "%Y-%m-%d") {
         Ok(d) => d,
@@ -171,12 +153,12 @@ pub async fn get_nightly_stats(
     }
 
     // Read all relevant cache entries in a single query
-    let cache_keys: Vec<String> = series
+    let cache_keys: Vec<String> = surveys
         .iter()
-        .flat_map(|(s, private)| all_dates.iter().map(move |d| cache_id(s, *private, d)))
+        .flat_map(|s| all_dates.iter().map(move |d| cache_id(s, d)))
         .collect();
 
-    let mut cache_counts: HashMap<(Survey, bool, NaiveDate), u64> = HashMap::new();
+    let mut cache_counts: HashMap<(Survey, NaiveDate), (u64, Option<u64>)> = HashMap::new();
     match stats_collection
         .find(doc! {
             "_id": { "$in": &cache_keys },
@@ -189,7 +171,10 @@ pub async fn get_nightly_stats(
                 let Ok(date) = NaiveDate::parse_from_str(&doc.date, "%Y-%m-%d") else {
                     continue;
                 };
-                cache_counts.insert((doc.survey, doc.private, date), doc.n_alerts);
+                if doc.survey == Survey::Ztf && doc.n_private.is_none() {
+                    continue;
+                }
+                cache_counts.insert((doc.survey, date), (doc.n_alerts, doc.n_private));
             }
         }
         Err(e) => {
@@ -198,13 +183,12 @@ pub async fn get_nightly_stats(
     }
 
     // For each missing (survey, night), count alerts in parallel.
-    let mut fresh_counts: HashMap<(Survey, bool, NaiveDate), u64> = HashMap::new();
-    for (survey, private) in &series {
-        let private = *private;
+    let mut fresh_counts: HashMap<(Survey, NaiveDate), (u64, Option<u64>)> = HashMap::new();
+    for survey in &surveys {
         let missing: Vec<NaiveDate> = all_dates
             .iter()
             .copied()
-            .filter(|d| !cache_counts.contains_key(&(survey.clone(), private, *d)))
+            .filter(|d| !cache_counts.contains_key(&(survey.clone(), *d)))
             .collect();
 
         if missing.is_empty() {
@@ -215,42 +199,53 @@ pub async fn get_nightly_stats(
             let db = db.clone();
             let survey = survey.clone();
             async move {
-                count_alerts_for_night(&db, &survey, &date, programids(&survey, private))
-                    .await
-                    .map(|c| (survey, date, c))
+                let counts = if survey == Survey::Ztf {
+                    let (public, private) = futures::try_join!(
+                        count_alerts_for_night(&db, &survey, &date, Some(&[1])),
+                        count_alerts_for_night(&db, &survey, &date, Some(&[2, 3])),
+                    )?;
+                    (public, Some(private))
+                } else {
+                    (
+                        count_alerts_for_night(&db, &survey, &date, None).await?,
+                        None,
+                    )
+                };
+                Ok::<_, mongodb::error::Error>((survey, date, counts))
             }
         });
 
-        let results: Vec<(Survey, NaiveDate, u64)> = match futures::stream::iter(count_futures)
-            .buffer_unordered(30)
-            .try_collect()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                return response::internal_error(&format!(
-                    "Error counting alerts for {}: {}",
-                    survey, e
-                ));
-            }
-        };
-        for (survey, date, count) in results {
-            fresh_counts.insert((survey, private, date), count);
+        let results: Vec<(Survey, NaiveDate, (u64, Option<u64>))> =
+            match futures::stream::iter(count_futures)
+                .buffer_unordered(30)
+                .try_collect()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    return response::internal_error(&format!(
+                        "Error counting alerts for {}: {}",
+                        survey, e
+                    ));
+                }
+            };
+        for (survey, date, counts) in results {
+            fresh_counts.insert((survey, date), counts);
         }
     }
 
     // Upsert fresh counts into the cache in parallel
     let upserts: Vec<_> = fresh_counts
         .iter()
-        .map(|((survey, private, date), count)| {
+        .map(|((survey, date), (n_alerts, n_private))| {
             let cache_secs = cache_duration_secs(date, &today);
-            let id = cache_id(survey, *private, date);
+            let id = cache_id(survey, date);
             let cache_doc = NightlyStatCache {
                 id: id.clone(),
                 survey: survey.clone(),
-                private: *private,
                 date: date.format("%Y-%m-%d").to_string(),
-                n_alerts: *count,
+                n_alerts: *n_alerts,
+                n_private: *n_private,
                 updated_at: now_ts,
                 cache_until: now_ts + cache_secs,
             };
@@ -271,22 +266,24 @@ pub async fn get_nightly_stats(
     let results: Vec<NightlyStat> = all_dates
         .iter()
         .map(|date| {
-            let count = |survey: Survey, private: bool| {
-                series.contains(&(survey.clone(), private)).then(|| {
-                    let key = (survey, private, *date);
-                    *cache_counts
+            let counts = |survey: Survey| {
+                surveys.contains(&survey).then(|| {
+                    let key = (survey, *date);
+                    cache_counts
                         .get(&key)
                         .or_else(|| fresh_counts.get(&key))
-                        .unwrap_or(&0)
+                        .copied()
+                        .unwrap_or_default()
                 })
             };
+            let count = |survey: Survey| counts(survey).map(|(n, _)| n);
             NightlyStat {
                 date: date.format("%Y-%m-%d").to_string(),
-                ztf: count(Survey::Ztf, false),
-                ztf_private: count(Survey::Ztf, true),
-                lsst: count(Survey::Lsst, false),
-                decam: count(Survey::Decam, false),
-                winter: count(Survey::Winter, false),
+                ztf: count(Survey::Ztf),
+                ztf_private: counts(Survey::Ztf).and_then(|(_, n)| n),
+                lsst: count(Survey::Lsst),
+                decam: count(Survey::Decam),
+                winter: count(Survey::Winter),
                 windows: surveys
                     .iter()
                     .map(|survey| {
