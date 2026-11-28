@@ -9,9 +9,9 @@ use crate::filter::{
     build_loaded_filters, build_lsst_aux_data, build_ztf_aux_data,
     insert_lsst_aux_pipeline_if_needed, insert_ztf_aux_pipeline_if_needed, lsst_survey_match,
     record_filter_result, run_filter, update_aliases_index_multiple, uses_field_in_filter,
-    validate_filter_pipeline, watchlist_projections, ztf_survey_match, Alert, AlertHostGalaxy,
-    Classification, Filter, FilterError, FilterResults, FilterWorker, FilterWorkerError,
-    LoadedFilter, Origin, Photometry, SurveyMatch, SurveyMatches,
+    validate_filter_pipeline, watchlist_projections, without_track_filters, ztf_survey_match,
+    Alert, AlertHostGalaxy, Classification, Filter, FilterError, FilterResults, FilterWorker,
+    FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatch, SurveyMatches,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
@@ -551,6 +551,7 @@ pub async fn build_decam_filter_pipeline(
                 "candidate": 1,
                 "properties": 1,
                 "coordinates": 1,
+                "track": 1,
             }
         },
     ];
@@ -619,13 +620,15 @@ impl FilterWorker for DecamFilterWorker {
         let output_topic = "DECAM_alerts_results".to_string();
 
         let watchlist_projections = watchlist_projections(&config, &Survey::Decam);
-        let filters = build_loaded_filters(
-            &filter_ids,
-            &Survey::Decam,
-            &filter_collection,
-            &watchlist_projections,
-        )
-        .await?;
+        let filters = without_track_filters(
+            build_loaded_filters(
+                &filter_ids,
+                &Survey::Decam,
+                &filter_collection,
+                &watchlist_projections,
+            )
+            .await?,
+        );
 
         Ok(DecamFilterWorker {
             alert_pipeline: create_decam_filter_alert_pipeline(),
@@ -642,13 +645,15 @@ impl FilterWorker for DecamFilterWorker {
 
     async fn refresh_filters(&mut self) -> Result<(), FilterWorkerError> {
         info!("refreshing DECAM filters from database");
-        self.filters = build_loaded_filters(
-            &self.filter_ids,
-            &Survey::Decam,
-            &self.filter_collection,
-            &self.watchlist_projections,
-        )
-        .await?;
+        self.filters = without_track_filters(
+            build_loaded_filters(
+                &self.filter_ids,
+                &Survey::Decam,
+                &self.filter_collection,
+                &self.watchlist_projections,
+            )
+            .await?,
+        );
         info!(
             "refreshed DECAM filters from database; now tracking {} filters",
             self.filters.len()

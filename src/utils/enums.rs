@@ -53,6 +53,14 @@ impl Survey {
         format!("{}_alerts_packets_queue", self)
     }
 
+    pub fn enrichment_input_queue(&self) -> String {
+        format!("{}_alerts_enrichment_queue", self)
+    }
+
+    pub fn filter_input_queue(&self) -> String {
+        format!("{}_alerts_filter_queue", self)
+    }
+
     fn observatory_timezone(&self) -> Tz {
         match self {
             Survey::Ztf | Survey::Winter => Tz::America__Los_Angeles,
