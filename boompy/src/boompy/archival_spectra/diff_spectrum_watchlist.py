@@ -1,17 +1,17 @@
 """Join a candidate watchlist to a public spectrum inventory and stage a release diff."""
 
 import argparse
-from collections import defaultdict
-from contextlib import closing
 import csv
-from datetime import datetime, timezone
 import hashlib
 import json
 import math
-from pathlib import Path
 import shutil
 import sqlite3
 import tempfile
+from collections import defaultdict
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
 
 from .export_archival_indices import read_jsonl
 from .search_archival_rv import quality_passes
@@ -143,13 +143,13 @@ def snapshot(db, targets, previous):
             linked = bool(row["locator"])
             visit = row["visit"] if linked else None
             night = rv_night(row)
-            current = dict(
-                hash=digest(row),
-                visit=visit,
-                survey=survey,
-                rv_night=night,
-                linked=linked,
-            )
+            current = {
+                "hash": digest(row),
+                "visit": visit,
+                "survey": survey,
+                "rv_night": night,
+                "linked": linked,
+            }
             observations[key] = current
             if current != old_rows.get(key):
                 changed_visits[key].append(target)
@@ -192,14 +192,14 @@ def snapshot(db, targets, previous):
             changed_objects.add(target)
         if first or new_surveys or new_visits or new_nights:
             gains.append(
-                dict(
-                    object_id=target,
-                    first_linked_spectrum=first,
-                    first_spectra_by_new_survey=new_surveys,
-                    new_independent_visits=new_visits,
-                    new_usable_rv_nights=new_nights,
-                    new_useful_phase_visits=[],
-                )
+                {
+                    "object_id": target,
+                    "first_linked_spectrum": first,
+                    "first_spectra_by_new_survey": new_surveys,
+                    "new_independent_visits": new_visits,
+                    "new_usable_rv_nights": new_nights,
+                    "new_useful_phase_visits": [],
+                }
             )
     return state, gains, changed_visits, changed_objects, missing
 
@@ -238,7 +238,7 @@ def run(database, watchlist, destination, revision, previous_state=None):
             db, candidate_ids(watchlist), previous
         )
     report = {
-        "database_snapshot_utc": datetime.now(timezone.utc).isoformat(),
+        "database_snapshot_utc": datetime.now(UTC).isoformat(),
         "revision": revision,
         "objects": gains,
         "missing_watchlist_objects": missing,

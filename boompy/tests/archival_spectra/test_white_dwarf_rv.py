@@ -29,24 +29,24 @@ def test_desi_joins_archive_ids_and_keeps_one_rv_arm(tmp_path):
     table(
         cat,
         [
-            dict(
-                WDJname=wd,
-                designation="Gaia DR3 1017136594580182400",
-                primary="True",
-                specType="DA",
-                specType_confidence=".9",
-                fluxContamination_DESI=".1",
-                model="H",
-            )
+            {
+                "WDJname": wd,
+                "designation": "Gaia DR3 1017136594580182400",
+                "primary": "True",
+                "specType": "DA",
+                "specType_confidence": ".9",
+                "fluxContamination_DESI": ".1",
+                "model": "H",
+            }
         ],
     )
     keys = [
-        dict(
-            WDJname=wd,
-            NIGHT=str(20210101 + i),
-            EXPOSURE=str(123 + i),
-            FIBER="0",
-        )
+        {
+            "WDJname": wd,
+            "NIGHT": str(20210101 + i),
+            "EXPOSURE": str(123 + i),
+            "FIBER": "0",
+        }
         for i in range(3)
     ]
     table(
@@ -112,16 +112,16 @@ def test_relative_boss_shift_and_sky_veto():
 def test_ranker_keeps_different_relative_anchors_apart(tmp_path):
     path = tmp_path / "relative.jsonl"
     output = tmp_path / "ranked.jsonl.gz"
-    base = dict(
-        survey="sdss",
-        release="dr20",
-        product="boss-balmer",
-        gaia_dr3_source_id="123",
-        ra=15.0,
-        dec=3.0,
-        snr=30.0,
-        quality={"accepted": True},
-    )
+    base = {
+        "survey": "sdss",
+        "release": "dr20",
+        "product": "boss-balmer",
+        "gaia_dr3_source_id": "123",
+        "ra": 15.0,
+        "dec": 3.0,
+        "snr": 30.0,
+        "quality": {"accepted": True},
+    }
 
     def row(i, ref, value):
         return dict(
@@ -129,12 +129,12 @@ def test_ranker_keeps_different_relative_anchors_apart(tmp_path):
             _id=f"visit-{i}",
             mjd=59000 + i,
             rv_reference_id=ref,
-            rv=dict(
-                method="BalmerCCF",
-                frame="relative",
-                value_km_s=value,
-                error_km_s=9.0,
-            ),
+            rv={
+                "method": "BalmerCCF",
+                "frame": "relative",
+                "value_km_s": value,
+                "error_km_s": 9.0,
+            },
         )
 
     path.write_text(

@@ -1,16 +1,16 @@
 """Measure relative Balmer RVs from local SDSS-V BOSS daily-coadd FITS."""
 
 import argparse
-from collections import defaultdict
-from contextlib import nullcontext
 import gzip
 import json
-import sys
-from pathlib import Path
 import re
+import sys
+from collections import defaultdict
+from contextlib import nullcontext
+from pathlib import Path
 
-from astropy.io import fits
 import numpy as np
+from astropy.io import fits
 
 from .export_archival_indices import read_jsonl
 from .white_dwarf_rv import visit

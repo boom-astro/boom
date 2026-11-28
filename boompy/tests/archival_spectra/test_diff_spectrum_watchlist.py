@@ -62,13 +62,13 @@ def test_watchlist_release_replay(tmp_path):
         add("ambiguous", "lamost:lrs:two", "unmatched", 60001.0)
         db.commit()
         before = tmp_path / "before"
-        assert run(database, seed, before, 1) == dict(
-            matched_targets=2,
-            missing_targets=1,
-            changed_visits=1,
-            changed_objects=2,
-            targets_with_alerts=0,
-        )
+        assert run(database, seed, before, 1) == {
+            "matched_targets": 2,
+            "missing_targets": 1,
+            "changed_visits": 1,
+            "changed_objects": 2,
+            "targets_with_alerts": 0,
+        }
         assert "gaia-dr3:123" in (before / "changed-objects.jsonl").read_text()
 
         add("alternate", "lamost:lrs:one", "physical", 60000.0)

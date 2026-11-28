@@ -1,16 +1,16 @@
 """Run a targeted Balmer-line check on individual SDSS DR20 BOSS exposures."""
 
 import argparse
-from collections import Counter, defaultdict
-from itertools import combinations
 import json
 import math
+from collections import Counter, defaultdict
+from itertools import combinations
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+import numpy as np
 from astropy.io import fits
 from astropy.time import Time
-import numpy as np
 
 from .export_archival_indices import read_jsonl
 from .measure_boss_balmer_rv import (
@@ -62,20 +62,20 @@ def load_exposures(path, row):
                 times = Time(
                     [start / 86400, end / 86400], format="mjd", scale="tai"
                 ).utc.mjd
-                meta = dict(
-                    id=exposure,
-                    parent_id=parent,
-                    hdu=hdu.name,
-                    night=night,
-                    tai_begin=start,
-                    tai_end=end,
-                    mjd_utc_start=float(times[0]),
-                    mjd_utc_end=float(times[1]),
-                    snr=snr,
-                    exposure_id=str(header.get("EXPOSURE", start)),
-                    observatory=header.get("OBSERVAT"),
-                    spectrum_url=row["spectrum"]["url"],
-                )
+                meta = {
+                    "id": exposure,
+                    "parent_id": parent,
+                    "hdu": hdu.name,
+                    "night": night,
+                    "tai_begin": start,
+                    "tai_end": end,
+                    "mjd_utc_start": float(times[0]),
+                    "mjd_utc_end": float(times[1]),
+                    "snr": snr,
+                    "exposure_id": str(header.get("EXPOSURE", start)),
+                    "observatory": header.get("OBSERVAT"),
+                    "spectrum_url": row["spectrum"]["url"],
+                }
                 yield meta, spectrum, None
             except (KeyError, ValueError) as exc:
                 yield None, None, {"id": exposure, "reason": str(exc)}
@@ -97,9 +97,11 @@ def pair_lines(first, second, delta):
         reason = "disagreeing_shift_directions"
     elif spread > LINE_SPREAD_LIMIT:
         reason = "line_shift_spread"
-    return dict(
-        line_pair_shifts_km_s=shifts, line_spread_km_s=spread, veto=reason
-    )
+    return {
+        "line_pair_shifts_km_s": shifts,
+        "line_spread_km_s": spread,
+        "veto": reason,
+    }
 
 
 def score_pairs(visits, min_delta, min_sigma, min_baseline):
@@ -147,15 +149,15 @@ def score_pairs(visits, min_delta, min_sigma, min_baseline):
         if tested
         else "insufficient_exposures"
     )
-    return dict(
-        status=status,
-        pairs_tested=tested,
-        nominal_flags=flagged,
-        vetoed_pairs=sum(vetoes.values()),
-        veto_reasons=dict(vetoes),
-        best_nominal_pair=best_raw,
-        best_passing_pair=best_passed,
-    )
+    return {
+        "status": status,
+        "pairs_tested": tested,
+        "nominal_flags": flagged,
+        "vetoed_pairs": sum(vetoes.values()),
+        "veto_reasons": dict(vetoes),
+        "best_nominal_pair": best_raw,
+        "best_passing_pair": best_passed,
+    }
 
 
 def measure_visits(exposures, anchor_id, template, wavelengths, rejected):
@@ -189,13 +191,13 @@ def summarize_references(references):
     counts = Counter(item["status"] for item in references)
     tested = len(references) - counts["insufficient_exposures"]
     passed = counts["passed"]
-    return dict(
-        reference_sensitive=(0 < passed < tested) if tested >= 2 else None,
-        scorable_references=tested,
-        passing_references=passed,
-        reference_status_counts=dict(counts),
-        reference_checks=references,
-    )
+    return {
+        "reference_sensitive": (0 < passed < tested) if tested >= 2 else None,
+        "scorable_references": tested,
+        "passing_references": passed,
+        "reference_status_counts": dict(counts),
+        "reference_checks": references,
+    }
 
 
 def source_exposures(bundles, args):
@@ -258,13 +260,13 @@ def check_source(bundles, args):
                 visits, key=lambda v: (v["tai_begin"], v["id"])
             )
         references.append(
-            dict(
-                reference_id=anchor["id"],
-                reference_snr=anchor["snr"],
-                status=score["status"],
-                pairs_tested=score["pairs_tested"],
-                best_passing_pair=score["best_passing_pair"],
-            )
+            {
+                "reference_id": anchor["id"],
+                "reference_snr": anchor["snr"],
+                "status": score["status"],
+                "pairs_tested": score["pairs_tested"],
+                "best_passing_pair": score["best_passing_pair"],
+            }
         )
     return dict(
         reference_id=references[0]["reference_id"] if references else None,

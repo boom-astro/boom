@@ -8,8 +8,8 @@ import json
 import re
 import shutil
 import sqlite3
-import tempfile
 import sys
+import tempfile
 from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager
@@ -18,7 +18,6 @@ from pathlib import Path
 from astropy.io import fits
 
 from . import import_archival_spectra as spectra
-
 
 LAMOST = f"{spectra.LAMOST}/dr12/v2.0"
 SDSS = spectra.SDSS
@@ -88,7 +87,7 @@ def download(client, url, directory):
             for block in response.iter_content(COPY_BUFFER):
                 output.write(block)
     if total is not None and partial.stat().st_size != total:
-        raise IOError(f"Incomplete download of {url}")
+        raise OSError(f"Incomplete download of {url}")
     partial.replace(path)
     return path
 

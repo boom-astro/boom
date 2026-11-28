@@ -1,10 +1,10 @@
 import json
-import sys
 import subprocess
+import sys
 
-from astropy.io import fits
 import numpy as np
 import pytest
+from astropy.io import fits
 
 from boompy.archival_spectra.check_boss_exposures import (
     pair_lines,
@@ -16,17 +16,17 @@ from boompy.archival_spectra.measure_boss_balmer_rv import BALMER, C
 
 def test_chromatic_veto_uses_paired_common_lines_and_keeps_next_pair():
     def exposure(i, velocity, line_shifts, reference=False):
-        return dict(
-            id=str(i),
-            tai_begin=i * 86400.0,
-            tai_end=i * 86400.0 + 900.0,
-            rv_km_s=velocity,
-            effective_error_km_s=15.0,
-            is_reference=reference,
-            line_rvs={
+        return {
+            "id": str(i),
+            "tai_begin": i * 86400.0,
+            "tai_end": i * 86400.0 + 900.0,
+            "rv_km_s": velocity,
+            "effective_error_km_s": 15.0,
+            "is_reference": reference,
+            "line_rvs": {
                 str(line): value for line, value in zip(BALMER, line_shifts)
             },
-        )
+        }
 
     anchor = exposure(0, 0, [], True)
     wide = exposure(1, -140, [-212, -106, -77])
@@ -89,12 +89,12 @@ def test_cli_checks_exposures_and_candidate_join(tmp_path):
         name = f"spec-015100-{night}-456.fits"
         fake_boss(tmp_path / name, night, 456, shift, ivar)
         rows.append(
-            dict(
-                _id=f"sdss:dr20:boss:{name}",
-                gaia_dr3_source_id="123",
-                path=name,
-                spectrum={"url": f"https://example.org/{name}"},
-            )
+            {
+                "_id": f"sdss:dr20:boss:{name}",
+                "gaia_dr3_source_id": "123",
+                "path": name,
+                "spectrum": {"url": f"https://example.org/{name}"},
+            }
         )
     manifest = tmp_path / "full.jsonl"
     manifest.write_text(

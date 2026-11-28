@@ -10,25 +10,33 @@ from boompy.archival_spectra.review_archival_rv import (
 
 
 def pair(source, survey, suffix, score):
-    return dict(
-        source_id=source,
-        _id=f"{source}:{survey}:{suffix}",
-        survey=survey,
-        comparison="same_pipeline",
-        pair_sigma=score,
-        delta_km_s=60.0,
-    )
+    return {
+        "source_id": source,
+        "_id": f"{source}:{survey}:{suffix}",
+        "survey": survey,
+        "comparison": "same_pipeline",
+        "pair_sigma": score,
+        "delta_km_s": 60.0,
+    }
 
 
 def test_sensitive_and_vetoed_sources_stay_in_queue():
     boss = [
-        dict(gaia_dr3_source_id="1", status="vetoed", reference_sensitive=True),
-        dict(
-            gaia_dr3_source_id="2", status="vetoed", reference_sensitive=False
-        ),
-        dict(
-            gaia_dr3_source_id="3", status="vetoed", reference_sensitive=False
-        ),
+        {
+            "gaia_dr3_source_id": "1",
+            "status": "vetoed",
+            "reference_sensitive": True,
+        },
+        {
+            "gaia_dr3_source_id": "2",
+            "status": "vetoed",
+            "reference_sensitive": False,
+        },
+        {
+            "gaia_dr3_source_id": "3",
+            "status": "vetoed",
+            "reference_sensitive": False,
+        },
     ]
     rows = list(review_queue([pair("gaia-dr3:2", "desi", "test", 6.0)], boss))
     assert [r["source_id"] for r in rows] == ["gaia-dr3:1", "gaia-dr3:2"]

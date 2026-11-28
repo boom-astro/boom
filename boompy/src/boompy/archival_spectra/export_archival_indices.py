@@ -1,15 +1,15 @@
 """Stage appendable BOOM spectroscopy index chunks from a local inventory snapshot."""
 
 import argparse
-from contextlib import closing
 import gzip
 import io
 import itertools
 import json
-from pathlib import Path
 import shutil
 import sqlite3
 import tempfile
+from contextlib import closing
+from pathlib import Path
 
 OBJECTS = "archival-spectrum-objects"
 VISITS = "archival-spectrum-visits"
@@ -165,13 +165,13 @@ def stage(directory, rows, size):
             gzip.GzipFile(
                 filename="", mode="wb", fileobj=raw, mtime=0
             ) as zipped,
+            io.TextIOWrapper(zipped, encoding="utf-8") as handle,
         ):
-            with io.TextIOWrapper(zipped, encoding="utf-8") as handle:
-                for row in batch:
-                    handle.write(
-                        json.dumps(row, separators=(",", ":"), allow_nan=False)
-                        + "\n"
-                    )
+            for row in batch:
+                handle.write(
+                    json.dumps(row, separators=(",", ":"), allow_nan=False)
+                    + "\n"
+                )
         tally += len(batch)
     return tally
 

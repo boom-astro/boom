@@ -3,11 +3,11 @@
 import argparse
 import csv
 import gzip
-from itertools import chain
 import json
 import math
-from pathlib import Path
 import re
+from itertools import chain
+from pathlib import Path
 
 from astropy.io import fits
 
@@ -62,9 +62,12 @@ def visit(
         dec=dec,
         mjd=mjd,
         snr=snr,
-        rv=dict(
-            method=method, value_km_s=velocity, error_km_s=error, frame=frame
-        ),
+        rv={
+            "method": method,
+            "value_km_s": velocity,
+            "error_km_s": error,
+            "frame": frame,
+        },
         spectrum=spectrum,
         quality={"accepted": True},
         **extra,
