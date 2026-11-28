@@ -1,6 +1,6 @@
 use super::STATS_COLLECTION;
 use crate::api::models::response;
-use crate::api::routes::babamul::{BabamulAcl, BabamulSurvey, BabamulUser};
+use crate::api::routes::babamul::BabamulSurvey;
 use crate::utils::db::count_alerts_for_night;
 use crate::utils::enums::Survey;
 use actix_web::{get, web, HttpResponse};
@@ -18,6 +18,8 @@ struct NightlyStatCache {
     #[serde(rename = "_id")]
     id: String,
     survey: Survey,
+    #[serde(default)]
+    private: bool,
     date: String,
     n_alerts: u64,
     updated_at: f64,
@@ -31,6 +33,8 @@ pub struct NightlyStat {
     pub date: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ztf: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ztf_private: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lsst: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,13 +63,22 @@ pub struct StatsQuery {
 
 pub(super) const NIGHTLY_STATS_CACHE_PREFIX: &str = "nightly_stats_";
 
-fn cache_id(survey: &Survey, date: &NaiveDate) -> String {
+fn cache_id(survey: &Survey, private: bool, date: &NaiveDate) -> String {
     format!(
-        "{}{}_{}",
+        "{}{}_{}{}",
         NIGHTLY_STATS_CACHE_PREFIX,
         survey,
+        if private { "private_" } else { "" },
         date.format("%Y-%m-%d")
     )
+}
+
+fn programids(survey: &Survey, private: bool) -> Option<&'static [i32]> {
+    match (survey, private) {
+        (Survey::Ztf, false) => Some(&[1]),
+        (Survey::Ztf, true) => Some(&[2, 3]),
+        _ => None,
+    }
 }
 
 /// Cache duration (in seconds) grows with the age of the night.
@@ -85,9 +98,9 @@ fn cache_duration_secs(date: &NaiveDate, today: &NaiveDate) -> f64 {
 /// Get nightly alert counts for a date range.
 ///
 /// Returns the number of alerts processed per night (noon-to-noon JD window).
-/// Without the `survey` query parameter, returns stats for ZTF, LSST and DECam, plus
-/// WINTER for admins and users with the `winter` ACL.
-/// ZTF counts only include public alerts (programid = 1).
+/// Without the `survey` query parameter, returns stats for ZTF, LSST, DECam and WINTER.
+/// `ztf` counts the public alerts (programid 1) and `ztf_private` the partnership
+/// and Caltech ones (programid 2 and 3).
 /// Results are cached in MongoDB; cache lifetime grows with the age of the night.
 #[utoipa::path(
     get,
@@ -106,17 +119,22 @@ fn cache_duration_secs(date: &NaiveDate, today: &NaiveDate) -> f64 {
 )]
 #[get("/stats/nightly")]
 pub async fn get_nightly_stats(
-    current_user: Option<web::ReqData<BabamulUser>>,
     query: web::Query<StatsQuery>,
     db: web::Data<Database>,
 ) -> HttpResponse {
-    let surveys: Vec<Survey> = query.survey.map(|s| vec![s.into()]).unwrap_or_else(|| {
-        let mut surveys = vec![Survey::Ztf, Survey::Lsst, Survey::Decam];
-        if current_user.is_some_and(|user| user.has_acl(BabamulAcl::Winter)) {
-            surveys.push(Survey::Winter);
-        }
-        surveys
-    });
+    let surveys: Vec<Survey> = query
+        .survey
+        .map(|s| vec![s.into()])
+        .unwrap_or_else(|| vec![Survey::Ztf, Survey::Lsst, Survey::Decam, Survey::Winter]);
+    let series: Vec<(Survey, bool)> = surveys
+        .iter()
+        .map(|survey| (survey.clone(), false))
+        .chain(
+            surveys
+                .contains(&Survey::Ztf)
+                .then_some((Survey::Ztf, true)),
+        )
+        .collect();
 
     let start_date = match NaiveDate::parse_from_str(&query.start_date, "%Y-%m-%d") {
         Ok(d) => d,
@@ -153,12 +171,12 @@ pub async fn get_nightly_stats(
     }
 
     // Read all relevant cache entries in a single query
-    let cache_keys: Vec<String> = surveys
+    let cache_keys: Vec<String> = series
         .iter()
-        .flat_map(|s| all_dates.iter().map(move |d| cache_id(s, d)))
+        .flat_map(|(s, private)| all_dates.iter().map(move |d| cache_id(s, *private, d)))
         .collect();
 
-    let mut cache_counts: HashMap<(Survey, NaiveDate), u64> = HashMap::new();
+    let mut cache_counts: HashMap<(Survey, bool, NaiveDate), u64> = HashMap::new();
     match stats_collection
         .find(doc! {
             "_id": { "$in": &cache_keys },
@@ -171,7 +189,7 @@ pub async fn get_nightly_stats(
                 let Ok(date) = NaiveDate::parse_from_str(&doc.date, "%Y-%m-%d") else {
                     continue;
                 };
-                cache_counts.insert((doc.survey, date), doc.n_alerts);
+                cache_counts.insert((doc.survey, doc.private, date), doc.n_alerts);
             }
         }
         Err(e) => {
@@ -180,12 +198,13 @@ pub async fn get_nightly_stats(
     }
 
     // For each missing (survey, night), count alerts in parallel.
-    let mut fresh_counts: HashMap<(Survey, NaiveDate), u64> = HashMap::new();
-    for survey in &surveys {
+    let mut fresh_counts: HashMap<(Survey, bool, NaiveDate), u64> = HashMap::new();
+    for (survey, private) in &series {
+        let private = *private;
         let missing: Vec<NaiveDate> = all_dates
             .iter()
             .copied()
-            .filter(|d| !cache_counts.contains_key(&(survey.clone(), *d)))
+            .filter(|d| !cache_counts.contains_key(&(survey.clone(), private, *d)))
             .collect();
 
         if missing.is_empty() {
@@ -196,13 +215,7 @@ pub async fn get_nightly_stats(
             let db = db.clone();
             let survey = survey.clone();
             async move {
-                let pids: [i32; 1] = [1];
-                let programids = if survey == Survey::Ztf {
-                    Some(&pids[..])
-                } else {
-                    None
-                };
-                count_alerts_for_night(&db, &survey, &date, programids)
+                count_alerts_for_night(&db, &survey, &date, programids(&survey, private))
                     .await
                     .map(|c| (survey, date, c))
             }
@@ -222,19 +235,20 @@ pub async fn get_nightly_stats(
             }
         };
         for (survey, date, count) in results {
-            fresh_counts.insert((survey, date), count);
+            fresh_counts.insert((survey, private, date), count);
         }
     }
 
     // Upsert fresh counts into the cache in parallel
     let upserts: Vec<_> = fresh_counts
         .iter()
-        .map(|((survey, date), count)| {
+        .map(|((survey, private, date), count)| {
             let cache_secs = cache_duration_secs(date, &today);
-            let id = cache_id(survey, date);
+            let id = cache_id(survey, *private, date);
             let cache_doc = NightlyStatCache {
                 id: id.clone(),
                 survey: survey.clone(),
+                private: *private,
                 date: date.format("%Y-%m-%d").to_string(),
                 n_alerts: *count,
                 updated_at: now_ts,
@@ -257,9 +271,9 @@ pub async fn get_nightly_stats(
     let results: Vec<NightlyStat> = all_dates
         .iter()
         .map(|date| {
-            let count = |survey: Survey| {
-                surveys.contains(&survey).then(|| {
-                    let key = (survey, *date);
+            let count = |survey: Survey, private: bool| {
+                series.contains(&(survey.clone(), private)).then(|| {
+                    let key = (survey, private, *date);
                     *cache_counts
                         .get(&key)
                         .or_else(|| fresh_counts.get(&key))
@@ -268,10 +282,11 @@ pub async fn get_nightly_stats(
             };
             NightlyStat {
                 date: date.format("%Y-%m-%d").to_string(),
-                ztf: count(Survey::Ztf),
-                lsst: count(Survey::Lsst),
-                decam: count(Survey::Decam),
-                winter: count(Survey::Winter),
+                ztf: count(Survey::Ztf, false),
+                ztf_private: count(Survey::Ztf, true),
+                lsst: count(Survey::Lsst, false),
+                decam: count(Survey::Decam, false),
+                winter: count(Survey::Winter, false),
                 windows: surveys
                     .iter()
                     .map(|survey| {
