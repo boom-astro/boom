@@ -143,10 +143,11 @@ async fn vet(
     let run = HashMap::new();
     if let Some(designation) = plan.designation.as_deref() {
         if let Some(elements) = known_orbit(db, designation).await? {
-            let Some(on) = on_known_orbit(&elements, &plan.members, positions) else {
-                return Ok(Outcome::NotChecked);
-            };
-            return keep_on_known_orbit(db, plan, &on, &run, positions).await;
+            if let Some(on) = on_known_orbit(&elements, &plan.members, positions) {
+                if let Some(outcome) = keep_on_known_orbit(db, &plan, &on, &run, positions).await? {
+                    return Ok(outcome);
+                }
+            }
         }
     }
     let Some(plan) = hold_to_precision(db, plan, &run, positions).await? else {
@@ -214,13 +215,17 @@ fn on_known_orbit(
 
 async fn keep_on_known_orbit(
     db: &Database,
-    plan: UpsertPlan,
+    plan: &UpsertPlan,
     on: &[bool],
     run: &HashMap<i64, &Detection>,
     positions: &HashMap<i64, Detection>,
-) -> Result<Outcome, mongodb::error::Error> {
-    if on.iter().all(|&on| on) {
-        return Ok(Outcome::Unchanged);
+) -> Result<Option<Outcome>, mongodb::error::Error> {
+    let kept = on.iter().filter(|&&on| on).count();
+    if kept == on.len() {
+        return Ok(Some(Outcome::Unchanged));
+    }
+    if 2 * kept <= on.len() {
+        return Ok(None);
     }
     let (mut members, mut epochs, mut dropped) = (Vec::new(), Vec::new(), plan.dropped.clone());
     for ((member, epoch), &kept) in plan.members.iter().zip(&plan.epochs).zip(on) {
@@ -241,16 +246,16 @@ async fn keep_on_known_orbit(
         first_jd,
         last_jd,
         dropped,
-        ..plan
+        ..plan.clone()
     };
     let plan = with_mag_spread(db, plan, run, positions).await?;
     if !plan.meets(
         TrackletConfig::default().min_detections,
         LinkConfig::default().min_nights,
     ) {
-        return Ok(Outcome::Deleted("too few detections on its catalog orbit"));
+        return Ok(None);
     }
-    Ok(Outcome::Cleaned(plan, Against::KnownOrbit))
+    Ok(Some(Outcome::Cleaned(plan, Against::KnownOrbit)))
 }
 
 async fn take_lock(ctx: &TaskContext, db: &Database) -> Result<TracksLock, TaskError> {
