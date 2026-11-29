@@ -918,7 +918,7 @@ services:
       - ${BOOM_CONFIG_PATH:-./config.yaml}:/app/config.yaml
     command:
       - /app/linker
-  # Stores GCN notices (LVK, Fermi GBM, IceCube, FRBs) in gcn_events. Exits at
+  # Stores GCN events, notices and localizations (LVK, Fermi GBM, IceCube, FRBs). Exits at
   # once, and stays down, without BOOM_GCN__CLIENT_ID and BOOM_GCN__CLIENT_SECRET.
   gcn-consumer:
     image: ${BOOM_IMAGE:-ghcr.io/boom-astro/boom:latest}

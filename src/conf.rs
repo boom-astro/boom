@@ -1798,7 +1798,7 @@ impl TnsConfig {
     }
 }
 
-/// The GCN Kafka consumer (`gcn_consumer`), which stores notices in `gcn_events`.
+/// The GCN Kafka consumer (`gcn_consumer`), which stores events, notices and localizations.
 #[derive(Deserialize, Debug, Clone)]
 pub struct GcnConfig {
     #[serde(default = "default_gcn_server")]

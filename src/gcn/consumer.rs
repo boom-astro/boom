@@ -5,11 +5,9 @@
 //! built-in OIDC, which needs a libcurl build and hangs on macOS when that
 //! libcurl links a second OpenSSL.
 
-use super::{decode_notice, notices::datetime_to_jd, store_event, Stored};
+use super::{decode_notice, store_notice, GcnCollections, Stored};
 use crate::conf::GcnConfig;
 use chrono::{DateTime, Utc};
-use mongodb::bson::Document;
-use mongodb::Collection;
 use rdkafka::client::OAuthToken;
 use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{BaseConsumer, Consumer, ConsumerContext};
@@ -107,7 +105,7 @@ impl ConsumerContext for GcnAuth {}
 
 pub struct GcnConsumer {
     consumer: BaseConsumer<GcnAuth>,
-    events: Collection<Document>,
+    gcn: GcnCollections,
     runtime: Handle,
 }
 
@@ -116,7 +114,7 @@ impl GcnConsumer {
     /// thread, as connecting may fetch a token.
     pub fn new(
         config: &GcnConfig,
-        events: Collection<Document>,
+        gcn: GcnCollections,
         runtime: Handle,
     ) -> Result<Self, GcnConsumerError> {
         let auth = GcnAuth {
@@ -144,7 +142,7 @@ impl GcnConsumer {
         info!(?topics, server = %config.server, group = %config.group_id, "subscribed to GCN");
         Ok(GcnConsumer {
             consumer,
-            events,
+            gcn,
             runtime,
         })
     }
@@ -176,13 +174,13 @@ impl GcnConsumer {
         let Some(payload) = message.payload() else {
             return true;
         };
-        let published_jd = message
+        let published = message
             .timestamp()
             .to_millis()
             .and_then(DateTime::from_timestamp_millis)
-            .map_or_else(|| datetime_to_jd(Utc::now()), datetime_to_jd);
-        let event = match decode_notice(topic, payload, published_jd) {
-            Ok(Some(event)) => event,
+            .unwrap_or_else(Utc::now);
+        let notice = match decode_notice(topic, payload, published) {
+            Ok(Some(notice)) => notice,
             Ok(None) => {
                 debug!(topic, "skipping a test notice");
                 return true;
@@ -193,24 +191,20 @@ impl GcnConsumer {
             }
         };
 
-        let id = event.id();
+        let source = notice.source.as_str();
         let mut backoff = Duration::from_secs(1);
         loop {
-            match self.runtime.block_on(store_event(&self.events, &event)) {
-                Ok(Stored::Applied) => {
-                    info!(id, notice_type = event.notice_type, "stored a GCN notice");
+            match self.runtime.block_on(store_notice(&self.gcn, &notice)) {
+                Ok(Stored::Event(event)) => {
+                    info!(event, source, trigger = %notice.trigger_id, notice_type = %notice.notice_type, "stored a GCN notice");
                     return true;
                 }
-                Ok(Stored::Stale) => {
-                    info!(
-                        id,
-                        notice_type = event.notice_type,
-                        "a later notice is already stored"
-                    );
+                Ok(Stored::NoEvent) => {
+                    info!(source, trigger = %notice.trigger_id, "no stored event to retract; skipping");
                     return true;
                 }
                 Err(error) => {
-                    error!(id, %error, ?backoff, "cannot store the notice; retrying");
+                    error!(source, trigger = %notice.trigger_id, %error, ?backoff, "cannot store the notice; retrying");
                     if stop.load(Ordering::Relaxed) {
                         return false;
                     }

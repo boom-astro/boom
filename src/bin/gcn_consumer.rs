@@ -1,13 +1,12 @@
-//! Consume GCN notices into the `gcn_events` collection.
+//! Consume GCN notices into `gcn_events`, `gcn_notices` and `gcn_localizations`.
 //!
 //! Runs only with GCN credentials (`BOOM_GCN__CLIENT_ID` and
 //! `BOOM_GCN__CLIENT_SECRET`, from <https://gcn.nasa.gov/quickstart>).
 
 use boom::conf::{load_dotenv, AppConfig};
-use boom::gcn::{initialize_gcn_indexes, is_supported_topic, GcnConsumer, GCN_EVENTS_COLLECTION};
+use boom::gcn::{is_supported_topic, GcnCollections, GcnConsumer};
 use boom::utils::o11y::logging::build_subscriber;
 use clap::Parser;
-use mongodb::bson::Document;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::runtime::Handle;
@@ -41,9 +40,9 @@ async fn main() {
     }
 
     let db = config.build_db().await.expect("failed to connect to mongo");
-    let events = db.collection::<Document>(GCN_EVENTS_COLLECTION);
-    if let Err(error) = initialize_gcn_indexes(&events).await {
-        error!(%error, "cannot create the gcn_events indexes");
+    let gcn_collections = GcnCollections::new(&db);
+    if let Err(error) = gcn_collections.initialize_indexes().await {
+        error!(%error, "cannot create the GCN collection indexes");
         std::process::exit(1);
     }
 
@@ -52,7 +51,7 @@ async fn main() {
 
     let runtime = Handle::current();
     let consumer = tokio::task::spawn_blocking(move || {
-        let consumer = GcnConsumer::new(&gcn, events, runtime)?;
+        let consumer = GcnConsumer::new(&gcn, gcn_collections, runtime)?;
         consumer.run(&stop);
         Ok::<_, boom::gcn::consumer::GcnConsumerError>(())
     });
