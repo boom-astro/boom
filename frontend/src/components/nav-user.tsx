@@ -95,15 +95,15 @@ export function NavUser() {
             align="end"
             sideOffset={4}
           >
-            <DropdownMenuLabel className="p-0 font-normal">
-              <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
-                <ProfileAvatar profile={profile} />
-                <ProfileLabel profile={profile} />
-              </div>
-            </DropdownMenuLabel>
-            <DropdownMenuSeparator />
             {authenticated ? (
               <>
+                <DropdownMenuLabel className="p-0 font-normal">
+                  <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
+                    <ProfileAvatar profile={profile} />
+                    <ProfileLabel profile={profile} />
+                  </div>
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
                 <DropdownMenuGroup>
                   <DropdownMenuItem onSelect={() => navigate('/profile')}>
                     <IconUserCircle />
