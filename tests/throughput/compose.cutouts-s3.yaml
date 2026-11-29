@@ -31,7 +31,7 @@ services:
       start_period: 10s
 
   valkey-cutouts:
-    image: valkey/valkey:7.2.6
+    image: valkey/valkey:8.1.4
     hostname: valkey-cutouts
     expose:
       - "6379"
