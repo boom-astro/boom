@@ -50,6 +50,8 @@ services:
       - ""
       - --appendonly
       - "no"
+      - --io-threads
+      - "4"
     expose:
       - "6379"
     networks:

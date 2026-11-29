@@ -56,7 +56,7 @@ services:
     networks:
       - boom
     # Disable persistence for benchmarking, so we start fresh
-    command: valkey-server --save "" --appendonly no
+    command: valkey-server --save "" --appendonly no --io-threads 4
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
