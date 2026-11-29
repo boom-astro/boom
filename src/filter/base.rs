@@ -415,6 +415,81 @@ pub fn uses_field_in_filter(filter_pipeline: &[serde_json::Value], field: &str) 
     None
 }
 
+const JOINED_FIELDS: [&str; 13] = [
+    "prv_candidates",
+    "prv_nondetections",
+    "fp_hists",
+    "cross_matches",
+    "host_galaxy",
+    "aliases",
+    "sso_history",
+    "ZTF.prv_candidates",
+    "ZTF.fp_hists",
+    "LSST.prv_candidates",
+    "LSST.fp_hists",
+    "DECAM.prv_candidates",
+    "DECAM.fp_hists",
+];
+
+fn reads_joined_field(value: &serde_json::Value) -> bool {
+    JOINED_FIELDS
+        .iter()
+        .any(|field| uses_field_in_stage(value, field))
+}
+
+fn split_joined_match(pipeline: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut pipeline = pipeline.to_vec();
+    let Some(at) = pipeline.iter().position(reads_joined_field) else {
+        return pipeline;
+    };
+    let Some(conditions) = pipeline[at].get("$match").and_then(|m| m.as_object()) else {
+        return pipeline;
+    };
+    let mut own = serde_json::Map::new();
+    let mut joined = serde_json::Map::new();
+    let mut own_and = Vec::new();
+    let mut joined_and = Vec::new();
+    for (key, value) in conditions {
+        match value.as_array() {
+            Some(items) if key == "$and" => {
+                for item in items {
+                    if reads_joined_field(item) {
+                        joined_and.push(item.clone());
+                    } else {
+                        own_and.push(item.clone());
+                    }
+                }
+            }
+            _ => {
+                if reads_joined_field(&serde_json::Value::String(key.clone()))
+                    || reads_joined_field(value)
+                {
+                    joined.insert(key.clone(), value.clone());
+                } else {
+                    own.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+    if !own_and.is_empty() {
+        own.insert("$and".to_string(), serde_json::Value::Array(own_and));
+    }
+    if !joined_and.is_empty() {
+        joined.insert("$and".to_string(), serde_json::Value::Array(joined_and));
+    }
+    if own.is_empty() || joined.is_empty() {
+        return pipeline;
+    }
+    pipeline.splice(
+        at..=at,
+        [
+            serde_json::json!({ "$match": own }),
+            serde_json::json!({ "$match": joined }),
+        ],
+    );
+    pipeline
+}
+
 /// Joined documents the `$addFields` stages null out once their arrays have been
 /// flattened to the top level, so any path into one reads as empty rather than
 /// as the data it names.
@@ -873,6 +948,7 @@ pub async fn build_filter_pipeline(
     if SURVEYS_REQUIRING_PERMISSIONS.contains(survey) && permissions.is_empty() {
         return Err(FilterError::InvalidFilterPermissions);
     }
+    let pipeline = &split_joined_match(pipeline);
     let pipeline = match survey {
         Survey::Ztf => build_ztf_filter_pipeline(pipeline, permissions).await?,
         Survey::Lsst => build_lsst_filter_pipeline(pipeline, permissions).await?,
