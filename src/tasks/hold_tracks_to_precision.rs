@@ -5,10 +5,14 @@ use crate::utils::discovery::{
     fails_two_night_rule, held_to_precision, hold_to_precision, load_positions, with_mag_spread,
 };
 use crate::utils::heliolinc::LinkConfig;
-use crate::utils::linking::{Detection, TrackletConfig};
+use crate::utils::identify::predict_radec_from;
+use crate::utils::linking::{angular_separation_deg, Detection, TrackletConfig};
+use crate::utils::mpcorb::{elements_from_document, ORBITS_COLLECTION};
+use crate::utils::nbody::{load_planets, propagate_all};
+use crate::utils::sso_geometry::{OrbitalElements, ZTF};
 use crate::utils::tracks::{
     acquire_lock, commit_upsert, delete_track, detection_id, release_lock, renew_lock,
-    stamp_members, Member, StoredTrack, TracksLock, UpsertPlan, COUNTERS_COLLECTION,
+    stamp_members, summarise, Member, StoredTrack, TracksLock, UpsertPlan, COUNTERS_COLLECTION,
     LOCK_RENEW_EVERY, TRACKS_COLLECTION,
 };
 use futures::TryStreamExt;
@@ -23,6 +27,7 @@ pub const TASK_TYPE: &str = "hold_tracks_to_precision";
 
 const MAX_BATCH_SIZE: usize = 1_000;
 const LOCK_RETRY: Duration = Duration::from_secs(30);
+const ON_KNOWN_ORBIT_ARCSEC: f64 = 5.0;
 
 fn default_batch_size() -> usize {
     100
@@ -54,6 +59,8 @@ struct Counts {
     unchanged: u64,
     not_checked: u64,
     cleaned: u64,
+    #[serde(default)]
+    cleaned_on_known_orbit: u64,
     deleted: u64,
     detections_dropped: u64,
 }
@@ -86,8 +93,13 @@ enum Outcome {
     MissingAlerts,
     NotChecked,
     Unchanged,
-    Cleaned(UpsertPlan),
+    Cleaned(UpsertPlan, Against),
     Deleted(&'static str),
+}
+
+enum Against {
+    Fit,
+    KnownOrbit,
 }
 
 fn failed(e: impl std::fmt::Display) -> TaskError {
@@ -129,6 +141,14 @@ async fn vet(
         return Ok(Outcome::NotChecked);
     }
     let run = HashMap::new();
+    if let Some(designation) = plan.designation.as_deref() {
+        if let Some(elements) = known_orbit(db, designation).await? {
+            let Some(on) = on_known_orbit(&elements, &plan.members, positions) else {
+                return Ok(Outcome::NotChecked);
+            };
+            return keep_on_known_orbit(db, plan, &on, &run, positions).await;
+        }
+    }
     let Some(plan) = hold_to_precision(db, plan, &run, positions).await? else {
         return Ok(Outcome::Deleted(
             "too many detections beyond their astrometric precision",
@@ -149,7 +169,88 @@ async fn vet(
             "unidentified over two nights and failing the two-night rule",
         ));
     }
-    Ok(Outcome::Cleaned(plan))
+    Ok(Outcome::Cleaned(plan, Against::Fit))
+}
+
+async fn known_orbit(
+    db: &Database,
+    designation: &str,
+) -> Result<Option<OrbitalElements>, mongodb::error::Error> {
+    Ok(db
+        .collection::<Document>(ORBITS_COLLECTION)
+        .find_one(doc! { "_id": designation })
+        .await?
+        .as_ref()
+        .and_then(elements_from_document))
+}
+
+fn on_known_orbit(
+    elements: &OrbitalElements,
+    members: &[Member],
+    positions: &HashMap<i64, Detection>,
+) -> Option<Vec<bool>> {
+    let detections: Vec<&Detection> = members
+        .iter()
+        .map(|(survey, id)| positions.get(&detection_id(survey, *id)))
+        .collect::<Option<_>>()?;
+    let mut epochs: Vec<f64> = detections.iter().map(|d| d.jd).collect();
+    epochs.sort_by(f64::total_cmp);
+    epochs.dedup();
+    let propagated = propagate_all(std::slice::from_ref(elements), &epochs, 0)
+        .ok()?
+        .pop()?;
+    detections
+        .iter()
+        .map(|d| {
+            let at = propagated
+                .get(epochs.partition_point(|&jd| jd < d.jd))
+                .copied()
+                .flatten()?;
+            let (ra, dec) = predict_radec_from(&at, d.jd, &d.site.unwrap_or(ZTF));
+            Some(angular_separation_deg(ra, dec, d.ra, d.dec) * 3600.0 <= ON_KNOWN_ORBIT_ARCSEC)
+        })
+        .collect()
+}
+
+async fn keep_on_known_orbit(
+    db: &Database,
+    plan: UpsertPlan,
+    on: &[bool],
+    run: &HashMap<i64, &Detection>,
+    positions: &HashMap<i64, Detection>,
+) -> Result<Outcome, mongodb::error::Error> {
+    if on.iter().all(|&on| on) {
+        return Ok(Outcome::Unchanged);
+    }
+    let (mut members, mut epochs, mut dropped) = (Vec::new(), Vec::new(), plan.dropped.clone());
+    for ((member, epoch), &kept) in plan.members.iter().zip(&plan.epochs).zip(on) {
+        if kept {
+            members.push(member.clone());
+            epochs.push(*epoch);
+        } else {
+            dropped.push(member.clone());
+        }
+    }
+    let (n_detections, n_nights, arc_days, first_jd, last_jd) = summarise(&members, &epochs);
+    let plan = UpsertPlan {
+        members,
+        epochs,
+        n_detections,
+        n_nights,
+        arc_days,
+        first_jd,
+        last_jd,
+        dropped,
+        ..plan
+    };
+    let plan = with_mag_spread(db, plan, run, positions).await?;
+    if !plan.meets(
+        TrackletConfig::default().min_detections,
+        LinkConfig::default().min_nights,
+    ) {
+        return Ok(Outcome::Deleted("too few detections on its catalog orbit"));
+    }
+    Ok(Outcome::Cleaned(plan, Against::KnownOrbit))
 }
 
 async fn take_lock(ctx: &TaskContext, db: &Database) -> Result<TracksLock, TaskError> {
@@ -184,15 +285,21 @@ async fn apply(
         }
         Outcome::NotChecked => counts.not_checked += 1,
         Outcome::Unchanged => counts.unchanged += 1,
-        Outcome::Cleaned(plan) => {
+        Outcome::Cleaned(plan, against) => {
             let dropped = plan.dropped.len() as u64;
+            let detail = match against {
+                Against::Fit => format!(
+                    "its orbit, residual {:.2}\" to {:.2}\"",
+                    track.bound_fit_residual_arcsec.unwrap_or(f64::NAN),
+                    plan.bound_fit_residual_arcsec.unwrap_or(f64::NAN),
+                ),
+                Against::KnownOrbit => "its catalog orbit".to_string(),
+            };
             ctx.info(format!(
-                "{} {} ({name}): {dropped} of {} detections off its orbit, residual {:.2}\" to {:.2}\"",
+                "{} {} ({name}): {dropped} of {} detections off {detail}",
                 if dry_run { "would clean" } else { "cleaned" },
                 track.id,
                 track.n_detections,
-                track.bound_fit_residual_arcsec.unwrap_or(f64::NAN),
-                plan.bound_fit_residual_arcsec.unwrap_or(f64::NAN),
             ));
             if !dry_run {
                 let written = match commit_upsert(db, plan).await {
@@ -206,6 +313,9 @@ async fn apply(
                 }
             }
             counts.cleaned += 1;
+            if matches!(against, Against::KnownOrbit) {
+                counts.cleaned_on_known_orbit += 1;
+            }
             counts.detections_dropped += dropped;
         }
         Outcome::Deleted(reason) => {
@@ -318,6 +428,7 @@ pub async fn run(
         .await
         .map_err(failed)?;
     let total = pass.tracks + remaining;
+    load_planets().await.map_err(failed)?;
     ctx.info(format!(
         "{remaining} track(s) to check{}",
         if params.dry_run {
