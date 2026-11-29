@@ -97,7 +97,7 @@ pub fn galaxy_from_ned(doc: &Document, config: &HostGalaxyConfig) -> Option<Gala
         redshift_err: opt_f64(doc, "z_unc"),
         redshift_type: ned_redshift_type(doc),
         redshift_catalog: opt_f64(doc, "z").map(|_| config.ned_catalog.clone()),
-        redshift_source_id: opt_objname(doc, "_id"),
+        redshift_source_id: opt_f64(doc, "z").and_then(|_| opt_objname(doc, "_id")),
         dist_mpc: opt_f64(doc, "DistMpc"),
         dist_mpc_method: opt_string(doc, "DistMpc_method"),
         mag: opt_f64(doc, "m_Ks"),

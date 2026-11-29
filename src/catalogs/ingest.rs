@@ -108,6 +108,7 @@ pub struct Inserter {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Tally {
     pub inserted: u64,
+    pub updated: u64,
     pub skipped: u64,
 }
 
@@ -118,6 +119,7 @@ pub struct IngestReport {
     pub read: u64,
     /// Records the workers acknowledged into Mongo.
     pub inserted: u64,
+    pub updated: u64,
     /// Source records that failed to parse and were skipped.
     pub skipped: u64,
 }
@@ -126,6 +128,7 @@ impl IngestReport {
     pub fn merge(&mut self, other: IngestReport) {
         self.read += other.read;
         self.inserted += other.inserted;
+        self.updated += other.updated;
         self.skipped += other.skipped;
     }
 }
@@ -218,6 +221,7 @@ impl Inserter {
             match handle.await {
                 Ok(Ok(t)) => {
                     tally.inserted += t.inserted;
+                    tally.updated += t.updated;
                     tally.skipped += t.skipped;
                 }
                 Ok(Err(e)) => first_error = first_error.or(Some(e)),
@@ -298,7 +302,7 @@ where
             }
         }
         if batch.len() >= batch_size {
-            tally.inserted += write_batch(
+            let (inserted, updated) = write_batch(
                 &collection,
                 std::mem::take(&mut batch),
                 worker_id,
@@ -306,12 +310,16 @@ where
                 versioned,
             )
             .await?;
+            tally.inserted += inserted;
+            tally.updated += updated;
             batch.reserve(batch_size);
         }
     }
     if !batch.is_empty() {
-        tally.inserted +=
+        let (inserted, updated) =
             write_batch(&collection, batch, worker_id, &inserted_total, versioned).await?;
+        tally.inserted += inserted;
+        tally.updated += updated;
     }
     Ok(tally)
 }
@@ -329,7 +337,7 @@ async fn write_batch(
     worker_id: usize,
     inserted_total: &AtomicU64,
     versioned: bool,
-) -> Result<u64, IngestError> {
+) -> Result<(u64, u64), IngestError> {
     if versioned {
         let models: Vec<WriteModel> = batch
             .into_iter()
@@ -341,14 +349,10 @@ async fn write_batch(
             .ordered(false)
             .await?;
         let inserted = result.upserted_count as u64;
-        tracing::debug!(
-            worker_id,
-            inserted,
-            updated = result.modified_count,
-            "applied catalog revisions"
-        );
+        let updated = result.modified_count as u64;
+        tracing::debug!(worker_id, inserted, updated, "applied catalog revisions");
         inserted_total.fetch_add(inserted, Ordering::Relaxed);
-        return Ok(inserted);
+        return Ok((inserted, updated));
     }
     let n = batch.len() as u64;
     let opts = mongodb::options::InsertManyOptions::builder()
@@ -358,7 +362,7 @@ async fn write_batch(
         Ok(result) => {
             let written = result.inserted_ids.len() as u64;
             inserted_total.fetch_add(written, Ordering::Relaxed);
-            Ok(written)
+            Ok((written, 0))
         }
         Err(e) => match duplicate_key_count(&e) {
             Some(duplicates) => {
@@ -374,7 +378,7 @@ async fn write_batch(
                     "batch had records already present, counting only the new ones"
                 );
                 inserted_total.fetch_add(written, Ordering::Relaxed);
-                Ok(written)
+                Ok((written, 0))
             }
             None => Err(e.into()),
         },
@@ -445,19 +449,19 @@ mod tests {
             write_batch(&collection, vec![seed.clone()], 0, &count, true)
                 .await
                 .unwrap(),
-            1
+            (1, 0)
         );
         assert_eq!(
             write_batch(&collection, vec![gained.clone()], 0, &count, true)
                 .await
                 .unwrap(),
-            0
+            (0, 1)
         );
         assert_eq!(
             write_batch(&collection, vec![seed, gained], 0, &count, true)
                 .await
                 .unwrap(),
-            0
+            (0, 0)
         );
         let result = collection
             .find_one(doc! {"_id":"gaia-dr3:123"})

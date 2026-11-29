@@ -357,6 +357,8 @@ struct ArchiveObjectGains {
     compared_at_utc: String,
     first_spectrum_id: Option<String>,
     new_rv_nights: u32,
+    new_survey_spectra: u32,
+    new_independent_visits: u32,
     new_phase_visits: u32,
 }
 
@@ -410,6 +412,7 @@ struct CrossPipelineRv {
     scatter_km_s: f64,
 }
 
+#[serde_with::skip_serializing_none]
 #[derive(Debug, Serialize, Deserialize)]
 struct ArchivalRvVisit {
     id: String,
@@ -424,10 +427,16 @@ struct ArchivalRvVisit {
     rv_error_km_s: f64,
     effective_error_km_s: f64,
     spectrum: Option<ArchiveSpectrumLocator>,
+    rv_reference_id: Option<String>,
+    rv_metadata_url: Option<String>,
+    physical_observation_id: Option<String>,
+    archive_bmjd: Option<f64>,
+    line_rvs: Option<mongodb::bson::Document>,
+    sky_shift_km_s: Option<f64>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
 #[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
 struct ArchiveSpectrumLocator {
     format: String,
     url: Option<String>,
@@ -435,6 +444,8 @@ struct ArchiveSpectrumLocator {
     extensions: Option<Vec<String>>,
     target_id: Option<String>,
     layout: Option<String>,
+    #[serde(flatten)]
+    extra: mongodb::bson::Document,
 }
 
 // ---------------------------------------------------------------------------

@@ -85,6 +85,7 @@ where
     drop(sender);
     let tally = inserter.finish(workers).await?;
     report.inserted = tally.inserted;
+    report.updated = tally.updated;
     report.skipped += tally.skipped;
     if let Some(e) = first_error {
         tracing::warn!(

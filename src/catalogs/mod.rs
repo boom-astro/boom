@@ -741,8 +741,13 @@ pub async fn add_catalog(
 
         let done_count = (report.chunks_ingested + report.chunks_resumed) as u64;
         ctx.info(format!(
-            "chunk {} done ({}/{}): {} read, {} inserted",
-            chunk.id, done_count, report.chunks_total, ingested.read, ingested.inserted
+            "chunk {} done ({}/{}): {} read, {} inserted, {} updated",
+            chunk.id,
+            done_count,
+            report.chunks_total,
+            ingested.read,
+            ingested.inserted,
+            ingested.updated
         ));
         if ingested.skipped > 0 {
             // Said here as well as in the ledger, because the difference between

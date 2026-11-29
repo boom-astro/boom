@@ -245,7 +245,9 @@ The `archival-repeat-rv` staged catalog ingests the ranked output from the
 [archival spectroscopy tools](archival-spectroscopy.md) in boompy. Stage
 `candidates-v1.jsonl.gz` at
 `<catalog data path>/staged/archival-repeat-rv/` and run the catalog ingest
-task. The archive-wide scan reads the completed LAMOST, SDSS, and DESI
+task. To replace a previous scan, submit it with `drop_existing: true`: the
+staged file keeps the same chunk ID, so a plain re-run skips it as already
+ingested. The archive-wide scan reads the completed LAMOST, SDSS, and DESI
 metadata manifest and optionally a normalized public 4MOST visit export. It
 keeps archive FITS locators, RV frame and exposure duration where available
 for the best pair in each candidate.
