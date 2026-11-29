@@ -67,6 +67,7 @@ nav:
       - Task system: task-system.md
       - Archival catalogs: catalogs.md
       - Argus: argus.md
+      - Spectra: spectra.md
   - Classification and fits:
       - AppleCiDER: applecider.md
       - Villar light-curve fits: villar-fit.md

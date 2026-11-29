@@ -7,6 +7,7 @@ mod lsst;
 mod roman;
 mod shared_aux;
 pub mod simulation;
+mod spectra;
 mod winter;
 mod ztf;
 
@@ -16,9 +17,10 @@ pub use base::{
     alert_to_avro_bytes, build_filter_pipeline, build_loaded_filter, build_loaded_filters,
     create_producer, load_alert_schema, load_schema, reject_unknown_candidate_fields, run_filter,
     run_filter_worker, send_alert_to_kafka, to_avro_bytes, uses_field_in_filter,
-    validate_filter_pipeline, watchlist_projections, Alert, AlertHostGalaxy, Filter, FilterError,
-    FilterResults, FilterVersion, FilterWorker, FilterWorkerError, LoadedFilter, Origin,
-    Photometry, SurveyMatch, SurveyMatches, SURVEYS_REQUIRING_PERMISSIONS, VALID_ZTF_PROGRAMIDS,
+    validate_filter_pipeline, watchlist_projections, Alert, AlertHostGalaxy, AlertSpectrum, Filter,
+    FilterError, FilterResults, FilterVersion, FilterWorker, FilterWorkerError, LoadedFilter,
+    Origin, Photometry, SurveyMatch, SurveyMatches, SURVEYS_REQUIRING_PERMISSIONS,
+    VALID_ZTF_PROGRAMIDS,
 };
 use base::{
     parse_programid_candid_tuple, record_filter_result, update_aliases_index_multiple,
@@ -40,6 +42,10 @@ pub use lsst::{
 use lsst::{build_lsst_aux_data, insert_lsst_aux_pipeline_if_needed, lsst_survey_match};
 pub use roman::{build_roman_filter_pipeline, RomanFilterWorker};
 use shared_aux::{aux_lookup, run_filters};
+pub use spectra::{
+    build_spectra_alerts, build_spectra_filter_pipeline, create_spectra_filter_alert_pipeline,
+    SpectraFilterWorker,
+};
 pub use winter::{
     build_winter_alerts, build_winter_filter_pipeline, create_winter_filter_alert_pipeline,
     WinterFilterWorker,

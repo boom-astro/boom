@@ -2,7 +2,7 @@ use boom::{
     conf::load_dotenv,
     kafka::{
         AlertProducer, AskapAlertProducer, DecamAlertProducer, RomanAlertProducer,
-        WinterAlertProducer, ZtfAlertProducer,
+        SpectraAlertProducer, WinterAlertProducer, ZtfAlertProducer,
     },
     utils::{
         enums::{ProgramId, Survey},
@@ -77,6 +77,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Survey::Roman => {
             let producer = RomanAlertProducer::new(date, limit, &server_url, true);
+            producer.produce(None).await?;
+        }
+        Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
+            let producer = SpectraAlertProducer::new(args.survey.clone(), limit, &server_url, true);
             producer.produce(None).await?;
         }
         _ => {

@@ -3,8 +3,8 @@ use crate::{
     conf::{self, AppConfig},
     filter::{
         build_argus_filter_pipeline, build_askap_filter_pipeline, build_decam_filter_pipeline,
-        build_lsst_filter_pipeline, build_roman_filter_pipeline, build_winter_filter_pipeline,
-        build_ztf_filter_pipeline,
+        build_lsst_filter_pipeline, build_roman_filter_pipeline, build_spectra_filter_pipeline,
+        build_winter_filter_pipeline, build_ztf_filter_pipeline,
     },
     scheduler::{count_filtered_alerts, record_kafka_alert_published, record_worker_retry},
     utils::{
@@ -229,6 +229,16 @@ pub struct Alert {
     pub cutout_difference: Vec<u8>,
     pub survey_matches: SurveyMatches,
     pub host_galaxy: Option<AlertHostGalaxy>,
+    /// Set by the spectroscopic surveys only.
+    #[serde(default)]
+    pub spectrum: Option<AlertSpectrum>,
+}
+
+#[serdavro]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AlertSpectrum {
+    pub candidate: crate::alert::SpectrumCandidate,
+    pub properties: Option<crate::enrichment::SpectraAlertProperties>,
 }
 
 #[serdavro]
@@ -415,7 +425,7 @@ pub fn uses_field_in_filter(filter_pipeline: &[serde_json::Value], field: &str) 
     None
 }
 
-const JOINED_FIELDS: [&str; 13] = [
+const JOINED_FIELDS: [&str; 14] = [
     "prv_candidates",
     "prv_nondetections",
     "fp_hists",
@@ -429,6 +439,7 @@ const JOINED_FIELDS: [&str; 13] = [
     "LSST.fp_hists",
     "DECAM.prv_candidates",
     "DECAM.fp_hists",
+    "spectra",
 ];
 
 fn reads_joined_field(value: &serde_json::Value) -> bool {
@@ -517,6 +528,9 @@ fn candidate_fields(survey: &Survey) -> std::collections::HashSet<String> {
         Survey::Askap => crate::alert::AskapCandidate::get_schema(),
         Survey::Argus => return crate::alert::argus_candidate_fields(),
         Survey::Roman => crate::alert::RomanCandidate::get_schema(),
+        Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
+            crate::alert::SpectrumCandidate::get_schema()
+        }
     };
     match schema {
         Schema::Record(record) => record.fields.iter().map(|f| f.name.clone()).collect(),
@@ -957,6 +971,9 @@ pub async fn build_filter_pipeline(
         Survey::Askap => build_askap_filter_pipeline(pipeline, permissions).await?,
         Survey::Argus => build_argus_filter_pipeline(pipeline, permissions).await?,
         Survey::Roman => build_roman_filter_pipeline(pipeline, permissions).await?,
+        Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
+            build_spectra_filter_pipeline(survey, pipeline, permissions).await?
+        }
     };
     Ok(pipeline)
 }
@@ -1528,6 +1545,7 @@ mod tests {
     #[test]
     fn test_to_avro_bytes() {
         let alert = Alert {
+            spectrum: None,
             candid: 123456789,
             object_id: "ZTF18aaayemv".to_string(),
             jd: 2459123.12345,
@@ -1578,6 +1596,7 @@ mod tests {
         let config = load_config(Some(TEST_CONFIG_FILE)).unwrap();
         let producer = create_producer(&config.kafka.producer).await.unwrap();
         let alert = Alert {
+            spectrum: None,
             candid: 123456789,
             object_id: "ZTF18aaayemv".to_string(),
             jd: 2459123.12345,
