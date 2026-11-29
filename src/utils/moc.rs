@@ -2,6 +2,7 @@ use crate::utils::spatial::HPX_DEPTH;
 use cdshealpix::nested;
 use fitsio::FitsFile;
 use flare::spatial::great_circle_distance;
+use moc::deser::fits::multiordermap::from_fits_multiordermap;
 use moc::deser::fits::skymap::from_fits_skymap;
 use moc::deser::fits::{from_fits_ivoa, MocIdxType, MocQtyType, MocType};
 use moc::moc::range::RangeMOC;
@@ -38,10 +39,11 @@ pub fn moc_from_fits_bytes(bytes: &[u8]) -> Result<HpxMoc, String> {
 }
 
 /// Threshold a HEALPix skymap at a cumulative credible level (0.9 = the 90% region).
+///
+/// Takes a flat map (Fermi GBM) or a multi-order NUNIQ map (LVK BAYESTAR).
 pub fn moc_from_skymap_bytes(bytes: &[u8], credible_level: f64) -> Result<HpxMoc, String> {
-    let reader = BufReader::new(Cursor::new(bytes));
-    from_fits_skymap(
-        reader,
+    let flat = from_fits_skymap(
+        BufReader::new(Cursor::new(bytes)),
         0.0,            // skip_value_le_this: don't skip any pixels by value
         0.0,            // cumul_from: start from 0
         credible_level, // cumul_to: stop at the credible level
@@ -49,8 +51,24 @@ pub fn moc_from_skymap_bytes(bytes: &[u8], credible_level: f64) -> Result<HpxMoc
         false,          // strict: include cells overlapping the boundary
         false,          // no_split: allow splitting cells at boundary
         false,          // reverse_decent
+    );
+    let flat_error = match flat {
+        Ok(moc) => return Ok(moc),
+        Err(e) => e,
+    };
+    // The same switches as the flat map, which has one more leading argument.
+    from_fits_multiordermap(
+        BufReader::new(Cursor::new(bytes)),
+        0.0,
+        credible_level,
+        false,
+        false,
+        false,
+        false,
     )
-    .map_err(|e| format!("Failed to parse skymap FITS: {}", e))
+    .map_err(|e| {
+        format!("Failed to parse skymap FITS: not a flat map ({flat_error}) nor a multi-order map ({e})")
+    })
 }
 
 /// Underflows below UNIQ 4, which [`parse_3d_skymap`] rejects at load.
@@ -996,6 +1014,57 @@ mod tests {
             fifty <= ninety,
             "50% took {fifty} cones against 90% at {ninety}"
         );
+    }
+
+    #[test]
+    fn test_a_multiorder_skymap_thresholds_to_its_peak() {
+        use super::is_in_moc;
+        let bytes = crate::utils::testing::peaked_multiorder_skymap(150.0, 30.0);
+        let moc = super::moc_from_skymap_bytes(&bytes, 0.9).expect("a 90% MOC");
+        assert!(is_in_moc(&moc, 150.0, 30.0));
+        assert!(!is_in_moc(&moc, 330.0, -30.0));
+        // No wider than the four peak cells, each 1/768 of the sky.
+        let area_deg2 = moc.coverage_percentage() * 41_252.96;
+        assert!(
+            area_deg2 <= 4.0 * 41_252.96 / 768.0 + 1e-6,
+            "{area_deg2} deg^2"
+        );
+    }
+
+    /// A multi-order map's region is ranked by density: a coarse cell holding
+    /// more probability than any fine cell, but at lower density, stays out.
+    #[test]
+    fn test_a_multiorder_skymap_ranks_cells_by_density() {
+        use super::{is_in_moc, nested};
+        use crate::utils::testing::multiorder_skymap_fits;
+        let uniq = |order: u32, ipix: u64| (1u64 << (2 * order + 2)) + ipix;
+        let area = |order: u32| 4.0 * std::f64::consts::PI / (12 * (1u64 << (2 * order))) as f64;
+        let (fine_ra, fine_dec, coarse_ra, coarse_dec) =
+            (150.0_f64, 30.0_f64, 330.0_f64, -30.0_f64);
+        let fine2 = nested::get(2).hash(fine_ra.to_radians(), fine_dec.to_radians());
+        let fine1 = fine2 / 4;
+        let coarse1 = nested::get(1).hash(coarse_ra.to_radians(), coarse_dec.to_radians());
+        assert_ne!(fine1, coarse1);
+
+        // Densest: four order-3 cells of 0.15 each. Next: one order-1 cell of 0.30.
+        let mut cells: Vec<(u64, f64)> = (0..4)
+            .map(|j| (uniq(3, 4 * fine2 + j), 0.15 / area(3)))
+            .collect();
+        cells.push((uniq(1, coarse1), 0.30 / area(1)));
+        cells.extend(
+            (4 * fine1..4 * fine1 + 4)
+                .filter(|&p| p != fine2)
+                .map(|p| (uniq(2, p), 0.01 / 3.0 / area(2))),
+        );
+        cells.extend(
+            (0..48)
+                .filter(|&p| p != fine1 && p != coarse1)
+                .map(|p| (uniq(1, p), 0.09 / 46.0 / area(1))),
+        );
+
+        let moc = super::moc_from_skymap_bytes(&multiorder_skymap_fits(&cells), 0.5).unwrap();
+        assert!(is_in_moc(&moc, fine_ra, fine_dec));
+        assert!(!is_in_moc(&moc, coarse_ra, coarse_dec));
     }
 
     /// Roughly the area of the largest Fermi localization seen in production.
