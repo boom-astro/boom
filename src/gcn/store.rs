@@ -344,7 +344,7 @@ mod tests {
     #[tokio::test]
     async fn an_lvk_superevent_keeps_each_distinct_skymap() {
         let gcn = scratch().await;
-        let aliases = vec!["LVK#S261128a".to_string()];
+        let aliases = vec!["IGWN#S261128a".to_string()];
         let first_map = peaked_multiorder_skymap(150.0, 30.0);
         let second_map = peaked_multiorder_skymap(20.0, -40.0);
         let lvk = |id: &str, notice_type: &str, minutes: i64, map: Option<&Vec<u8>>| GcnNotice {
@@ -423,7 +423,7 @@ mod tests {
         let gcn = scratch().await;
         let retraction = GcnNotice {
             trigger_time: None,
-            aliases: vec!["LVK#S261128z".to_string()],
+            aliases: vec!["IGWN#S261128z".to_string()],
             ..notice("r", Source::Lvk, None)
         };
         assert_eq!(
@@ -439,13 +439,13 @@ mod tests {
     async fn an_icecube_search_joins_its_lvk_event_by_alias() {
         let gcn = scratch().await;
         let gw = GcnNotice {
-            aliases: vec!["LVK#S261128a".to_string()],
+            aliases: vec!["IGWN#S261128a".to_string()],
             ..notice("gw", Source::Lvk, None)
         };
         // Two seconds off, so only the alias can join them.
         let search = GcnNotice {
             trigger_time: Some(time("2026-11-28T10:00:03Z")),
-            aliases: vec!["LVK#S261128a".to_string()],
+            aliases: vec!["IGWN#S261128a".to_string()],
             ..notice("nu", Source::IceCubeLvk, None)
         };
         store_notice(&gcn, &gw).await.unwrap();

@@ -132,7 +132,7 @@ fn parse_lvk_alert(topic: &str, payload: &[u8]) -> Result<Option<GcnNotice>, Not
     Ok(Some(GcnNotice {
         id: String::new(),
         source: Source::Lvk,
-        aliases: vec![format!("LVK#{superevent_id}")],
+        aliases: vec![format!("IGWN#{superevent_id}")],
         tags: lvk_tags(event, &alert_type),
         trigger_id: superevent_id,
         notice_type: alert_type,
@@ -396,7 +396,7 @@ fn parse_icecube_lvk(
     Ok(Some(GcnNotice {
         id: String::new(),
         source: Source::IceCubeLvk,
-        aliases: vec![format!("LVK#{superevent_id}")],
+        aliases: vec![format!("IGWN#{superevent_id}")],
         tags: vec![],
         trigger_id: superevent_id,
         notice_type: json["alert_type"].as_str().unwrap_or_default().to_string(),
@@ -560,7 +560,7 @@ mod tests {
         let notice = decode("igwn.gwalert", &payload);
         assert_eq!(notice.id, sha256_hex(payload.as_bytes()));
         assert_eq!(notice.notice_type, "PRELIMINARY");
-        assert_eq!(notice.aliases, ["LVK#S261128a"]);
+        assert_eq!(notice.aliases, ["IGWN#S261128a"]);
         has_tags(
             &notice,
             &[
@@ -587,7 +587,7 @@ mod tests {
     #[test]
     fn an_lvk_retraction_has_no_event_fields() {
         let notice = decode("igwn.gwalert", &lvk_alert("S261128a", "RETRACTION", None));
-        assert_eq!(notice.aliases, ["LVK#S261128a"]);
+        assert_eq!(notice.aliases, ["IGWN#S261128a"]);
         assert_eq!(notice.tags, ["LVK", "GW", "retracted"]);
         assert_eq!(notice.trigger_time, None);
         assert_eq!(notice.localization, None);
@@ -751,7 +751,7 @@ mod tests {
                 "pval_generic": null, "pval_bayesian": null}"#,
         );
         assert_eq!(notice.source, Source::IceCubeLvk);
-        assert_eq!(notice.aliases, ["LVK#S230914ak"]);
+        assert_eq!(notice.aliases, ["IGWN#S230914ak"]);
         assert!(notice.tags.is_empty());
         assert_eq!(notice.localization, None);
         assert_eq!(notice.properties.get_i64("n_events_coincident").unwrap(), 0);

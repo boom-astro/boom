@@ -2,7 +2,7 @@
 //! collections they are stored in, laid out as SkyPortal lays them out.
 //!
 //! - `gcn_events`: one per event, keyed by `dateobs` (the trigger time to the
-//!   nearest second), with the aliases (`LVK#S250101a`, `FERMI#bn250101123`) and
+//!   nearest second), with the aliases (`IGWN#S250101a`, `FERMI#bn250101123`) and
 //!   tags its notices carry. A notice joins the event sharing one of its
 //!   aliases, else the event at its `dateobs`.
 //! - `gcn_notices`: every notice, with its content and parsed properties.
