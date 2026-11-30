@@ -156,6 +156,7 @@ still resolves to the same catalog definition.
 | `galex` | `GALEX` | gzipped CSV | per release | Ultraviolet FUV/NUV photometry from the All-Sky Imaging Survey. |
 | `vsx` | `VSX` | fixed-width text | 1 | Variability types, magnitudes, epochs and periods for known and suspected variable stars. |
 | `panstarrs` | `PS1_DR2` | parquet | HEALPix partitions | Mean PSF magnitudes in grizy, from the HATS mirror of the DR2 otmo table. Requester-pays S3. Does not include the PS1-STRM `strm_*` columns crossmatch config projects. |
+| `panstarrs-hosts` | `PS1_DR2_HOSTS` | gzipped JSONL, **staged** | one per staged file | DR2 stack radii joined to PS1-STRM for the opt-in host fallback. |
 | `lsdr9` | `LSDR9` | parquet, from FITS pairs | one per `dr9/north` sweep file | Fluxes, Tractor shapes and photo-z posteriors for the BASS+MzLS reduction, which covers the sky DR10's DECam footprint does not reach. Each chunk is one published sweep file merged with its photo-z counterpart. No i-band: DR9 predates it. |
 | `lspsc` | `LSPSC` | gzipped JSONL, **staged** | one per exported chunk | Morphological resolved/unresolved scores for 3.1×10⁹ LS DR10 sources ([Liu et al. 2025](https://arxiv.org/abs/2505.17174)). Upstream is a cone-search API, so BOOM ingests an export of its own copy — see below. |
 | `erass1-main` | `eRASS1_Main` | parquet, from FITS in a tarball | 1 | eROSITA-DE DR1 Main, 930,203 X-ray sources detected in 0.2-2.3 keV, with fluxes, band rates, extent and detection likelihood. German half of the sky only (Galactic longitude 180° to 360°). |
@@ -163,6 +164,38 @@ still resolves to the same catalog definition.
 | `2sxps` | `2SXPS` | parquet, from FITS | 1 | Swift-XRT point sources, the 146,768 of the clean subset, with count rates, hardness ratios, fluxes and variability probabilities. |
 | `4fgl-dr4` | `4FGL_DR4` | parquet, from FITS | 1 | Fermi-LAT 14-year catalog, 7,195 gamma-ray sources with 95% error ellipses, fluxes, variability and associations. |
 | `regalade` | `REGALADE_v2` | parquet, from slices of one FITS table | 72 slices of 1M rows | 71.5 million galaxies within 2000 Mpc with distances, redshifts, stellar masses, ellipses and optical/WISE magnitudes, compiled for transient host identification ([Tranin et al. 2026](https://arxiv.org/abs/2508.13267)). See below. |
+
+### Pan-STARRS host fallback
+
+Prepare a catalog with one row per Pan-STARRS `objID`. Join
+[DR2 stack measurements](https://outerspace.stsci.edu/spaces/PANSTARRS/pages/298812430/PS1%2BStackObjectAttributes%2Btable%2Bfields)
+to [PS1-STRM](https://stdatu.stsci.edu/hlsp/ps1-strm) by object ID and resolve
+duplicate stack detections when preparing the join. Stage the completed
+`.jsonl.gz` parts in `<catalog data path>/staged/panstarrs-hosts/`. Each line
+uses an integer `_id` for `objID`, stack `ra` and `dec` in degrees,
+`rKronRad` in arcseconds, `rExtNSigma`, `strm_class`, and `strm_prob_galaxy`.
+The `strm_z_phot` and `strm_z_phot_err` fields are optional.
+
+Ingest `panstarrs-hosts` from the admin page. Then enable the fallback in a
+deployment's host association settings. Omitting `ps1_fallback` disables it.
+An empty `ps1_fallback: {}` uses these defaults.
+
+```yaml
+host_galaxy:
+  enabled: true
+  ps1_fallback:
+    radius_arcsec: 45.0
+    min_galaxy_score: 0.70
+    min_extendedness_sigma: 0.0
+    max_dlr: 3.0
+```
+
+The fallback runs when NED-LVS and Legacy leave no accepted host. It uses
+the r-band Kron radius as a circular size proxy in the existing DLR ranker.
+The resulting host carries the catalog and `objID`. A valid STRM photo-z
+carries the `photometric` redshift type, with the usual DESI preference for
+an available spectrum. The score remains the host ranker's uncalibrated
+posterior. The normal Pan-STARRS alert crossmatch has its own settings.
 
 ### Matching within a positional error
 
@@ -224,6 +257,40 @@ A chunk is a sweep file and its photo-z file, which are row-matched rather than
 joined on an id. The ingest checks that before merging them, because a truncated
 download would otherwise attach each source to a different source's redshift and
 nothing downstream could tell.
+
+### Archival repeat radial velocities
+
+The `archival-repeat-rv` staged catalog ingests the ranked output from the
+[archival spectroscopy tools](archival-spectroscopy.md) in boompy. Stage
+`candidates-v1.jsonl.gz` at
+`<catalog data path>/staged/archival-repeat-rv/` and run the catalog ingest
+task. To replace a previous scan, submit it with `drop_existing: true`: the
+staged file keeps the same chunk ID, so a plain re-run skips it as already
+ingested. The archive-wide scan reads the completed LAMOST, SDSS, and DESI
+metadata manifest and optionally a normalized public 4MOST visit export. It
+keeps archive FITS locators, RV frame and exposure duration where available
+for the best pair in each candidate.
+
+Authenticated BOOM users can query `Archival_Repeat_RV_v1` with
+`POST /queries/find` or `POST /queries/cone_search`. For example:
+
+```json
+{
+  "catalog_name": "Archival_Repeat_RV_v1",
+  "filter": {"comparison": "same_pipeline", "survey": "lamost", "n_visits": {"$gte": 3}},
+  "sort": {"pair_sigma": -1, "delta_km_s": -1, "_id": 1},
+  "limit": 100
+}
+```
+
+`pair_sigma` is a ranking statistic based on the visit uncertainties and
+instrument-specific error floors. A cross-survey pair has
+`comparison: "cross_pipeline"` and keeps the signed raw and corrected RV
+difference, calibration ID, and uncertainty components under `cross_pipeline`.
+Use the comparison filter to rank one category at a time.
+
+The catalog is available for direct
+queries and stays outside alert crossmatching.
 
 ### Staged catalogs
 
@@ -573,3 +640,19 @@ treated as "already written", so a record whose `_id` is already present is
 re-ingest safe to repeat; they do not make it a way to refresh data. See
 [Re-ingesting a catalog](#re-ingesting-a-catalog).
 
+
+### Archival spectroscopy updates
+
+The [archival spectroscopy exporter](archival-spectroscopy.md#publish-archival-spectroscopy-indices)
+produces the `archival-spectrum-visits` and `archival-spectrum-objects` staged
+catalogs. It publishes both shard families under the same immutable revision directory in
+`staged/archival-spectroscopy/`. Run `catalog_ingest` for visits, then objects
+after the visits finish. New chunks resume alongside the prior collection
+contents. Rows use stable IDs and only a higher revision can replace an
+existing row, so a replay cannot roll back newer metadata.
+
+Query `Archival_Spectrum_Objects` for watchlist candidates, including candidates
+with zero spectra. Look up `Archival_Spectrum_Visits` by `object_id` for visit
+and coadd metadata, phase or RV gains when supplied, and FITS locators.
+Multiple rows can share a physical visit. Spectral pixels are fetched from the
+archival locators by clients as needed.

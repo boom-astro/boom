@@ -37,13 +37,14 @@ mod error;
 mod likelihood;
 mod photometry;
 mod prior;
+mod ps1;
 mod sersic;
 mod types;
 
 pub use associate::{associate_host, AssociationConfig, AssociationResult};
 pub use association::{HostGalaxyAssociation, HostSummary, StoredHostCandidate};
 pub use catalog::{collect_galaxies, galaxy_from_legacy, galaxy_from_ned, LS_DR10, LS_DR9, NED};
-pub use config::HostGalaxyConfig;
+pub use config::{HostGalaxyConfig, Ps1FallbackConfig};
 pub use dlr::{compute_dlr, DlrResult};
 pub use ellipse::Ellipse;
 pub use error::HostError;
@@ -90,6 +91,23 @@ pub async fn associate_with_photometry(
     db: &mongodb::Database,
 ) -> Option<HostGalaxyAssociation> {
     let mut association = associate_from_xmatches(ra, dec, xmatches, config)?;
+    if association.best_host.is_none() {
+        if let Some(fallback) =
+            ps1::associate(ra, dec, xmatches, config, survey, object_id, db).await
+        {
+            association = fallback;
+        }
+    }
+    add_spectrum_at_host_center(
+        &mut association,
+        xmatches,
+        config,
+        xmatch_configs,
+        survey,
+        object_id,
+        db,
+    )
+    .await;
     attach_photometry(
         &mut association,
         xmatches,
@@ -101,6 +119,63 @@ pub async fn associate_with_photometry(
     )
     .await;
     Some(association)
+}
+
+/// The alert's DESI cross-match is cut at a projected distance from the transient.
+#[allow(clippy::too_many_arguments)]
+async fn add_spectrum_at_host_center(
+    association: &mut HostGalaxyAssociation,
+    xmatches: &HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+    xmatch_configs: &[crate::conf::CatalogXmatchConfig],
+    survey: &crate::utils::enums::Survey,
+    object_id: &str,
+    db: &mongodb::Database,
+) {
+    let Some(best) = association.best_host.as_ref() else {
+        return;
+    };
+    if !catalog::lacks_spectroscopic_redshift(best.z, best.z_type.as_deref()) {
+        return;
+    }
+    let (ra, dec, radius) = (best.ra, best.dec, config.spectrum_match_arcsec);
+    let in_xmatches = xmatches
+        .get(&config.desi_catalog)
+        .and_then(|rows| catalog::nearest_galaxy_spectrum(rows, ra, dec, radius))
+        .is_some();
+    if in_xmatches {
+        return;
+    }
+    let Some(rows) = photometry::rows_at(
+        ra,
+        dec,
+        &config.desi_catalog,
+        radius,
+        xmatch_configs,
+        survey,
+        object_id,
+        db,
+    )
+    .await
+    else {
+        return;
+    };
+    let Some(spectrum) = catalog::nearest_galaxy_spectrum(&rows, ra, dec, radius) else {
+        return;
+    };
+    let z = crate::utils::spatial::get_opt_f64_from_doc(spectrum, "z");
+    let z_err = crate::utils::spatial::get_opt_f64_from_doc(spectrum, "zerr");
+    for host in association
+        .best_host
+        .iter_mut()
+        .chain(association.candidates.first_mut())
+    {
+        host.z = z;
+        host.z_err = z_err;
+        host.z_type = Some(catalog::SPECTROSCOPIC.to_string());
+        host.z_catalog = Some(config.desi_catalog.clone());
+        host.z_source_id = catalog::opt_objname(spectrum, "_id");
+    }
 }
 
 #[cfg(test)]
@@ -129,6 +204,49 @@ mod tests {
             "Diam_pa": 30.0_f64,
             "DistMpc": 16.8_f64,
         }
+    }
+
+    #[test]
+    fn desi_redshift_provenance_reaches_the_alert_summary() {
+        let config = enabled_config();
+        let mut host = ngc4321();
+        host.insert("z_tech", "PHOT");
+        let bad = doc! {
+            "_id": 123_i64, "ra": 185.72875, "dec": 15.8223,
+            "z": 0.91, "zerr": 0.00002, "zwarn": 4, "spectype": "GALAXY"
+        };
+        let good = doc! {
+            "_id": 39627848784286649_i64, "ra": 185.72885, "dec": 15.8223,
+            "z": 0.0054, "zerr": 0.00001, "zwarn": 0, "spectype": "GALAXY"
+        };
+        let rows = HashMap::from([
+            (NED.to_string(), vec![host]),
+            (config.desi_catalog.clone(), vec![bad, good]),
+        ]);
+        let association = associate_from_xmatches(185.72875, 15.8223, &rows, &config).unwrap();
+        let summary = HostSummary::from(association.best_host.as_ref().unwrap());
+        assert_eq!(summary.z, Some(0.0054));
+        assert_eq!(summary.z_err, Some(0.00001));
+        assert_eq!(summary.z_type.as_deref(), Some("spectroscopic"));
+        assert_eq!(
+            summary.z_catalog.as_deref(),
+            Some(config.desi_catalog.as_str())
+        );
+        assert_eq!(summary.z_source_id.as_deref(), Some("39627848784286649"));
+        assert_eq!(summary.ra, Some(185.72875));
+        assert!(summary.posterior.is_some());
+    }
+
+    #[test]
+    fn an_older_best_host_summary_has_unknown_redshift_provenance() {
+        let old = doc! {
+            "name": "NGC 4321", "catalog": "NED", "z": 0.0054,
+            "sep_arcsec": 0.2, "d_dlr": 0.1
+        };
+        let summary: HostSummary = mongodb::bson::from_document(old).unwrap();
+        assert_eq!(summary.z, Some(0.0054));
+        assert_eq!(summary.z_type, None);
+        assert_eq!(summary.z_catalog, None);
     }
 
     #[test]

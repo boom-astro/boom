@@ -172,7 +172,8 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
     const bands = shown.map((lane, i) => {
       const upper = points.map((p) => `${x(p.t)},${y(sumOf(p.values.slice(0, i + 1)))}`);
       const lower = points.map((p) => `${x(p.t)},${y(sumOf(p.values.slice(0, i)))}`).reverse();
-      return { lane, area: [...upper, ...lower].join(" "), line: upper.join(" ") };
+      const start = Math.max(0, points.findIndex((p) => p.values[i] > 0) - 1);
+      return { lane, area: [...upper, ...lower].join(" "), line: upper.slice(start).join(" ") };
     }).filter(({ lane }) => lane.total > 0);
     return { total, top: y(total), bands };
   }, [lanes, shown, binMs, from, to, span, width, now]);
@@ -292,7 +293,7 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
           {(cumulative?.total ?? 0).toLocaleString()}
         </span>
         <span className="text-muted-foreground text-xs">
-          alerts received tonight{inProgress > 0 ? `, ${inProgress.toLocaleString()} in progress` : ""}
+          alerts received{inProgress > 0 ? `, ${inProgress.toLocaleString()} in progress` : ""}
         </span>
         <div className="mt-2 flex flex-wrap gap-1.5">
           {lanes.map((lane) => {
@@ -323,7 +324,7 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
         style={{ height: CUMULATIVE_HEIGHT }}
         onPointerMove={track}
         role="img"
-        aria-label={`${label}: ${(cumulative?.total ?? 0).toLocaleString()} alerts tonight`}
+        aria-label={`${label}: ${(cumulative?.total ?? 0).toLocaleString()} alerts`}
       >
         {sky()}
         {cumulative && (
@@ -350,7 +351,7 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
       <div className="flex min-w-0 flex-col justify-center" style={{ minHeight: BATCH_HEIGHT }}>
         <span className="text-sm font-medium">Per {data.bin_minutes} minutes</span>
         <span className="text-muted-foreground text-xs">
-          {batches.peak ? `peak ${batches.peak.total.toLocaleString()} at ${utc(batches.peak.t)}` : "no alerts yet"}
+          {batches.peak ? `peak ${batches.peak.total.toLocaleString()} at ${utc(batches.peak.t)}` : "no alerts"}
         </span>
       </div>
       <div

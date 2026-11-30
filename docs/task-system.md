@@ -201,6 +201,8 @@ later.
 | `backfill_host_galaxy` | Score stored galaxy cross-matches and write `host_galaxy` on `alerts_aux`. |
 | `backfill_hpx` | Write `coordinates.hpx` onto alerts that predate the field, so MOC region queries can find them. |
 | `backfill_track_elements` | Write `orbit.e`, `orbit.q`, `rms_ratio` and `flags` onto tracks stored before they were. |
+| `hold_tracks_to_precision` | Refit every stored track as the linker refits a new or extended one, dropping detections beyond 5 sigma of their survey's precision and deleting a track that would lose more than a quarter of them or keep fewer than 4. Run with `dry_run` first; `after` starts after a given track id. |
+| `publish_tracks` | Run the filters reading `track` over given tracks, whatever their age, and publish what passes on each survey's results topic. |
 | `repair_photometry` | Rewrite `alerts_aux` timeseries arrays that are out of order, duplicated, or carry a non-numeric `jd`. Deletes the offending points — run with `dry_run` first. |
 | `enrich_reprocess` | Select alerts, queue them, and re-run enrichment over them. See [alert-processing.md](./alert-processing.md). |
 | `mpcorb_ingest` | Re-download MPC orbital elements and swap them into `MPC_orbits`. |
@@ -407,9 +409,10 @@ before they were.
 
 Each worker moves its batch onto its own in-flight list and clears it once the
 batch is processed. A batch that fails is retried one alert at a time; the
-alerts that still fail, and the batch of a worker that died, go to
-`<queue>_failed`. The run then fails and names that list, which can be passed
-back as `input_queue` to retry them.
+alerts that still fail, a batch still running after 15 minutes, and the batch
+of a worker that died or did not stop in time go to `<queue>_failed`. The run
+then fails and names that list, which can be passed back as `input_queue` to
+retry them.
 
 Selection is explicit rather than inferred: everything not enriched by the
 current set (`stale`, the one to use after changing a model or a formula),
