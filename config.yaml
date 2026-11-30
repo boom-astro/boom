@@ -853,11 +853,8 @@ crossmatch:
         RA_Counterpart: 1
         DEC_Counterpart: 1
     Euclid_DR1_SPE:
-      radius: 30.0 # 30 arcseconds
-      use_distance: true
-      distance_key: "spe_z"
-      distance_max: 30.0
-      distance_max_near: 300.0
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
       projection:
         _id: 1
         ra: 1
@@ -871,11 +868,8 @@ crossmatch:
         spe_gal_prob: 1
         spe_qso_prob: 1
     Euclid_DR1_PHZ:
-      radius: 30.0 # 30 arcseconds
-      use_distance: true
-      distance_key: "phz_median"
-      distance_max: 30.0
-      distance_max_near: 300.0
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
       projection:
         _id: 1
         ra: 1
@@ -1348,11 +1342,8 @@ crossmatch:
         RA_Counterpart: 1
         DEC_Counterpart: 1
     Euclid_DR1_SPE:
-      radius: 30.0 # 30 arcseconds
-      use_distance: true
-      distance_key: "spe_z"
-      distance_max: 30.0
-      distance_max_near: 300.0
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
       projection:
         _id: 1
         ra: 1
@@ -1366,11 +1357,8 @@ crossmatch:
         spe_gal_prob: 1
         spe_qso_prob: 1
     Euclid_DR1_PHZ:
-      radius: 30.0 # 30 arcseconds
-      use_distance: true
-      distance_key: "phz_median"
-      distance_max: 30.0
-      distance_max_near: 300.0
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
       projection:
         _id: 1
         ra: 1
@@ -1843,11 +1831,8 @@ crossmatch:
         RA_Counterpart: 1
         DEC_Counterpart: 1
     Euclid_DR1_SPE:
-      radius: 30.0 # 30 arcseconds
-      use_distance: true
-      distance_key: "spe_z"
-      distance_max: 30.0
-      distance_max_near: 300.0
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
       projection:
         _id: 1
         ra: 1
@@ -1861,11 +1846,8 @@ crossmatch:
         spe_gal_prob: 1
         spe_qso_prob: 1
     Euclid_DR1_PHZ:
-      radius: 30.0 # 30 arcseconds
-      use_distance: true
-      distance_key: "phz_median"
-      distance_max: 30.0
-      distance_max_near: 300.0
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
       projection:
         _id: 1
         ra: 1
@@ -2330,11 +2312,8 @@ crossmatch:
         RA_Counterpart: 1
         DEC_Counterpart: 1
     Euclid_DR1_SPE:
-      radius: 30.0 # 30 arcseconds
-      use_distance: true
-      distance_key: "spe_z"
-      distance_max: 30.0
-      distance_max_near: 300.0
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
       projection:
         _id: 1
         ra: 1
@@ -2348,11 +2327,8 @@ crossmatch:
         spe_gal_prob: 1
         spe_qso_prob: 1
     Euclid_DR1_PHZ:
-      radius: 30.0 # 30 arcseconds
-      use_distance: true
-      distance_key: "phz_median"
-      distance_max: 30.0
-      distance_max_near: 300.0
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
       projection:
         _id: 1
         ra: 1
@@ -2839,11 +2815,8 @@ crossmatch:
         RA_Counterpart: 1
         DEC_Counterpart: 1
     Euclid_DR1_SPE:
-      radius: 30.0 # 30 arcseconds
-      use_distance: true
-      distance_key: "spe_z"
-      distance_max: 30.0
-      distance_max_near: 300.0
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
       projection:
         _id: 1
         ra: 1
@@ -2857,11 +2830,8 @@ crossmatch:
         spe_gal_prob: 1
         spe_qso_prob: 1
     Euclid_DR1_PHZ:
-      radius: 30.0 # 30 arcseconds
-      use_distance: true
-      distance_key: "phz_median"
-      distance_max: 30.0
-      distance_max_near: 300.0
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
       projection:
         _id: 1
         ra: 1

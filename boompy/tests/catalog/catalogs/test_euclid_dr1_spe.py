@@ -19,12 +19,9 @@ OBJECTS = {
 }
 
 
-def _write(root, table, order, pixel, rows):
-    path = (
-        root
-        / f"spectro_z_spe_{table}_deep"
-        / f"euclid_dr1_reformatted_catalogs_spectro_z_spe_{table}_deep-hats"
-    )
+def _write(root, table, order, pixel, rows, suffix="deep"):
+    name = f"spectro_z_spe_{table}_{suffix}"
+    path = root / name / f"euclid_dr1_reformatted_catalogs_{name}-hats"
     part = path / "dataset" / f"Norder={order}/Dir=0/Npix={pixel}"
     part.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.Table.from_pylist(rows), part / "part0.parquet")
@@ -121,6 +118,38 @@ def test_a_malformed_chunk_id_is_refused():
         spe.fetch_chunk("shallow_order0_pix2", None)
 
 
-def test_deep_is_ingested_before_wide():
-    """The ingest keeps the first document per `_id`."""
-    assert list(spe.SURVEYS) == ["deep", "wide"]
+@pytest.fixture
+def wide(tree, monkeypatch):
+    """Wide galaxies around Deep object 1 at (1, -1): 11 is 0.1" from it, 12 is
+    1" from it and 13 is far away."""
+    monkeypatch.setattr(spe, "SURVEYS", {"deep": "deep", "wide": "wide_survey"})
+    positions = {11: -1 + 0.1 / 3600, 12: -1 + 1 / 3600, 13: 20.0}
+    _write(
+        tree,
+        "classification",
+        0,
+        2,
+        [
+            {
+                "object_id": i,
+                "ra_from_object_id": 1.0,
+                "dec_from_object_id": dec,
+                "spe_class": "galaxy",
+                "spe_star_prob": 0.0,
+                "spe_gal_prob": 1.0,
+                "spe_qso_prob": 0.0,
+            }
+            for i, dec in positions.items()
+        ],
+        suffix="wide_survey",
+    )
+    for table in spe.CANDIDATES.values():
+        rows = [row for i in positions for row in _candidates(i, 1.3, 0.999)]
+        _write(tree, table, 1, 8, rows, suffix="wide_survey")
+    return tree
+
+
+def test_a_wide_object_with_a_reliable_deep_twin_is_dropped(wide):
+    table = spe.reliable("wide", hats.Partition(0, 2))
+    assert table.column("object_id").to_pylist() == [12, 13]
+    assert set(table.column("survey").to_pylist()) == {"wide"}

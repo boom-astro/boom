@@ -225,9 +225,11 @@ is also `_id`.
 least 0.99 (`MIN_Z_PROB` in `euclid_dr1_spe.py`): about 17% of classified Wide
 objects, 3.7 million in the largest partition. Classified objects carry
 `SPE_ERROR_FLAG` 0, so the quality table is not read. The largest chunk peaks
-at about 3 GB of memory. Deep is ingested first, and
-an object in both keeps its Deep redshift. `spe_z_rel` is stored but is not a
-probability (median 0.03); cut on `spe_z_prob`.
+at about 3 GB of memory. `object_id` encodes the measured position, so a
+source observed in both Deep and Wide has two ids; a Wide object within 0.3" of
+a kept Deep object is dropped (`TWIN_ARCSEC`), keeping the Deep redshift.
+`spe_z_rel` is stored but is not a probability (median 0.03); cut on
+`spe_z_prob`.
 
 **PHZ.** Rows with `phz_flags` 0 that PHZ accepts as a galaxy and not a star,
 with the median, 70% and 90% intervals, both modes, `phz_weight` and the
@@ -235,8 +237,10 @@ unified VIS/Y/J/H fluxes in µJy. The `fluxerr_*_unif` columns are all zero in
 DR1 and are left out. IRSA has not published the Wide photo-z as HATS yet; once
 it has, add it to `SURVEYS` in `euclid_dr1_phz.py`.
 
-Both are crossmatched like `DESI_DR1`, within 30 kpc at the row's redshift, and
-both are off in the production overrides until ingested.
+Both are crossmatched within a fixed 4", about 30 kpc at z 1-2. `use_distance`
+is not used: it converts with 1" = z/0.05 kpc, which holds only at low z and
+would give 0.8-1.7" at Euclid's redshifts. Both are off in the production
+overrides until ingested.
 
 `data/filters/lsst_euclid_nuclear.json` is a starting point for nuclear
 transients with a Euclid redshift: LSST alerts within 0.5" of a reliable SPE

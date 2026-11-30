@@ -10,15 +10,21 @@ read.
 A chunk is one classification partition. The candidate tables are partitioned
 more finely, so a chunk reads the candidate partitions overlapping it, and
 matching on `object_id` keeps the rows inside it.
+
+`object_id` encodes the measured position, so a source in both Deep and Wide has
+two ids. A Wide chunk drops its objects within `TWIN_ARCSEC` of a reliable Deep
+object, keeping the Deep redshift.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import astropy.units as u
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+from astropy.coordinates import SkyCoord
 
 from .. import hats
 from ..base import Chunk, ensure_dir
@@ -28,11 +34,12 @@ ID = "euclid-dr1-spe"
 
 ROOT = "nasa-irsa-euclid-dr1/contributed/dr1/hats/reformatted_catalogs"
 
-#: Chunk-id prefix to IRSA's table suffix. Deep first, so an object in both
-#: keeps its Deep redshift: the ingest keeps the first document per `_id`.
+#: Chunk-id prefix to IRSA's table suffix.
 SURVEYS = {"deep": "deep", "wide": "wide_survey"}
 
 MIN_Z_PROB = 0.99
+
+TWIN_ARCSEC = 0.3
 
 CLASS_COLUMNS = [
     "object_id",
@@ -158,8 +165,34 @@ def reliable(survey: str, partition: hats.Partition) -> pa.Table | None:
         {"ra_from_object_id": "ra", "dec_from_object_id": "dec"}
     )
     out = out.append_column("survey", pa.array([survey] * len(out)))
+    if survey == "wide":
+        out = _drop_deep_twins(fs, out, partition)
     # Batches arrive in no fixed order; this keeps a rerun's output identical.
     return out.sort_by("object_id")
+
+
+def _drop_deep_twins(fs, wide: pa.Table, partition: hats.Partition) -> pa.Table:
+    """`wide` without the objects within `TWIN_ARCSEC` of a reliable Deep object
+    in a Deep partition overlapping `partition`. A pair straddling the edge of
+    `partition` is kept."""
+    deep = [
+        reliable("deep", part)
+        for part in hats.partitions(fs, root("classification", "deep"))
+        if part.overlaps(partition)
+    ]
+    deep = [table for table in deep if table is not None]
+    if not deep or len(wide) == 0:
+        return wide
+    deep = pa.concat_tables(deep)
+
+    def coords(table: pa.Table) -> SkyCoord:
+        ra, dec = table.column("ra"), table.column("dec")
+        return SkyCoord(ra.to_numpy(), dec.to_numpy(), unit="deg")
+
+    _, separation, _ = coords(wide).match_to_catalog_sky(coords(deep))
+    twin = separation < TWIN_ARCSEC * u.arcsec
+    log(f"Euclid DR1 SPE wide {partition}: {twin.sum()} Deep twins dropped")
+    return wide.filter(pa.array(~twin))
 
 
 def fetch_chunk(chunk_id: str, dest: Path) -> list[Path]:
