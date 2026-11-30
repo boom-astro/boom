@@ -779,6 +779,7 @@ mod projection_tests {
             "isophote_mag",
             "ps1_catalog",
             "photometry_match_arcsec",
+            "ps1_fallback",
         ];
         for (name, config) in deployment_configs() {
             let Some(block) = config.split("\nhost_galaxy:").nth(1) else {
