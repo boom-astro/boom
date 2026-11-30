@@ -31,7 +31,7 @@ services:
       start_period: 10s
 
   valkey-cutouts:
-    image: valkey/valkey:7.2.6
+    image: valkey/valkey:8.1.4
     hostname: valkey-cutouts
     expose:
       - "6379"
@@ -39,7 +39,7 @@ services:
       - boom
     restart: always
     # maxmemory is applied by the app via CONFIG SET on connect (cache.max_memory in config.yaml)
-    command: valkey-server --save "" --appendonly no --maxmemory-policy volatile-ttl
+    command: valkey-server --save "" --appendonly no --maxmemory-policy volatile-ttl --io-threads 4
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
