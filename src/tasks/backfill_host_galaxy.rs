@@ -23,11 +23,11 @@ use crate::conf::CatalogXmatchConfig;
 use crate::utils::{
     db::{index_cuts, merge_filters, shard_filters},
     enums::Survey,
-    host::{self, HostGalaxyConfig, HostSummary, StoredHostCandidate},
+    host::{self, HostGalaxyAssociation, HostGalaxyConfig, HostSummary, StoredHostCandidate},
 };
 use futures::{StreamExt, TryStreamExt};
 use mongodb::{
-    bson::{doc, to_bson, Bson, Document},
+    bson::{doc, from_bson, to_bson, Bson, Document},
     options::{Hint, UpdateManyModel, UpdateOneModel, WriteModel},
     Namespace,
 };
@@ -225,7 +225,7 @@ async fn worker(
     batch_size: usize,
     dry_run: bool,
     no_host_pass: bool,
-) -> Result<(u64, u64), super::TaskError> {
+) -> Result<(u64, u64, u64), super::TaskError> {
     let catalogs = [
         config.ned_catalog.as_str(),
         config.ls_dr10_catalog.as_str(),
@@ -236,7 +236,9 @@ async fn worker(
     let db = client.database(&aux_ns.db);
     let mut batch: Vec<WriteModel> = Vec::with_capacity(2 * batch_size);
     let mut pending = 0u64;
+    let mut pending_aux = 0u64;
     let mut written = 0u64;
+    let mut alert_objects = 0u64;
     let mut unreadable = 0u64;
     // Named in the log, but only the first few: a systematic problem would
     // otherwise write one line per record into the run's logs.
@@ -250,6 +252,9 @@ async fn worker(
         let Some(object_id) = record.remove("_id") else {
             continue;
         };
+        let stored = record
+            .remove("host_galaxy")
+            .and_then(|stored| from_bson::<HostGalaxyAssociation>(stored).ok());
         let Some((ra, dec)) = position(&record) else {
             unreadable += 1;
             say(
@@ -287,6 +292,10 @@ async fn worker(
         else {
             continue;
         };
+        let changed = stored.as_ref() != Some(&association);
+        if !changed && association.best_host.is_none() {
+            continue;
+        }
         let encode = || -> Result<_, mongodb::bson::ser::Error> {
             Ok((
                 to_bson(&association)?,
@@ -305,15 +314,23 @@ async fn worker(
                 continue;
             }
         };
-        batch.push(WriteModel::UpdateOne(
-            UpdateOneModel::builder()
-                .namespace(aux_ns.clone())
-                .filter(doc! { "_id": object_id.clone() })
-                .update(doc! { "$set": { "host_galaxy": value } })
-                .build(),
-        ));
+        if changed {
+            batch.push(WriteModel::UpdateOne(
+                UpdateOneModel::builder()
+                    .namespace(aux_ns.clone())
+                    .filter(doc! { "_id": object_id.clone() })
+                    .update(doc! { "$set": { "host_galaxy": value } })
+                    .build(),
+            ));
+            pending_aux += 1;
+        }
+        let differs: Vec<Document> = alert_fields
+            .iter()
+            .map(|(field, value)| doc! { field.as_str(): { "$ne": value.clone() } })
+            .collect();
         // Alerts not enriched yet have no `properties` to complete.
-        let mut alerts_filter = doc! { "objectId": object_id, "properties": { "$type": "object" } };
+        let mut alerts_filter =
+            doc! { "objectId": object_id, "properties": { "$type": "object" }, "$or": differs };
         if no_host_pass && association.best_host.is_none() {
             alerts_filter.insert("properties.hosted", true);
         }
@@ -346,12 +363,12 @@ async fn worker(
                     .await
                     .map_err(failed)?;
             }
-            written += std::mem::take(&mut pending);
+            written += std::mem::take(&mut pending_aux);
+            alert_objects += std::mem::take(&mut pending);
         }
     }
 
     if !batch.is_empty() {
-        let n = pending;
         if !dry_run {
             client
                 .bulk_write(batch)
@@ -359,9 +376,10 @@ async fn worker(
                 .await
                 .map_err(failed)?;
         }
-        written += n;
+        written += pending_aux;
+        alert_objects += pending;
     }
-    Ok((written, unreadable))
+    Ok((written, alert_objects, unreadable))
 }
 
 /// In `_id` order, so each page is dirtied once rather than once per alert.
@@ -501,7 +519,8 @@ pub async fn run(
     }));
     drop(rx);
 
-    let mut projection = doc! { "_id": 1, "coordinates.radec_geojson.coordinates": 1 };
+    let mut projection =
+        doc! { "_id": 1, "coordinates.radec_geojson.coordinates": 1, "host_galaxy": 1 };
     for catalog in [
         &config.ned_catalog,
         &config.ls_dr10_catalog,
@@ -588,8 +607,9 @@ pub async fn run(
     };
 
     let (fed, per_worker) = futures::try_join!(feed, workers)?;
-    let total: u64 = per_worker.iter().map(|(written, _)| written).sum();
-    let unreadable: u64 = per_worker.iter().map(|(_, unreadable)| unreadable).sum();
+    let total: u64 = per_worker.iter().map(|(written, _, _)| written).sum();
+    let alert_objects: u64 = per_worker.iter().map(|(_, objects, _)| objects).sum();
+    let unreadable: u64 = per_worker.iter().map(|(_, _, unreadable)| unreadable).sum();
     if unreadable > 0 {
         ctx.warn(format!(
             "{unreadable} record(s) were left without a host_galaxy because their coordinates \
@@ -617,6 +637,8 @@ pub async fn run(
             },
         )
         .await;
+    }
+    if !params.dry_run && alert_objects > 0 {
         ctx.record_mutation(
             MutationTarget {
                 database: db.name().to_string(),
@@ -627,7 +649,7 @@ pub async fn run(
             Operation::Recompute,
             doc! {
                 "field": "properties.hosted, properties.best_host",
-                "objects": total as i64,
+                "objects": alert_objects as i64,
             },
         )
         .await;
@@ -636,7 +658,9 @@ pub async fn run(
     ctx.progress(
         fed,
         estimated.max(fed),
-        format!("{total} record(s) associated"),
+        format!(
+            "{total} record(s) changed, alerts of {alert_objects} object(s) brought up to date"
+        ),
     )
     .await;
 
@@ -681,6 +705,7 @@ pub async fn run(
         "survey": params.survey.to_string(),
         "scanned": fed,
         "written": total,
+        "alert_objects": alert_objects,
         "unreadable": unreadable,
         "no_host_alerts": no_host_alerts,
         "skip_existing": params.skip_existing,
