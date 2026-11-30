@@ -203,7 +203,7 @@ workers:
     alert:
       n_workers: 8
     enrichment:
-      n_workers: 12
+      n_workers: 4
       # Alerts per batch: the RPOP cap and the fixed ONNX input shape (CUDA pins SameAsRequested).
       # Lowered from main's 1000 because AppleCiDER runs a second, larger model
       # per alert: 250 measured ~12 GB VRAM on this stack.

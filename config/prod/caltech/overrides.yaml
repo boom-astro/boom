@@ -25,7 +25,7 @@ workers:
     alert:
       n_workers: 8
     enrichment:
-      n_workers: 12
+      n_workers: 4
     filter:
       n_workers: 4
   lsst:
