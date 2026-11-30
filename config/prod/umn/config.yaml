@@ -407,7 +407,7 @@ tns:
 gcn:
   server: "kafka.gcn.nasa.gov:9092"
   token_url: "https://auth.gcn.nasa.gov/oauth2/token"
-  group_id: "boom-gcn"
+  group_id: "boom-gcn-umn"
   client_id: "" # BOOM_GCN__CLIENT_ID and BOOM_GCN__CLIENT_SECRET; gcn_consumer exits without both
   client_secret: ""
   topics:

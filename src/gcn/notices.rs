@@ -9,6 +9,8 @@ use serde_json::{Map, Value};
 
 /// Used when a Fermi GBM notice reports no radius; the onboard (FLT) median.
 const FERMI_GBM_DEFAULT_RADIUS_DEG: f64 = 5.0;
+/// Fermi GBM radii are 1-sigma; sqrt(-2 ln 0.1) scales one to the 90% radius.
+const FERMI_GBM_SIGMAS_FOR_90: f64 = 2.145_966_026_289_347;
 /// Used when a neutrino notice reports no radius; tracks are typically under a degree.
 const NEUTRINO_DEFAULT_RADIUS_DEG: f64 = 0.5;
 /// Used when an FRB notice reports no radius; real-time localizations are arcminutes.
@@ -202,15 +204,22 @@ fn parse_fermi_voevent(
     published: DateTime<Utc>,
 ) -> Result<Option<GcnNotice>, NoticeError> {
     let xml = std::str::from_utf8(payload)?;
-    if xml.contains("role=\"test\"") {
-        return Ok(None);
-    }
     let params = voevent_params(xml);
     let param = |name: &str| voevent_param(&params, name);
     let number = |text: Option<&str>| text.and_then(|t| t.trim().parse::<f64>().ok());
 
+    // Real subthreshold notices carry role="test" too.
+    let is_test = match source {
+        Source::FermiGbmSubthreshold => param("Test_Submission") == Some("true"),
+        _ => xml.contains("role=\"test\""),
+    };
+    if is_test {
+        return Ok(None);
+    }
+
     let trigger_id = param("TrigID")
         .or_else(|| param("Trigger_Number"))
+        .or_else(|| param("Trans_Num"))
         .ok_or(NoticeError::MissingField("TrigID"))?
         .to_string();
     let trigger_time =
@@ -225,7 +234,8 @@ fn parse_fermi_voevent(
     let radius_deg = number(xml_element(xml, "Error2Radius"))
         .or_else(|| number(param("Error2Radius")))
         .filter(|r| r.is_finite() && *r > 0.0)
-        .unwrap_or(FERMI_GBM_DEFAULT_RADIUS_DEG);
+        .unwrap_or(FERMI_GBM_DEFAULT_RADIUS_DEG)
+        * FERMI_GBM_SIGMAS_FOR_90;
     let localization = match (ra, dec) {
         (Some(ra), Some(dec)) => Some(Localization::Circle {
             ra,
@@ -645,7 +655,7 @@ mod tests {
             Some(Localization::Circle {
                 ra: 276.95,
                 dec: 1.87,
-                radius_deg: 2.12
+                radius_deg: 2.12 * FERMI_GBM_SIGMAS_FOR_90
             })
         );
         assert_eq!(notice.properties.get_str("Burst_Signif").unwrap(), "6.5");
@@ -666,7 +676,10 @@ mod tests {
         let Some(Localization::Circle { radius_deg, .. }) = notice.localization else {
             panic!("expected a circle");
         };
-        assert_eq!(radius_deg, FERMI_GBM_DEFAULT_RADIUS_DEG);
+        assert_eq!(
+            radius_deg,
+            FERMI_GBM_DEFAULT_RADIUS_DEG * FERMI_GBM_SIGMAS_FOR_90
+        );
     }
 
     #[test]
@@ -683,11 +696,56 @@ mod tests {
         );
     }
 
+    const FERMI_SUBTHRESH: &str = r#"<?xml version = '1.0' encoding = 'UTF-8'?>
+<voe:VOEvent ivorn="ivo://nasa.gsfc.gcn/Fermi#GBM_SubThresh_2021-06-23T01:26:03.00_646104368_0-701" role="test" version="2.0">
+<Who>
+<Date>2021-06-23T06:24:03</Date>
+</Who>
+<What>
+<Param name="Trans_Num" value="646104368" ucd="meta.id" />
+<Param name="Trigger_ID" value="0x0" />
+<Group name="Trigger_ID">
+<Param name="Test_Submission" value="false" />
+</Group>
+<Group name="Misc_Flags">
+<Param name="Duration_class" value="short" />
+</Group>
+<Param name="HealPix_URL" value="https://gcn.gsfc.nasa.gov/notices_gbm_sub/gbm_subthresh_646104368.383999_healpix.fits" ucd="meta.ref.url" />
+</What>
+<WhereWhen>
+<ObsDataLocation><ObservationLocation><AstroCoords coord_system_id="UTC-FK5-GEO">
+<Time unit="s"><TimeInstant><ISOTime>2021-06-23T01:26:03.38</ISOTime></TimeInstant></Time>
+<Position2D unit="deg"><Name1>RA</Name1><Name2>Dec</Name2>
+<Value2><C1>222.3199</C1><C2>21.8900</C2></Value2>
+<Error2Radius>44.3900</Error2Radius>
+</Position2D>
+</AstroCoords></ObservationLocation></ObsDataLocation>
+</WhereWhen>
+<Why importance="0.5">
+<Inference probability="0.5"><Concept>process.variation.trans;em.gamma</Concept></Inference>
+</Why>
+</voe:VOEvent>"#;
+
     #[test]
     fn subthreshold_triggers_have_no_burst_alias() {
-        let notice = decode("gcn.classic.voevent.FERMI_GBM_SUBTHRESH", FERMI_FIN_POS);
+        let notice = decode("gcn.classic.voevent.FERMI_GBM_SUBTHRESH", FERMI_SUBTHRESH);
         assert_eq!(notice.source, Source::FermiGbmSubthreshold);
+        assert_eq!(notice.trigger_id, "646104368");
         assert!(notice.aliases.is_empty());
+
+        let xml = FERMI_SUBTHRESH.replace(
+            r#"name="Test_Submission" value="false""#,
+            r#"name="Test_Submission" value="true""#,
+        );
+        assert_eq!(
+            decode_notice(
+                "gcn.classic.voevent.FERMI_GBM_SUBTHRESH",
+                xml.as_bytes(),
+                published()
+            )
+            .unwrap(),
+            None
+        );
     }
 
     #[test]
