@@ -583,6 +583,7 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
+    REGALADE_v2: null
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true
@@ -911,6 +912,7 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
+    REGALADE_v2: null
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true
@@ -1239,6 +1241,7 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
+    REGALADE_v2: null
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true
@@ -1559,6 +1562,7 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
+    REGALADE_v2: null
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true
@@ -1901,6 +1905,7 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
+    REGALADE_v2: null
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true

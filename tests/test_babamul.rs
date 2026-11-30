@@ -1100,6 +1100,7 @@ async fn test_babamul_sends_ztf_alert_with_best_host() {
         posterior: Some(0.95),
         dist_mpc: Some(40.0),
         dist_mpc_method: Some("zIndependent".to_string()),
+        log_mstar: Some(10.4),
         sep_arcsec: 10.0,
         sep_kpc: Some(2.0),
         d_dlr: 1.0,

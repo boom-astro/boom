@@ -249,6 +249,7 @@ mod tests {
             z_source_id: None,
             dist_mpc: None,
             dist_mpc_method: None,
+            log_mstar: None,
             a_arcsec: 20.0,
             b_arcsec: 10.0,
             pa_deg: 0.0,

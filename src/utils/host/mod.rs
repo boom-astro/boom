@@ -108,6 +108,16 @@ pub async fn associate_with_photometry(
         db,
     )
     .await;
+    add_stellar_mass(
+        &mut association,
+        xmatches,
+        config,
+        xmatch_configs,
+        survey,
+        object_id,
+        db,
+    )
+    .await;
     attach_photometry(
         &mut association,
         xmatches,
@@ -178,6 +188,56 @@ async fn add_spectrum_at_host_center(
     }
 }
 
+/// Looked up at the host's center rather than taken from the alert's
+/// cross-match, which keeps each row only within its own `R1` of the transient
+/// and so can hold one row of a duplicated galaxy but not the other.
+#[allow(clippy::too_many_arguments)]
+async fn add_stellar_mass(
+    association: &mut HostGalaxyAssociation,
+    xmatches: &HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+    xmatch_configs: &[crate::conf::CatalogXmatchConfig],
+    survey: &crate::utils::enums::Survey,
+    object_id: &str,
+    db: &mongodb::Database,
+) {
+    let Some(best) = association.best_host.as_ref() else {
+        return;
+    };
+    let (ra, dec, z) = (best.ra, best.dec, best.z);
+    let (catalog, radius) = (
+        &config.stellar_mass_catalog,
+        config.stellar_mass_match_arcsec,
+    );
+    let log_mstar = |rows: &[Document]| {
+        catalog::stellar_mass_row(rows, ra, dec, radius, z)
+            .and_then(|row| crate::utils::spatial::get_opt_f64_from_doc(row, "logM"))
+    };
+    let found = match photometry::rows_at(
+        ra,
+        dec,
+        catalog,
+        radius,
+        xmatch_configs,
+        survey,
+        object_id,
+        db,
+    )
+    .await
+    {
+        Some(rows) => log_mstar(&rows),
+        // Not configured for this survey, or the lookup failed.
+        None => xmatches.get(catalog).and_then(|rows| log_mstar(rows)),
+    };
+    for host in association
+        .best_host
+        .iter_mut()
+        .chain(association.candidates.first_mut())
+    {
+        host.log_mstar = found;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +264,84 @@ mod tests {
             "Diam_pa": 30.0_f64,
             "DistMpc": 16.8_f64,
         }
+    }
+
+    #[tokio::test]
+    async fn the_best_host_takes_the_stellar_mass_at_its_redshift() -> anyhow::Result<()> {
+        use crate::conf::{arcsec_to_radians, CatalogXmatchConfig};
+        use crate::utils::enums::Survey;
+        use crate::utils::spatial::Coordinates;
+
+        let config = enabled_config();
+        let test_db = crate::conf::get_test_db().await;
+        let db = test_db
+            .client()
+            .database(&format!("test_host_mass_{}", uuid::Uuid::new_v4().simple()));
+        let collection = db.collection::<Document>(&config.stellar_mass_catalog);
+        // NGC 4321 at z = 0.00524, listed twice at different distances.
+        let (ra, dec) = (185.728_75, 15.822_3);
+        let mut rows = vec![
+            doc! { "_id": 5_i64, "ra": ra, "dec": dec, "z": 0.021, "logM": 10.1 },
+            doc! { "_id": 6_i64, "ra": ra, "dec": dec, "z": 0.0053, "logM": 10.9 },
+        ];
+        for row in rows.iter_mut() {
+            let coordinates = mongodb::bson::to_document(&Coordinates::new(ra, dec))?;
+            row.insert("coordinates", coordinates);
+        }
+        collection.insert_many(rows).await?;
+        collection
+            .create_index(
+                mongodb::IndexModel::builder()
+                    .keys(doc! { "coordinates.radec_geojson": "2dsphere" })
+                    .build(),
+            )
+            .await?;
+        let xmatch_configs = [CatalogXmatchConfig {
+            catalog: config.stellar_mass_catalog.clone(),
+            radius: arcsec_to_radians(300.0),
+            projection: doc! { "_id": 1, "ra": 1, "dec": 1, "z": 1, "logM": 1 },
+            ..Default::default()
+        }];
+        async fn log_mstar(
+            xmatches: &HashMap<String, Vec<Document>>,
+            config: &HostGalaxyConfig,
+            xmatch_configs: &[CatalogXmatchConfig],
+            db: &mongodb::Database,
+        ) -> Option<f64> {
+            let (ra, dec) = (185.728_75 + 30.0 / 3600.0, 15.822_3);
+            let association = associate_with_photometry(
+                ra,
+                dec,
+                xmatches,
+                config,
+                xmatch_configs,
+                &Survey::Ztf,
+                "ZTF26aaaaaaa",
+                db,
+            )
+            .await
+            .unwrap();
+            HostSummary::from(association.best_host.as_ref().unwrap()).log_mstar
+        }
+        let mut xmatches = HashMap::from([(NED.to_string(), vec![ngc4321()])]);
+        let unconfigured = log_mstar(&xmatches, &config, &[], &db).await;
+        // Only the row whose own R1 reached the transient is cross-matched.
+        xmatches.insert(
+            config.stellar_mass_catalog.clone(),
+            vec![doc! { "_id": 5_i64, "ra": ra, "dec": dec, "z": 0.021, "logM": 10.1 }],
+        );
+        let looked_up = log_mstar(&xmatches, &config, &xmatch_configs, &db).await;
+        let cross_matched = log_mstar(&xmatches, &config, &[], &db).await;
+        db.drop().await?;
+
+        assert_eq!(unconfigured, None);
+        assert_eq!(looked_up, Some(10.9), "both duplicates are compared");
+        assert_eq!(
+            cross_matched,
+            Some(10.1),
+            "the cross-match when not configured"
+        );
+        Ok(())
     }
 
     #[test]

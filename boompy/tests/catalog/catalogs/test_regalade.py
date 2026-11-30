@@ -55,7 +55,7 @@ PUBLISHED = {
 ROWS = 5
 
 
-def _file(release=RELEASE) -> bytes:
+def _file(release=RELEASE, heap=False) -> bytes:
     columns = []
     for name, fmt in PUBLISHED.items():
         if fmt.endswith("A"):
@@ -69,20 +69,22 @@ def _file(release=RELEASE) -> bytes:
         columns.append(fits.Column(name=name, format=fmt, array=array))
     table = fits.BinTableHDU.from_columns(columns, name="2xsimbad")
     table.header["DATE-HDU"] = release
+    if heap:
+        table.header["PCOUNT"] = 2880
     votable = fits.PrimaryHDU(np.frombuffer(b"<VOTABLE/>" * 451, np.uint8))
     out = BytesIO()
     fits.HDUList([votable, table]).writeto(out)
     return out.getvalue()
 
 
-def _serve(blob: bytes):
+def _serve(blob: bytes, url=regalade.URL):
     def callback(request):
         first, last = request.headers["Range"].removeprefix("bytes=").split("-")
         first, last = int(first), min(int(last), len(blob) - 1)
         headers = {"Content-Range": f"bytes {first}-{last}/{len(blob)}"}
         return 206, headers, blob[first : last + 1]
 
-    responses.add_callback(responses.GET, regalade.URL, callback=callback)
+    responses.add_callback(responses.GET, url, callback=callback)
 
 
 def test_the_projection_only_names_published_columns():
@@ -104,6 +106,26 @@ def test_a_replaced_file_is_refused():
     """Ids are positions in the file, so a new one would shift every id."""
     with pytest.raises(RuntimeError, match="new collection"):
         table_header(_file(release="2027-01-01T00:00:00"))
+
+
+def test_a_table_with_a_heap_is_refused():
+    with pytest.raises(RuntimeError, match="heap"):
+        table_header(_file(heap=True))
+
+
+@responses.activate
+def test_the_header_is_not_read_from_a_whole_file_response():
+    responses.add(responses.GET, regalade.URL, body=_file())
+    with pytest.raises(RuntimeError, match="got 200 with no range"):
+        regalade.list_chunks()
+
+
+@responses.activate
+def test_a_deployment_can_point_at_its_own_copy(monkeypatch):
+    mirror = "https://mirror.test/regalade_v2.fits"
+    monkeypatch.setenv(regalade.URL_ENV, mirror)
+    _serve(_file(), url=mirror)
+    assert len(regalade.list_chunks()) == 1
 
 
 @responses.activate
@@ -128,6 +150,5 @@ def test_a_chunk_is_its_rows_numbered_by_position(tmp_path, monkeypatch):
     table = pq.read_table(path)
     assert set(table.column_names) == {*COLUMNS, "row"}
     assert table.column("row").to_pylist() == [2, 3]
-    assert table.column("name").to_pylist() == ["PGC2", "PGC3"]
     assert table.column("gal_ra").to_pylist() == [180.0, 270.0]
     assert [p.name for p in tmp_path.iterdir()] == [path.name]

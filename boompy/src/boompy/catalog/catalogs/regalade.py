@@ -9,11 +9,13 @@ of its own. That keeps peak disk at one slice rather than the whole file.
 Galaxy names repeat (residual duplicates with different distances), so a row is
 identified by its position in the file. That is only stable for one file, which
 is why the release is pinned by its creation date and a replaced file fails the
-ingest rather than shifting every id.
+ingest rather than shifting every id. `URL_ENV` points a deployment at its own
+copy of that file.
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from astropy.io import fits
@@ -28,6 +30,7 @@ URL = (
     "https://drive.usercontent.google.com/download"
     "?id=1Qsh9HEYLd3YCVaKVRW4OfOsLpnvuYEgy&export=download&confirm=t"
 )
+URL_ENV = "BOOM_REGALADE_URL"
 
 #: DATE-HDU of the table in regalade_v2.fits as published.
 RELEASE = "2026-07-14T13:08:16"
@@ -40,40 +43,12 @@ ROWS_PER_CHUNK = 1_000_000
 
 FILENAME = "regalade.parquet"
 
-COLUMNS = [
-    "name",
-    "gal_ra",
-    "gal_dec",
-    "D",
-    "z",
-    "z_err",
-    "D_min",
-    "D_max",
-    "D_input",
-    "D_err",
-    "D_tmean",
-    "ref_D_in",
-    "ref_z_in",
-    "n_dist",
-    "R1",
-    "R2",
-    "PA",
-    "ref_ell",
-    "id_cat",
-    "gmag",
-    "rmag",
-    "imag",
-    "zmag",
-    "W1mag",
-    "W2mag",
-    "griz_ref",
-    "W_ref",
-    "EBV",
-    "logM",
-    "f_reliability",
-    "simbad_z",
-    "f_simbad_zdiscrepancy",
-]
+#: What host association reads, and `D`, the distance `logM` is computed at.
+COLUMNS = ["gal_ra", "gal_dec", "D", "z", "ref_z_in", "R1", "logM"]
+
+
+def url() -> str:
+    return os.getenv(URL_ENV) or URL
 
 
 def _header_at(buffer: bytes, offset: int) -> tuple[fits.Header, int]:
@@ -98,6 +73,9 @@ def table_header(buffer: bytes) -> tuple[fits.Header, int]:
 
     if header.get("XTENSION") != "BINTABLE":
         raise RuntimeError("REGALADE: the second HDU is not a binary table")
+    # Each slice reuses this header with only NAXIS2 changed.
+    if header.get("PCOUNT") != 0:
+        raise RuntimeError("REGALADE: a table with a heap cannot be sliced")
     if header.get("DATE-HDU") != RELEASE:
         raise RuntimeError(
             f"REGALADE: the published file is dated {header.get('DATE-HDU')}, "
@@ -112,13 +90,26 @@ def table_header(buffer: bytes) -> tuple[fits.Header, int]:
 
 
 def _fetch_header() -> tuple[fits.Header, int]:
-    response = session().get(
-        URL,
+    with session().get(
+        url(),
         headers={"Range": f"bytes=0-{HEADER_BYTES - 1}"},
+        stream=True,
         timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
-    )
-    response.raise_for_status()
-    return table_header(response.content)
+    ) as response:
+        response.raise_for_status()
+        # A server ignoring the range would send the whole 11.6 GB file.
+        served = response.headers.get("content-range", "no range")
+        if response.status_code != 206 or not served.startswith("bytes 0-"):
+            raise RuntimeError(
+                f"REGALADE: asked for the header bytes, got "
+                f"{response.status_code} with {served}"
+            )
+        buffer = b""
+        for block in response.iter_content(chunk_size=HEADER_BYTES):
+            buffer += block
+            if len(buffer) >= HEADER_BYTES:
+                break
+    return table_header(buffer[:HEADER_BYTES])
 
 
 def list_chunks() -> list[Chunk]:
@@ -168,7 +159,7 @@ def fetch_chunk(chunk_id: str, dest: Path) -> list[Path]:
 
     first = data_start + start * width
     log(f"REGALADE: downloading rows {start} to {start + count - 1}")
-    download(URL, rows_path, byte_range=(first, first + count * width - 1))
+    download(url(), rows_path, byte_range=(first, first + count * width - 1))
     slice_to_fits(header, rows_path, fits_path)
     rows_path.unlink(missing_ok=True)
 

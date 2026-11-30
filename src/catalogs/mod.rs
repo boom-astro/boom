@@ -364,9 +364,9 @@ pub const CATALOGS: &[CatalogDef] = &[
         id: "regalade",
         collection: "REGALADE_v2",
         title: "REGALADE v2",
-        description: "71 million galaxies within 2000 Mpc with distances, redshifts, stellar \
-                      masses, sizes and optical/WISE magnitudes, for host identification. \
-                      One FITS table, fetched in slices of rows.",
+        description: "71 million galaxies within 2000 Mpc with distance, redshift, size and \
+                      stellar mass, the mass copied onto an alert's best host. One FITS \
+                      table, fetched in slices of rows.",
         reader: Reader::Regalade,
         source: Source::Fetched,
         aliases: &[],

@@ -46,26 +46,31 @@ workers:
 # Off until each is ingested on this deployment, see docs/catalogs.md.
 crossmatch:
   ztf:
+    REGALADE_v2: null
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
   lsst:
+    REGALADE_v2: null
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
   decam:
+    REGALADE_v2: null
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
   winter:
+    REGALADE_v2: null
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
   askap:
+    REGALADE_v2: null
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
