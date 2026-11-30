@@ -1,7 +1,8 @@
 """Euclid DR1 photometric redshifts, from IRSA's HATS mirror on S3.
 
 Deep fields only: IRSA has not yet published the Wide photo-z as HATS. Adding
-it is an entry in `SURVEYS` once it has.
+it then takes an entry in `SURVEYS` and dropping Wide twins of Deep objects,
+as `euclid_dr1_spe` does.
 
 Kept: rows with `phz_flags` 0 that PHZ accepts as a galaxy and not as a star,
 which is what a host redshift needs. The 601-point PDF is not read.

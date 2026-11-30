@@ -235,7 +235,8 @@ a kept Deep object is dropped (`TWIN_ARCSEC`), keeping the Deep redshift.
 with the median, 70% and 90% intervals, both modes, `phz_weight` and the
 unified VIS/Y/J/H fluxes in µJy. The `fluxerr_*_unif` columns are all zero in
 DR1 and are left out. IRSA has not published the Wide photo-z as HATS yet; once
-it has, add it to `SURVEYS` in `euclid_dr1_phz.py`.
+it has, add it to `SURVEYS` in `euclid_dr1_phz.py` and drop its Deep twins as
+SPE does.
 
 Both are crossmatched within a fixed 4", about 30 kpc at z 1-2. `use_distance`
 is not used: it converts with 1" = z/0.05 kpc, which holds only at low z and
