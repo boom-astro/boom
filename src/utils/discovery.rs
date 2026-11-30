@@ -21,7 +21,9 @@ use crate::utils::linking::{
     angular_separation_deg, circular_mean_deg, find_tracklets, night_of, night_start, Detection,
     Tracklet, TrackletConfig,
 };
-use crate::utils::orbit_fit::{fit_within, observed_minus_computed, Observation, OrbitFit};
+use crate::utils::orbit_fit::{
+    fit_within, observed_minus_computed, within_precision, Observation, OrbitFit,
+};
 use crate::utils::sso_geometry::{Planet, Site, JUPITER, NEPTUNE, SATURN, URANUS, ZTF};
 use crate::utils::thor;
 use crate::utils::tracks::{
@@ -207,7 +209,7 @@ pub async fn load_unknown(
             "candidate.rb": { "$gte": 0.5 },
             "$expr": { "$lt": [{ "$subtract": ["$candidate.jd", "$candidate.jdstarthist"] }, 0.5] },
         },
-        Survey::Askap => return Ok(Vec::new()),
+        Survey::Askap | Survey::Argus | Survey::Roman => return Ok(Vec::new()),
     };
     let mut cursor = db
         .collection::<Document>(&format!("{survey}_alerts"))
@@ -292,7 +294,7 @@ fn projection(survey: &Survey) -> Document {
         Survey::Lsst => ("midpointMjdTai", "magpsf", "sigmapsf", "band"),
         Survey::Decam => ("jd", "magap", "sigmagap", "band"),
         Survey::Winter => ("jd", "magpsf", "sigmapsf", "band"),
-        Survey::Askap => return doc! { "_id": 1 },
+        Survey::Askap | Survey::Argus | Survey::Roman => return doc! { "_id": 1 },
     };
     let mut projection = doc! { "_id": 1, "candidate.ra": 1, "candidate.dec": 1 };
     for field in [jd, mag, mag_err, band] {
@@ -319,7 +321,7 @@ fn detection_from(survey: &Survey, doc: &Document) -> Option<Detection> {
             "magpsf",
             "sigmapsf",
         ),
-        Survey::Askap => return None,
+        Survey::Askap | Survey::Argus | Survey::Roman => return None,
     };
     Some(Detection {
         id: detection_id(survey, doc.get_i64("_id").ok()?),
@@ -926,6 +928,69 @@ async fn keep_reproduced(
     })
 }
 
+pub fn held_to_precision(plan: &UpsertPlan) -> bool {
+    // Dropping one of an unidentified two-night track's few detections lets almost any orbit through.
+    plan.orbit.is_some()
+        && plan.unchanged_since.is_none()
+        && plan.kind.as_deref() != Some(FAST_KIND)
+        && !(plan.n_nights == 2 && plan.designation.is_none())
+        && plan.bound_fit.as_deref() == Some(BoundFit::Good.as_str())
+}
+
+pub async fn hold_to_precision(
+    db: &mongodb::Database,
+    plan: UpsertPlan,
+    run: &HashMap<i64, &Detection>,
+    stored: &HashMap<i64, Detection>,
+) -> Result<Option<UpsertPlan>, mongodb::error::Error> {
+    let Some(orbit) = plan.orbit.filter(|_| held_to_precision(&plan)) else {
+        return Ok(Some(plan));
+    };
+    let found = member_detections(db, &plan.members, run, stored).await?;
+    let observations: Vec<Observation> = found
+        .iter()
+        .flatten()
+        .map(|d| Observation {
+            jd: d.jd,
+            ra: d.ra,
+            dec: d.dec,
+            site: d.site.unwrap_or(ZTF),
+        })
+        .collect();
+    let seed = State {
+        pos: orbit.pos,
+        vel: orbit.vel,
+    };
+    let Some((verdicts, fit)) = within_precision(&observations, &seed, orbit.epoch_jd) else {
+        return Ok(None);
+    };
+    let mut verdicts = verdicts.into_iter();
+    let (mut members, mut epochs, mut dropped) = (Vec::new(), Vec::new(), plan.dropped.clone());
+    for ((member, epoch), position) in plan.members.iter().zip(&plan.epochs).zip(&found) {
+        if position.is_none() || verdicts.next().unwrap_or(true) {
+            members.push(member.clone());
+            epochs.push(*epoch);
+        } else {
+            dropped.push(member.clone());
+        }
+    }
+    let (n_detections, n_nights, arc_days, first_jd, last_jd) = summarise(&members, &epochs);
+    Ok(Some(UpsertPlan {
+        members,
+        epochs,
+        n_detections,
+        n_nights,
+        arc_days,
+        first_jd,
+        last_jd,
+        bound_fit_residual_arcsec: Some(fit.rms_arcsec),
+        bound_fit_detections: Some(fit.n_obs as i32),
+        orbit: Some(orbit_of(&fit)),
+        dropped,
+        ..plan
+    }))
+}
+
 /// The detection behind each of `members`, from the run or else its alert, and
 /// `None` for one with neither.
 async fn member_detections(
@@ -983,7 +1048,7 @@ pub async fn member_residuals(
 /// `plan` with the spread of its nightly magnitudes under its orbit, over every
 /// member, including those of the tracks it extends. Skipped for a plan that
 /// writes nothing.
-async fn with_mag_spread(
+pub async fn with_mag_spread(
     db: &mongodb::Database,
     mut plan: UpsertPlan,
     run: &HashMap<i64, &Detection>,
@@ -1003,7 +1068,7 @@ async fn with_mag_spread(
 }
 
 /// Positions of `members` from their alerts, by detection id.
-async fn load_positions(
+pub async fn load_positions(
     db: &mongodb::Database,
     members: &[Member],
 ) -> Result<HashMap<i64, Detection>, mongodb::error::Error> {
@@ -1185,6 +1250,14 @@ pub async fn persist_fast_tracklets(
     .await
 }
 
+pub fn fails_two_night_rule(plan: &UpsertPlan, kind: Option<&str>) -> bool {
+    plan.n_nights == 2
+        && plan.designation.is_none()
+        && kind != Some(FAST_KIND)
+        && (plan.rms_ratio().unwrap_or(0.0) > MAX_TWO_NIGHT_RMS_RATIO
+            || plan.mag_spread.unwrap_or(0.0) > MAX_TWO_NIGHT_MAG_SPREAD)
+}
+
 /// Store each candidate as a track, holding the tracks lock throughout.
 ///
 /// One at a time rather than in bulk: identity is decided against what is
@@ -1333,6 +1406,24 @@ async fn persist(
                 continue;
             }
         };
+        let plan = match hold_to_precision(db, plan, &by_id, stored).await {
+            Ok(Some(plan)) => plan,
+            Ok(None) => {
+                info!(
+                    "dropping one of the {}: its orbit leaves too many detections beyond their astrometric precision",
+                    what
+                );
+                continue;
+            }
+            Err(e) => {
+                error!(
+                    "could not check one of the {} against its astrometric precision: {}",
+                    what, e
+                );
+                report.failed += 1;
+                continue;
+            }
+        };
         let plan = match with_mag_spread(db, plan, &by_id, stored).await {
             Ok(plan) => plan,
             Err(e) => {
@@ -1362,16 +1453,11 @@ async fn persist(
             );
             continue;
         }
-        let rms_ratio = plan.rms_ratio().unwrap_or(0.0);
-        let mag_spread = plan.mag_spread.unwrap_or(0.0);
-        if plan.n_nights == 2
-            && plan.designation.is_none()
-            && kind != Some(FAST_KIND)
-            && (rms_ratio > MAX_TWO_NIGHT_RMS_RATIO || mag_spread > MAX_TWO_NIGHT_MAG_SPREAD)
-        {
+        if fails_two_night_rule(&plan, kind) {
             info!(
                 "dropping an unidentified track over two nights: residual {:.1} times the astrometric precision, nightly magnitudes {:.1} apart",
-                rms_ratio, mag_spread
+                plan.rms_ratio().unwrap_or(0.0),
+                plan.mag_spread.unwrap_or(0.0)
             );
             continue;
         }

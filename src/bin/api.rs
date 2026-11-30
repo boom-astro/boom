@@ -61,6 +61,8 @@ async fn main() -> std::io::Result<()> {
         Survey::Decam,
         Survey::Winter,
         Survey::Askap,
+        Survey::Argus,
+        Survey::Roman,
     ] {
         let storage = config
             .build_cutout_storage(&survey)
@@ -263,6 +265,7 @@ async fn main() -> std::io::Result<()> {
                 .service(routes::queries::post_cone_search_query)
                 .service(routes::surveys::get_cutouts)
                 .service(routes::surveys::get_batch_cutouts)
+                .service(routes::tracks::get_all_tracks)
                 .service(routes::surveys::get_tracks)
                 .service(routes::surveys::get_track)
                 .service(routes::queries::post_count_query)

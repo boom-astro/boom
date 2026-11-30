@@ -404,6 +404,7 @@ export type HostSummary = {
   dec?: number;
   z?: number | null;
   z_err?: number | null;
+  z_type?: 'photometric' | 'spectroscopic' | null;
   dist_mpc?: number | null;
   dist_mpc_method?: string | null;
   sep_arcsec: number;
@@ -521,9 +522,11 @@ export async function classifyObject(
 export type NightlyStat = {
   date: string;
   ztf?: number;
+  ztf_private?: number;
   lsst?: number;
   decam?: number;
   winter?: number;
+  askap?: number;
   windows?: Record<string, { start: string; end: string }>;
 };
 
@@ -611,8 +614,10 @@ export type LiveIngest = {
   surveys: LiveSurvey[];
 };
 
-export async function fetchLiveIngest(): Promise<LiveIngest> {
-  const res = await fetch(`${API_BASE}/stats/live`, { headers: optionalAuthHeaders() });
+export type LiveNight = "current" | "previous";
+
+export async function fetchLiveIngest(night: LiveNight = "current"): Promise<LiveIngest> {
+  const res = await fetch(`${API_BASE}/stats/live?night=${night}`, { headers: optionalAuthHeaders() });
   await ensureOk(res, "Fetch live ingest");
   return unwrapData<LiveIngest>(await readJson(res), { date: "", bin_minutes: 10, updated_at: "", surveys: [] });
 }

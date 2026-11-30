@@ -84,21 +84,21 @@ pub const DERIVATIONS: &[(&str, u32)] = &[
     ("photstats", 2),
     ("sso", 3),
     // rock, star, near_brightstar and stationary.
-    ("crossmatch_flags", 2),
+    ("crossmatch_flags", 3),
     ("detection_history", 2),
     ("variability", 1),
     // hosted, best_host. Also bump when the DLR scoring parameters change: hosts are rewritten in place.
-    ("host_association", 2),
+    ("host_association", 6),
     // applecider_fusion, applecider_outputs and fusion_embedding.
     ("applecider_postprocess", 1),
     // arnett_fit and thermal_fit.
-    ("lightcurve_fits", 1),
+    ("lightcurve_fits", 2),
     ("gp_fit", 1),
 ];
 
 /// Only GPU builds compute `villar_fit`; bump it when the PSO fit or its `PsoConfig` changes.
 #[cfg(feature = "gpu")]
-pub const GPU_DERIVATIONS: &[(&str, u32)] = &[("villar_fit", 1)];
+pub const GPU_DERIVATIONS: &[(&str, u32)] = &[("villar_fit", 2)];
 #[cfg(not(feature = "gpu"))]
 pub const GPU_DERIVATIONS: &[(&str, u32)] = &[];
 

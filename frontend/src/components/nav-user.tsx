@@ -1,7 +1,7 @@
 import { IconDotsVertical, IconLogout, IconUserCircle } from "@tabler/icons-react"
 
 import { useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -36,6 +36,7 @@ function ProfileLabel({ profile }: { profile: Profile }) {
 export function NavUser() {
   const { isMobile, state } = useSidebar()
   const navigate = useNavigate()
+  const location = useLocation()
 
   const profile = useAppStore((s) => s.profile)
   const clearProfile = useAppStore((s) => s.clearProfile)
@@ -94,27 +95,31 @@ export function NavUser() {
             align="end"
             sideOffset={4}
           >
-            <DropdownMenuLabel className="p-0 font-normal">
-              <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
-                <ProfileAvatar profile={profile} />
-                <ProfileLabel profile={profile} />
-              </div>
-            </DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              <DropdownMenuItem onSelect={() => navigate('/profile')}>
-                <IconUserCircle />
-                Profile
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
-            <DropdownMenuSeparator />
             {authenticated ? (
-              <DropdownMenuItem onSelect={handleLogout}>
-                <IconLogout />
-                Log out
-              </DropdownMenuItem>
+              <>
+                <DropdownMenuLabel className="p-0 font-normal">
+                  <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
+                    <ProfileAvatar profile={profile} />
+                    <ProfileLabel profile={profile} />
+                  </div>
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuItem onSelect={() => navigate('/profile')}>
+                    <IconUserCircle />
+                    Profile
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={handleLogout}>
+                  <IconLogout />
+                  Log out
+                </DropdownMenuItem>
+              </>
             ) : (
-              <DropdownMenuItem onSelect={() => navigate('/login')}>Sign in</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => navigate('/login', { state: { from: location } })}>
+                Sign in
+              </DropdownMenuItem>
             )}
           </DropdownMenuContent>
         </DropdownMenu>

@@ -17,6 +17,9 @@ kafka:
 linker:
   fast_live_every_minutes: 60
 
+host_galaxy:
+  ps1_fallback: {}
+
 workers:
   ztf:
     alert:

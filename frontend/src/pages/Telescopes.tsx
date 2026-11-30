@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconClock, IconInfoCircle, IconLock, IconMoonStars, IconSun, IconSunset2 } from "@tabler/icons-react";
+import { IconClock, IconInfoCircle, IconMoonStars, IconSun, IconSunset2 } from "@tabler/icons-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -114,17 +114,6 @@ function InfoTooltip({ children }: { children: string }) {
         <IconInfoCircle className="text-muted-foreground size-4 cursor-help" />
       </TooltipTrigger>
       <TooltipContent side="right" className="max-w-xs">{children}</TooltipContent>
-    </Tooltip>
-  );
-}
-
-function PrivateCount({ name }: { name: string }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <IconLock className="text-muted-foreground inline-block size-4 cursor-help" />
-      </TooltipTrigger>
-      <TooltipContent side="left">{name} alert stream is private.</TooltipContent>
     </Tooltip>
   );
 }
@@ -421,9 +410,7 @@ export default function Telescopes() {
                       const count = alerts(telescope, nightsAgo);
                       return (
                         <TableCell key={nightsAgo} className="text-right tabular-nums">
-                          {count !== undefined
-                            ? count.toLocaleString()
-                            : telescope.private ? <PrivateCount name={telescope.name} /> : "-"}
+                          {count !== undefined ? count.toLocaleString() : "-"}
                         </TableCell>
                       );
                     })}

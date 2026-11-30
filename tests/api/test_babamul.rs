@@ -516,18 +516,19 @@ mod tests {
             .await
             .expect("Failed to build ZTF cutout storage");
         let test_candid = uuid::Uuid::new_v4().as_u128() as i64;
+        let private_candid = test_candid.wrapping_add(1);
 
-        let cutouts = AlertCutout {
-            candid: test_candid,
-            cutout_science: vec![1, 2, 3],
-            cutout_template: vec![4, 5, 6],
-            cutout_difference: vec![7, 8, 9],
-        };
-
-        ztf_cutouts_storage
-            .insert_cutouts(cutouts)
-            .await
-            .expect("Failed to store test cutout");
+        for candid in [test_candid, private_candid] {
+            ztf_cutouts_storage
+                .insert_cutouts(AlertCutout {
+                    candid,
+                    cutout_science: vec![1, 2, 3],
+                    cutout_template: vec![4, 5, 6],
+                    cutout_difference: vec![7, 8, 9],
+                })
+                .await
+                .expect("Failed to store test cutout");
+        }
 
         let mut cutout_storage_map: HashMap<Survey, CutoutStorage> = HashMap::new();
         cutout_storage_map.insert(Survey::Ztf, ztf_cutouts_storage);
@@ -545,15 +546,38 @@ mod tests {
         )
         .await;
 
-        let req = test::TestRequest::get()
-            .uri(&format!(
-                "/babamul/surveys/ztf/cutouts?candid={}",
-                test_candid
-            ))
-            .insert_header(("Authorization", format!("Bearer {}", test_user.token)))
-            .to_request();
+        let get = |candid: i64| {
+            test::TestRequest::get()
+                .uri(&format!("/babamul/surveys/ztf/cutouts?candid={}", candid))
+                .insert_header(("Authorization", format!("Bearer {}", test_user.token)))
+                .to_request()
+        };
 
-        let resp = test::call_service(&app, req).await;
+        let resp = test::call_service(&app, get(test_candid)).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "Cutouts without an alert should not be served"
+        );
+
+        let alerts =
+            database.collection::<mongodb::bson::Document>(&format!("{}_alerts", Survey::Ztf));
+        alerts
+            .insert_many([
+                doc! { "_id": test_candid, "candidate": { "programid": 1, "jd": 2460000.5 } },
+                doc! { "_id": private_candid, "candidate": { "programid": 2, "jd": 2460000.5 } },
+            ])
+            .await
+            .expect("Failed to insert test alerts");
+
+        let resp = test::call_service(&app, get(private_candid)).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "A private alert's cutouts should not be served"
+        );
+
+        let resp = test::call_service(&app, get(test_candid)).await;
         assert_eq!(
             resp.status(),
             StatusCode::OK,
@@ -572,13 +596,20 @@ mod tests {
             "Cutout should be base64 encoded string"
         );
 
-        config
+        let storage = config
             .build_cutout_storage(&Survey::Ztf)
             .await
-            .expect("Failed to build ZTF cutout storage for cleanup")
-            .delete_cutouts(test_candid)
+            .expect("Failed to build ZTF cutout storage for cleanup");
+        for candid in [test_candid, private_candid] {
+            storage
+                .delete_cutouts(candid)
+                .await
+                .expect("Failed to delete test cutout");
+        }
+        alerts
+            .delete_many(doc! { "_id": { "$in": [test_candid, private_candid] } })
             .await
-            .expect("Failed to delete test cutout");
+            .expect("Failed to delete test alerts");
 
         let req = test::TestRequest::get()
             .uri("/babamul/surveys/ztf/cutouts?candid=8888888888")
@@ -5118,34 +5149,29 @@ mod tests {
     }
 
     #[actix_rt::test]
-    async fn test_babamul_stats_show_winter_only_with_the_winter_acl() {
+    async fn test_babamul_stats_show_winter_and_private_ztf_counts_to_everyone() {
         load_dotenv();
         let database: Database = get_test_db_api().await;
         let auth_app_data = get_test_auth(&database).await.unwrap();
         let config = AppConfig::from_test_config().unwrap();
         let plain = TestUser::create(&database, &auth_app_data).await;
-        let winter = TestUser::create(&database, &auth_app_data).await;
-        let admin = TestUser::create(&database, &auth_app_data).await;
-        let users: mongodb::Collection<BabamulUser> = database.collection("babamul_users");
-        for (user, update) in [
-            (&winter, doc! { "acls": ["winter"] }),
-            (&admin, doc! { "is_admin": true }),
-        ] {
-            users
-                .update_one(doc! { "_id": &user.user.id }, doc! { "$set": update })
-                .await
-                .unwrap();
-        }
 
         let night = chrono::NaiveDate::from_ymd_opt(2018, 1, 1).unwrap()
             + chrono::Duration::days((uuid::Uuid::new_v4().as_u128() % 2500) as i64);
         let mut alerts = Vec::new();
-        for survey in [Survey::Decam, Survey::Winter] {
+        for (survey, id) in [
+            (
+                Survey::Ztf,
+                mongodb::bson::Bson::Int64((uuid::Uuid::new_v4().as_u128() as i64).abs()),
+            ),
+            (Survey::Winter, uuid::Uuid::new_v4().to_string().into()),
+        ] {
             let (start_jd, _) = survey.night_jd_window(&night);
-            let id = uuid::Uuid::new_v4().to_string();
             database
                 .collection::<mongodb::bson::Document>(&format!("{}_alerts", survey))
-                .insert_one(doc! { "_id": &id, "candidate": { "jd": start_jd + 0.25 } })
+                .insert_one(
+                    doc! { "_id": &id, "candidate": { "jd": start_jd + 0.25, "programid": 2 } },
+                )
                 .await
                 .unwrap();
             alerts.push((survey, id));
@@ -5165,13 +5191,7 @@ mod tests {
         .await;
 
         let date = night.format("%Y-%m-%d");
-        for (token, sees_winter) in [
-            (None, false),
-            (Some("invalid"), false),
-            (Some(plain.token.as_str()), false),
-            (Some(winter.token.as_str()), true),
-            (Some(admin.token.as_str()), true),
-        ] {
+        for token in [None, Some("invalid"), Some(plain.token.as_str())] {
             let get = |uri: String| {
                 let req = test::TestRequest::get().uri(&uri);
                 match token {
@@ -5193,16 +5213,11 @@ mod tests {
             assert_eq!(resp.status(), StatusCode::OK);
             let body = read_json_response(resp).await;
             let stats = &body["data"][0];
-            assert!(stats["decam"].as_u64().unwrap() >= 1, "{token:?}");
-            assert_eq!(stats.get("winter").is_some(), sees_winter, "{token:?}");
+            assert!(stats["ztf_private"].as_u64().unwrap() >= 1, "{token:?}");
+            assert!(stats["winter"].as_u64().unwrap() >= 1, "{token:?}");
             assert_eq!(
-                stats["windows"]["decam"]["start"],
-                serde_json::json!(Survey::Decam.night_window(&night).0),
-                "{token:?}"
-            );
-            assert_eq!(
-                stats["windows"].get("winter").is_some(),
-                sees_winter,
+                stats["windows"]["winter"]["start"],
+                serde_json::json!(Survey::Winter.night_window(&night).0),
                 "{token:?}"
             );
 
@@ -5216,8 +5231,7 @@ mod tests {
                 .iter()
                 .map(|c| c["name"].as_str().unwrap())
                 .collect::<Vec<_>>();
-            assert!(names.contains(&"DECAM_alerts"), "{token:?}");
-            assert_eq!(names.contains(&"WINTER_alerts"), sees_winter, "{token:?}");
+            assert!(names.contains(&"WINTER_alerts"), "{token:?}");
         }
 
         for (survey, id) in alerts {

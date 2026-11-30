@@ -43,7 +43,7 @@ services:
       - MONGO_INITDB_ROOT_PASSWORD=mongoadminsecret
     entrypoint: ["/bin/bash", "/mongo-init.sh"]
   valkey:
-    image: valkey/valkey:7.2.6
+    image: valkey/valkey:8.1.4
     environment:
       # ALLOW_EMPTY_PASSWORD is recommended only for development.
       - ALLOW_EMPTY_PASSWORD=yes
@@ -56,7 +56,7 @@ services:
     networks:
       - boom
     # Disable persistence for benchmarking, so we start fresh
-    command: valkey-server --save "" --appendonly no
+    command: valkey-server --save "" --appendonly no --io-threads 4
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s

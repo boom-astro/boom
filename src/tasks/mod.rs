@@ -44,13 +44,16 @@ pub mod catalog_ingest;
 pub mod copy_cutouts;
 pub mod enrich_reprocess;
 pub mod export_catalog;
+pub mod hold_tracks_to_precision;
 pub mod link_tracks;
 pub mod migrate_fp_flux;
 pub mod migrate_snr;
 pub mod migrate_ztf_flux;
+pub mod move_ztf_bogus;
 pub mod mpcorb_ingest;
 pub mod prepare_catalog;
 pub mod propagate_orbits;
+pub mod publish_tracks;
 pub mod repair_photometry;
 pub mod reprocess_crossmatch;
 pub mod sso_baselines;
@@ -103,17 +106,20 @@ pub enum TaskType {
     BackfillHostGalaxy,
     BackfillHpx,
     BackfillTrackElements,
+    HoldTracksToPrecision,
+    PublishTracks,
     RepairPhotometry,
     ReprocessCrossmatch,
     MigrateSnr,
     MigrateFpFlux,
     MigrateZtfFlux,
+    MoveZtfBogus,
     TnsSync,
     TnsPhotometry,
 }
 
 impl TaskType {
-    pub const ALL: [TaskType; 21] = [
+    pub const ALL: [TaskType; 24] = [
         Self::CatalogIngest,
         Self::StreamKowalskiAlerts,
         Self::CopyCutouts,
@@ -128,11 +134,14 @@ impl TaskType {
         Self::BackfillHostGalaxy,
         Self::BackfillHpx,
         Self::BackfillTrackElements,
+        Self::HoldTracksToPrecision,
+        Self::PublishTracks,
         Self::RepairPhotometry,
         Self::ReprocessCrossmatch,
         Self::MigrateSnr,
         Self::MigrateFpFlux,
         Self::MigrateZtfFlux,
+        Self::MoveZtfBogus,
         Self::TnsSync,
         Self::TnsPhotometry,
     ];
@@ -153,11 +162,14 @@ impl TaskType {
             Self::BackfillHostGalaxy => backfill_host_galaxy::TASK_TYPE,
             Self::BackfillHpx => backfill_hpx::TASK_TYPE,
             Self::BackfillTrackElements => backfill_track_elements::TASK_TYPE,
+            Self::HoldTracksToPrecision => hold_tracks_to_precision::TASK_TYPE,
+            Self::PublishTracks => publish_tracks::TASK_TYPE,
             Self::RepairPhotometry => repair_photometry::TASK_TYPE,
             Self::ReprocessCrossmatch => reprocess_crossmatch::TASK_TYPE,
             Self::MigrateSnr => migrate_snr::TASK_TYPE,
             Self::MigrateFpFlux => migrate_fp_flux::TASK_TYPE,
             Self::MigrateZtfFlux => migrate_ztf_flux::TASK_TYPE,
+            Self::MoveZtfBogus => move_ztf_bogus::TASK_TYPE,
             Self::TnsSync => tns_sync::TASK_TYPE,
             Self::TnsPhotometry => tns_photometry::TASK_TYPE,
         }
@@ -275,6 +287,31 @@ pub const TASKS: &[TaskSpec] = &[
         idempotent: true,
         destructive: false,
         params_schema: || schema_of::<backfill_track_elements::BackfillTrackElementsParams>(),
+    },
+    TaskSpec {
+        id: hold_tracks_to_precision::TASK_TYPE,
+        title: "Hold stored tracks to their survey's astrometric precision",
+        description: "Refit every stored track the way the linker refits a new or extended \
+                      one: detections beyond 5 sigma of their survey's precision are dropped \
+                      one at a time or a night at a time, and a track that would lose more \
+                      than a quarter of its detections, or keep fewer than 4, is deleted. \
+                      Unidentified tracks over two nights are left to the two-night rule. \
+                      Holds the tracks lock one batch at a time. Run with dry_run first.",
+        idempotent: true,
+        destructive: true,
+        params_schema: || schema_of::<hold_tracks_to_precision::HoldTracksToPrecisionParams>(),
+    },
+    TaskSpec {
+        id: publish_tracks::TASK_TYPE,
+        title: "Publish tracks to the track filters",
+        description: "Run the active filters reading `track` over the alerts of the given \
+                      tracks, whatever their age, and publish what passes on each \
+                      survey's results topic. The linker does this on its own for the tracks \
+                      of the last nights.",
+        // A client receiving an alert again updates the candidate it already has.
+        idempotent: true,
+        destructive: false,
+        params_schema: || schema_of::<publish_tracks::PublishTracksParams>(),
     },
     TaskSpec {
         id: stream_kowalski_alerts::TASK_TYPE,
@@ -475,6 +512,20 @@ pub const TASKS: &[TaskSpec] = &[
         params_schema: || schema_of::<migrate_ztf_flux::MigrateZtfFluxParams>(),
     },
     TaskSpec {
+        id: move_ztf_bogus::TASK_TYPE,
+        title: "Move clearly bogus ZTF objects out of the main collections",
+        description: "Move ZTF objects whose every detection has a drb below max_drb and is \
+                      older than min_age_days, with no known solar system object nearby, no \
+                      TNS match and no counterpart in another survey, together with their \
+                      alerts, to ZTF_alerts_aux_bogus and ZTF_alerts_bogus. Backfills and the \
+                      API no longer see them; cutouts stay where they are. An object that is \
+                      detected again later starts a new record from its alert history. Run \
+                      with dry_run first.",
+        idempotent: true,
+        destructive: true,
+        params_schema: || schema_of::<move_ztf_bogus::MoveZtfBogusParams>(),
+    },
+    TaskSpec {
         id: tns_sync::TASK_TYPE,
         title: "Sync the TNS collection",
         description: "Upsert TNS from the public objects files: the full file once it is \
@@ -545,6 +596,18 @@ pub fn validate_params(task_type: &str, params: &serde_json::Value) -> Result<()
                     .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             parsed.validate().map_err(TaskError::InvalidParams)
         }
+        hold_tracks_to_precision::TASK_TYPE => {
+            let parsed: hold_tracks_to_precision::HoldTracksToPrecisionParams =
+                serde_json::from_value(params.clone())
+                    .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            parsed.validate().map_err(TaskError::InvalidParams)
+        }
+        publish_tracks::TASK_TYPE => {
+            let parsed: publish_tracks::PublishTracksParams =
+                serde_json::from_value(params.clone())
+                    .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            parsed.validate().map_err(TaskError::InvalidParams)
+        }
         stream_kowalski_alerts::TASK_TYPE => {
             let parsed: stream_kowalski_alerts::StreamKowalskiParams =
                 serde_json::from_value(params.clone())
@@ -605,6 +668,11 @@ pub fn validate_params(task_type: &str, params: &serde_json::Value) -> Result<()
             let parsed: migrate_ztf_flux::MigrateZtfFluxParams =
                 serde_json::from_value(params.clone())
                     .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            parsed.validate_params().map_err(TaskError::InvalidParams)
+        }
+        move_ztf_bogus::TASK_TYPE => {
+            let parsed: move_ztf_bogus::MoveZtfBogusParams = serde_json::from_value(params.clone())
+                .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             parsed.validate_params().map_err(TaskError::InvalidParams)
         }
         export_catalog::TASK_TYPE => {
@@ -674,10 +742,13 @@ pub fn single_flight_key(
             .and_then(|c| c.as_str())
             .map(|catalog| doc! { "catalog": catalog }),
         backfill_track_elements::TASK_TYPE => Some(doc! {}),
+        hold_tracks_to_precision::TASK_TYPE => Some(doc! {}),
+        publish_tracks::TASK_TYPE => Some(doc! {}),
         // One migration of a collection at a time: two concurrent runs would
         // rewrite the same documents with the same pipeline, wasting a large
         // amount of write throughput for no benefit.
         migrate_fp_flux::TASK_TYPE | migrate_ztf_flux::TASK_TYPE => Some(doc! {}),
+        move_ztf_bogus::TASK_TYPE => Some(doc! {}),
         // Two imports into one BOOM would duplicate the whole stream's work,
         // and the destination is always the deployment this runs in, so there
         // is nothing to key on: one import at a time.
@@ -816,6 +887,16 @@ pub async fn dispatch(
                 .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             backfill_track_elements::run(ctx, params).await
         }
+        hold_tracks_to_precision::TASK_TYPE => {
+            let params = hold_tracks_to_precision::HoldTracksToPrecisionParams::deserialize(params)
+                .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            hold_tracks_to_precision::run(ctx, params).await
+        }
+        publish_tracks::TASK_TYPE => {
+            let params = publish_tracks::PublishTracksParams::deserialize(params)
+                .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            publish_tracks::run(ctx, params).await
+        }
         stream_kowalski_alerts::TASK_TYPE => {
             let params = stream_kowalski_alerts::StreamKowalskiParams::deserialize(params)
                 .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
@@ -900,6 +981,11 @@ pub async fn dispatch(
             let params = migrate_ztf_flux::MigrateZtfFluxParams::deserialize(params)
                 .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             migrate_ztf_flux::run(ctx, params).await
+        }
+        move_ztf_bogus::TASK_TYPE => {
+            let params = move_ztf_bogus::MoveZtfBogusParams::deserialize(params)
+                .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            move_ztf_bogus::run(ctx, params).await
         }
         tns_sync::TASK_TYPE => {
             let params = tns_sync::TnsSyncParams::deserialize(params)

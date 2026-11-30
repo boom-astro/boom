@@ -30,6 +30,10 @@ pub enum Survey {
     Winter,
     #[serde(alias = "askap")]
     Askap,
+    #[serde(alias = "argus")]
+    Argus,
+    #[serde(alias = "roman")]
+    Roman,
 }
 
 impl Survey {
@@ -40,6 +44,8 @@ impl Survey {
             Survey::Decam => "DECAM",
             Survey::Winter => "WINTER",
             Survey::Askap => "ASKAP",
+            Survey::Argus => "ARGUS",
+            Survey::Roman => "ROMAN",
         }
     }
 
@@ -47,11 +53,21 @@ impl Survey {
         format!("{}_alerts_packets_queue", self)
     }
 
+    pub fn enrichment_input_queue(&self) -> String {
+        format!("{}_alerts_enrichment_queue", self)
+    }
+
+    pub fn filter_input_queue(&self) -> String {
+        format!("{}_alerts_filter_queue", self)
+    }
+
     fn observatory_timezone(&self) -> Tz {
         match self {
             Survey::Ztf | Survey::Winter => Tz::America__Los_Angeles,
             Survey::Lsst | Survey::Decam => Tz::America__Santiago,
             Survey::Askap => Tz::Australia__Perth,
+            Survey::Argus => Tz::America__Chicago,
+            Survey::Roman => Tz::UTC,
         }
     }
 
@@ -119,6 +135,8 @@ mod tests {
             (Survey::Lsst, (2026, 7, 1), 16),
             (Survey::Decam, (2026, 9, 6), 15),
             (Survey::Decam, (2026, 12, 1), 15),
+            (Survey::Argus, (2026, 1, 15), 18),
+            (Survey::Argus, (2026, 7, 1), 17),
         ] {
             let date = NaiveDate::from_ymd_opt(y, m, d).unwrap();
             let expected = Utc.with_ymd_and_hms(y, m, d, utc_hour, 0, 0).unwrap();

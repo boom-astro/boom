@@ -336,7 +336,7 @@ pub fn member_of(d: &Detection) -> Option<Member> {
 
 fn legacy_member_id(survey: &Survey, alert_id: i64) -> i64 {
     match survey {
-        Survey::Ztf | Survey::Lsst | Survey::Askap => alert_id,
+        Survey::Ztf | Survey::Lsst | Survey::Askap | Survey::Argus | Survey::Roman => alert_id,
         Survey::Decam => DECAM_IDS.wrapping_add(alert_id),
         Survey::Winter => WINTER_IDS.wrapping_add(alert_id),
     }
@@ -354,7 +354,7 @@ fn legacy_member(id: i64) -> Member {
 /// `None` for ZTF, the default site of every fit.
 pub fn survey_site(survey: &Survey) -> Option<Site> {
     match survey {
-        Survey::Ztf | Survey::Askap => None,
+        Survey::Ztf | Survey::Askap | Survey::Argus | Survey::Roman => None,
         Survey::Lsst => Some(RUBIN),
         Survey::Decam => Some(DECAM),
         Survey::Winter => Some(WINTER),
@@ -722,6 +722,36 @@ impl UpsertPlan {
     }
 }
 
+impl From<StoredTrack> for UpsertPlan {
+    fn from(track: StoredTrack) -> Self {
+        let members = track.member_keys();
+        UpsertPlan {
+            id: Some(track.id),
+            members,
+            epochs: track.epochs,
+            n_detections: track.n_detections,
+            n_nights: track.n_nights,
+            arc_days: track.arc_days,
+            first_jd: track.first_jd,
+            last_jd: track.last_jd,
+            bound_fit: track.bound_fit,
+            bound_fit_residual_arcsec: track.bound_fit_residual_arcsec,
+            bound_fit_detections: track.bound_fit_detections,
+            orbit: track.orbit,
+            seeds: Vec::new(),
+            mag_spread: track.mag_spread,
+            designation: track.designation,
+            kind: track.kind,
+            near_planet: track.near_planet,
+            neo_score: track.neo_score,
+            superseded: Vec::new(),
+            contested: Vec::new(),
+            dropped: Vec::new(),
+            unchanged_since: None,
+        }
+    }
+}
+
 /// What a committed upsert did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Upserted {
@@ -1022,6 +1052,25 @@ async fn stamp(
     Ok(modified)
 }
 
+/// Unstamped before the track goes, so an interrupted delete is finished by running it again.
+pub async fn delete_track(
+    db: &mongodb::Database,
+    track: &StoredTrack,
+) -> Result<(), mongodb::error::Error> {
+    for (survey, ids) in alerts_by_survey(&track.member_keys()) {
+        db.collection::<Document>(&format!("{survey}_alerts"))
+            .update_many(
+                doc! { "_id": { "$in": ids }, "track.id": &track.id },
+                doc! { "$unset": { "track": "" } },
+            )
+            .await?;
+    }
+    db.collection::<Document>(TRACKS_COLLECTION)
+        .delete_one(doc! { "_id": &track.id })
+        .await?;
+    Ok(())
+}
+
 /// One track by id, which is how a consumer reaches the epochs the alert block
 /// deliberately does not carry.
 pub async fn track_by_id(
@@ -1118,6 +1167,7 @@ pub struct TrackQuery {
     pub max_rms_ratio: Option<f64>,
     pub min_neo_score: Option<f64>,
     pub min_last_jd: Option<f64>,
+    pub survey: Option<Survey>,
 }
 
 impl TrackQuery {
@@ -1154,6 +1204,9 @@ impl TrackQuery {
         }
         if let Some(min_last_jd) = self.min_last_jd {
             filter.insert("last_jd", doc! { "$gte": min_last_jd });
+        }
+        if let Some(survey) = &self.survey {
+            filter.insert("member_surveys", survey.as_str());
         }
         filter
     }
@@ -1524,6 +1577,7 @@ pub(crate) mod tests {
             max_rms_ratio: Some(4.0),
             min_neo_score: None,
             min_last_jd: None,
+            survey: None,
         };
         let filter = query.filter();
         assert_eq!(filter.keys().next().map(String::as_str), Some("updated_at"));

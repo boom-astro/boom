@@ -6,10 +6,10 @@ use crate::alert::WinterCandidate;
 use crate::conf::AppConfig;
 use crate::enrichment::fetch_alerts;
 use crate::filter::{
-    build_loaded_filters, record_filter_result, run_filter, uses_field_in_filter,
-    validate_filter_pipeline, watchlist_projections, Alert, Classification, Filter, FilterError,
-    FilterResults, FilterWorker, FilterWorkerError, LoadedFilter, Origin, Photometry,
-    SurveyMatches,
+    aux_lookup, build_loaded_filters, record_filter_result, run_filters, uses_field_in_filter,
+    validate_filter_pipeline, watchlist_projections, without_track_filters, Alert, Classification,
+    Filter, FilterError, FilterResults, FilterWorker, FilterWorkerError, LoadedFilter, Origin,
+    Photometry, SurveyMatches,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
@@ -50,7 +50,7 @@ pub struct WinterAlertForFilter {
 
 /// Pipeline used to fetch full WINTER alert data (candidate + lightcurve) to
 /// build the alert packets emitted after filtering.
-fn create_winter_filter_alert_pipeline() -> Vec<Document> {
+pub fn create_winter_filter_alert_pipeline() -> Vec<Document> {
     vec![
         doc! {
             "$match": {
@@ -306,6 +306,7 @@ pub async fn build_winter_filter_pipeline(
                 "candidate": 1,
                 "properties": 1,
                 "coordinates": 1,
+                "track": 1,
             }
         },
     ];
@@ -315,14 +316,7 @@ pub async fn build_winter_filter_pipeline(
         let x = mongodb::bson::to_document(&filter_pipeline[i])?;
 
         if insert_aux_pipeline && i == insert_aux_index {
-            pipeline.push(doc! {
-                "$lookup": doc! {
-                    "from": "WINTER_alerts_aux",
-                    "localField": "objectId",
-                    "foreignField": "_id",
-                    "as": "aux"
-                }
-            });
+            pipeline.push(aux_lookup("WINTER_alerts_aux", &aux_add_fields));
             pipeline.push(doc! {
                 "$addFields": &aux_add_fields
             });
@@ -363,13 +357,15 @@ impl FilterWorker for WinterFilterWorker {
         let output_topic = "WINTER_alerts_results".to_string();
 
         let watchlist_projections = watchlist_projections(&config, &Survey::Winter);
-        let filters = build_loaded_filters(
-            &filter_ids,
-            &Survey::Winter,
-            &filter_collection,
-            &watchlist_projections,
-        )
-        .await?;
+        let filters = without_track_filters(
+            build_loaded_filters(
+                &filter_ids,
+                &Survey::Winter,
+                &filter_collection,
+                &watchlist_projections,
+            )
+            .await?,
+        );
 
         Ok(WinterFilterWorker {
             alert_pipeline: create_winter_filter_alert_pipeline(),
@@ -386,13 +382,15 @@ impl FilterWorker for WinterFilterWorker {
 
     async fn refresh_filters(&mut self) -> Result<(), FilterWorkerError> {
         info!("refreshing WINTER filters from database");
-        self.filters = build_loaded_filters(
-            &self.filter_ids,
-            &Survey::Winter,
-            &self.filter_collection,
-            &self.watchlist_projections,
-        )
-        .await?;
+        self.filters = without_track_filters(
+            build_loaded_filters(
+                &self.filter_ids,
+                &Survey::Winter,
+                &self.filter_collection,
+                &self.watchlist_projections,
+            )
+            .await?,
+        );
         info!(
             "refreshed WINTER filters from database; now tracking {} filters",
             self.filters.len()
@@ -425,15 +423,9 @@ impl FilterWorker for WinterFilterWorker {
         let candids: Vec<i64> = alerts.iter().map(|alert| alert.parse().unwrap()).collect();
 
         let mut results_map: HashMap<i64, Vec<FilterResults>> = HashMap::new();
-        for filter in &self.filters {
-            let out_documents = run_filter(
-                &candids,
-                &filter.id,
-                filter.pipeline.clone(),
-                &self.alert_collection,
-            )
-            .await?;
-
+        let filters: Vec<&LoadedFilter> = self.filters.iter().collect();
+        let outputs = run_filters(&candids, &filters, &self.alert_collection).await?;
+        for (filter, out_documents) in filters.into_iter().zip(outputs) {
             record_filter_result(&Survey::Winter, filter, out_documents.len(), candids.len());
             debug!(
                 "{}/{} WINTER alerts passed filter {}",

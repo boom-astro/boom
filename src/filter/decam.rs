@@ -6,12 +6,12 @@ use crate::alert::DecamCandidate;
 use crate::conf::AppConfig;
 use crate::enrichment::{fetch_alerts, LsstMatch, ZtfMatch};
 use crate::filter::{
-    build_loaded_filters, build_lsst_aux_data, build_ztf_aux_data,
+    aux_lookup, build_loaded_filters, build_lsst_aux_data, build_ztf_aux_data,
     insert_lsst_aux_pipeline_if_needed, insert_ztf_aux_pipeline_if_needed, lsst_survey_match,
-    record_filter_result, run_filter, update_aliases_index_multiple, uses_field_in_filter,
-    validate_filter_pipeline, watchlist_projections, ztf_survey_match, Alert, AlertHostGalaxy,
-    Classification, Filter, FilterError, FilterResults, FilterWorker, FilterWorkerError,
-    LoadedFilter, Origin, Photometry, SurveyMatch, SurveyMatches,
+    record_filter_result, run_filters, update_aliases_index_multiple, uses_field_in_filter,
+    validate_filter_pipeline, watchlist_projections, without_track_filters, ztf_survey_match,
+    Alert, AlertHostGalaxy, Classification, Filter, FilterError, FilterResults, FilterWorker,
+    FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatch, SurveyMatches,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
@@ -259,7 +259,7 @@ pub fn survey_match_projection(aux_field: &str, with_nondetections: bool) -> Doc
 
 /// Pipeline used to fetch full DECam alert data (candidate + lightcurve) to
 /// build the alert packets emitted after filtering.
-fn create_decam_filter_alert_pipeline() -> Vec<Document> {
+pub fn create_decam_filter_alert_pipeline() -> Vec<Document> {
     vec![
         doc! {
             "$match": {
@@ -551,6 +551,7 @@ pub async fn build_decam_filter_pipeline(
                 "candidate": 1,
                 "properties": 1,
                 "coordinates": 1,
+                "track": 1,
             }
         },
     ];
@@ -560,14 +561,7 @@ pub async fn build_decam_filter_pipeline(
         let x = mongodb::bson::to_document(&filter_pipeline[i])?;
 
         if insert_aux_pipeline && i == insert_aux_index {
-            pipeline.push(doc! {
-                "$lookup": doc! {
-                    "from": "DECAM_alerts_aux",
-                    "localField": "objectId",
-                    "foreignField": "_id",
-                    "as": "aux"
-                }
-            });
+            pipeline.push(aux_lookup("DECAM_alerts_aux", &aux_add_fields));
             pipeline.push(doc! {
                 "$addFields": &aux_add_fields
             });
@@ -619,13 +613,15 @@ impl FilterWorker for DecamFilterWorker {
         let output_topic = "DECAM_alerts_results".to_string();
 
         let watchlist_projections = watchlist_projections(&config, &Survey::Decam);
-        let filters = build_loaded_filters(
-            &filter_ids,
-            &Survey::Decam,
-            &filter_collection,
-            &watchlist_projections,
-        )
-        .await?;
+        let filters = without_track_filters(
+            build_loaded_filters(
+                &filter_ids,
+                &Survey::Decam,
+                &filter_collection,
+                &watchlist_projections,
+            )
+            .await?,
+        );
 
         Ok(DecamFilterWorker {
             alert_pipeline: create_decam_filter_alert_pipeline(),
@@ -642,13 +638,15 @@ impl FilterWorker for DecamFilterWorker {
 
     async fn refresh_filters(&mut self) -> Result<(), FilterWorkerError> {
         info!("refreshing DECAM filters from database");
-        self.filters = build_loaded_filters(
-            &self.filter_ids,
-            &Survey::Decam,
-            &self.filter_collection,
-            &self.watchlist_projections,
-        )
-        .await?;
+        self.filters = without_track_filters(
+            build_loaded_filters(
+                &self.filter_ids,
+                &Survey::Decam,
+                &self.filter_collection,
+                &self.watchlist_projections,
+            )
+            .await?,
+        );
         info!(
             "refreshed DECAM filters from database; now tracking {} filters",
             self.filters.len()
@@ -681,15 +679,9 @@ impl FilterWorker for DecamFilterWorker {
         let candids: Vec<i64> = alerts.iter().map(|alert| alert.parse().unwrap()).collect();
 
         let mut results_map: HashMap<i64, Vec<FilterResults>> = HashMap::new();
-        for filter in &self.filters {
-            let out_documents = run_filter(
-                &candids,
-                &filter.id,
-                filter.pipeline.clone(),
-                &self.alert_collection,
-            )
-            .await?;
-
+        let filters: Vec<&LoadedFilter> = self.filters.iter().collect();
+        let outputs = run_filters(&candids, &filters, &self.alert_collection).await?;
+        for (filter, out_documents) in filters.into_iter().zip(outputs) {
             record_filter_result(&Survey::Decam, filter, out_documents.len(), candids.len());
             debug!(
                 "{}/{} DECAM alerts passed filter {}",
