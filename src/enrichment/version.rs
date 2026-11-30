@@ -90,7 +90,7 @@ pub const DERIVATIONS: &[(&str, u32)] = &[
     // hosted, best_host. Also bump when the DLR scoring parameters change: hosts are rewritten in place.
     ("host_association", 6),
     // applecider_fusion, applecider_outputs and fusion_embedding.
-    ("applecider_postprocess", 1),
+    ("applecider_postprocess", 2),
     // arnett_fit and thermal_fit.
     ("lightcurve_fits", 2),
     ("gp_fit", 1),
