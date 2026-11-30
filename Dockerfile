@@ -80,6 +80,7 @@ RUN cargo build --release && \
        target/release/api \
        target/release/task_worker \
        target/release/linker \
+       target/release/gcn_consumer \
        /app/bin/
 
 FROM builder AS dev
@@ -124,6 +125,7 @@ COPY --from=builder /app/bin/kafka_producer /app/kafka_producer
 COPY --from=builder /app/bin/api /app/boom-api
 COPY --from=builder /app/bin/task_worker /app/task_worker
 COPY --from=builder /app/bin/linker /app/linker
+COPY --from=builder /app/bin/gcn_consumer /app/gcn_consumer
 COPY --from=builder /opt/ort /opt/ort
 RUN mkdir -p /app/data/kernels && \
     curl -fsSL -o /app/data/kernels/de440s.bsp https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/de440s.bsp && \
