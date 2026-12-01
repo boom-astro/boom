@@ -172,7 +172,7 @@ impl VersionError {
     }
 }
 
-fn hash_file(path: &str) -> Result<String, VersionError> {
+pub(super) fn hash_file(path: &str) -> Result<String, VersionError> {
     let bytes = std::fs::read(Path::new(path)).map_err(|source| VersionError::ModelUnreadable {
         path: path.to_string(),
         source,

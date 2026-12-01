@@ -5,6 +5,7 @@ mod base;
 mod decam;
 mod lsst;
 pub mod models;
+mod remote_inference;
 mod roman;
 pub mod version;
 mod winter;

@@ -33,10 +33,10 @@ inference, and omit the rest of the broker pipeline.
 
 A request identifies a model, its expected SHA-256 digest, the ordered
 candidate IDs, and a versioned binary tensor layout. A provider advertises
-each exact digest and its batch limit. BOOM validates row IDs, dimensions,
+each exact digest. The v1 worker and client limit batches to 64 rows. BOOM validates row IDs, dimensions,
 digest, finite values, and model-specific output ranges before accepting a
-response. A successful remote response therefore uses the same weights as
-the local enrichment set. The first two model contracts are AppleCiDEr
+response. The digest matches the local enrichment set. BOOM still trusts the provider
+to load those weights and report the digest correctly. The first two model contracts are AppleCiDEr
 (five tensors, evidence and embeddings) and BTSbot (images and metadata,
 logits). BOOM owns their eligibility and output transformations.
 
@@ -53,17 +53,17 @@ Direct inference uses one HTTPS request per prepared batch. Queued inference
 acknowledges a job ID, then lets the provider drain its own bounded queue
 and publish the result for that ID. Both transports share one validation
 path. A worker can poll asynchronously under a deadline and keep a local
-fallback. The first implementation still joins the model result before
-filtering. A late result has no writer and expires at the provider, so it
-cannot change an alert that has already been filtered. A provider that
-accepts queued work should bound storage, deduplicate repeated job IDs, and
-define how long finished jobs can be read. Retrying inference is safe since
+fallback. The draft implementation joins the model result before filtering under a
+bounded per-model deadline. A late result has no writer and expires at the provider, so it
+cannot change an alert that has already been filtered. The prototype provider bounds the queue and result cache, deduplicates
+job IDs within their retention window, and expires both jobs and results
+after 60 seconds. Its queue and registry are in memory. Retrying inference is safe since
 BOOM alone commits the output.
 
 ## Questions for review
 
 - Who may issue provider leases, and which survey programs may leave the
-  site? The first live integration should limit egress to public ZTF.
+  site? The draft limits egress to public ZTF alerts with public input history.
 - Which deadline balances a successful remote inference with filter latency
   during bursts? Should eligible models have independent budgets?
 - Do we want a persistent queue at the provider or a broker-owned queue

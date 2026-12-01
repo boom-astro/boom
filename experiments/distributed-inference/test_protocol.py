@@ -1,0 +1,132 @@
+import http.client
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+import numpy as np
+from applecider_wire import BTSBOT_INPUTS, INPUTS, OUTPUTS, encode, read_result
+from applecider_worker import Handler, LoadedModel, Server
+from inference_queue import Jobs
+from provider_registry import Registry
+
+TOKEN = "test-" * 8
+DIGEST = "a" * 64
+
+
+class FakeSession:
+    def run(self, names, inputs):
+        batch = inputs["image"].shape[0]
+        widths = {"alpha": 8, "fusion_embedding": 384, "probs": 8, "logits": 1}
+        return [np.full((batch, widths[name]), 0.5, dtype="<f4") for name in names]
+
+    def get_providers(self):
+        return ["CPUExecutionProvider"]
+
+
+class WireTest(unittest.TestCase):
+    def setUp(self):
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.server.auth = ("Bearer " + TOKEN).encode()
+        self.server.batch_size = 4
+        self.server.available = threading.BoundedSemaphore()
+        self.server.models = {
+            "applecider": LoadedModel(DIGEST, FakeSession(), INPUTS, OUTPUTS),
+            "btsbot": LoadedModel(DIGEST, FakeSession(), BTSBOT_INPUTS, ("logits",)),
+        }
+        self.server.jobs = Jobs(self.server.run_queued)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def request(self, method, path, body=None):
+        conn = http.client.HTTPConnection(*self.server.server_address, timeout=3)
+        try:
+            conn.request(method, path, body, {"Authorization": "Bearer " + TOKEN})
+            response = conn.getresponse()
+            return response.status, response.read()
+        finally:
+            conn.close()
+
+    def payload(self, layout, digest=DIGEST):
+        inputs = [np.zeros((2, *dims), dtype=dtype) for dims, dtype in layout.values()]
+        return encode(
+            {"version": 1, "candids": [12, 8], "model_sha256": digest}, inputs
+        )
+
+    def test_named_batch_and_partial_queue(self):
+        for model, layout, widths in (
+            ("applecider", INPUTS, (8, 8, 384)),
+            ("btsbot", BTSBOT_INPUTS, (1,)),
+        ):
+            body = self.payload(layout)
+            code, direct = self.request("POST", f"/v1/predict/{model}", body)
+            self.assertEqual(code, 200)
+            read_result(direct, [12, 8], DIGEST, [(2, width) for width in widths])
+            self.assertEqual(
+                self.request(
+                    "POST", f"/v1/predict/{model}", self.payload(layout, "b" * 64)
+                )[0],
+                400,
+            )
+            path = f"/v1/jobs/{model}/{uuid4()}"
+            self.assertEqual(self.request("POST", path, body)[0], 202)
+            for _ in range(100):
+                code, queued = self.request("GET", path)
+                if code != 202:
+                    break
+                time.sleep(0.01)
+            self.assertEqual(code, 200)
+            self.assertEqual(self.request("POST", path, body), (200, queued))
+            _, results = read_result(
+                queued, [12, 8], DIGEST, [(2, width) for width in widths]
+            )
+            self.assertTrue(all(np.all(value == 0.5) for value in results))
+            modified = bytearray(body)
+            modified[-4:] = np.float32(1).tobytes()
+            self.assertEqual(self.request("POST", path, modified)[0], 409)
+
+    def test_queue_rejects_work_when_bounded(self):
+        started, release = threading.Event(), threading.Event()
+
+        def infer(*_):
+            started.set()
+            release.wait(3)
+            return b"result"
+
+        queue = Jobs(infer, backlog=1)
+        self.addCleanup(release.set)
+        self.assertEqual(queue.submit("a", b"x", None, None, None)[0], 202)
+        self.assertTrue(started.wait(2))
+        self.assertEqual(queue.submit("b", b"x", None, None, None)[0], 202)
+        self.assertEqual(queue.submit("c", b"x", None, None, None)[0], 429)
+
+
+class RegistryTest(unittest.TestCase):
+    @patch("provider_registry.time")
+    def test_register_renew_and_expire(self, now):
+        provider = {
+            "ttl": 10,
+            "endpoint": "https://provider.example",
+            "models": {"applecider": DIGEST, "btsbot": DIGEST},
+            "queued": True,
+        }
+        registry = Registry()
+        now.return_value = 1
+        self.assertTrue(registry.write("example", provider))
+        self.assertEqual(registry.read()[0]["expires_at"], 11)
+        now.return_value = 5
+        self.assertTrue(registry.write("example", provider))
+        now.return_value = 11
+        self.assertEqual(len(registry.read()), 1)
+        now.return_value = 15
+        self.assertEqual(registry.read(), [])
+        with self.assertRaises(ValueError):
+            registry.write(
+                "insecure", {**provider, "endpoint": "http://provider.example"}
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

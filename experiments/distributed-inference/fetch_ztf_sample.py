@@ -1,4 +1,5 @@
 """Stream a bounded sample from the public ZTF alert archive."""
+
 import argparse
 import shutil
 import tarfile
@@ -19,15 +20,20 @@ def main():
     args.directory.mkdir()
     archive_url = f"https://ztf.uw.edu/alerts/public/ztf_public_{date}.tar.gz"
     count = 0
-    with urllib.request.urlopen(archive_url, timeout=45) as stream, \
-            tarfile.open(fileobj=stream, mode="r|gz") as archive:
+    with (
+        urllib.request.urlopen(archive_url, timeout=45) as stream,
+        tarfile.open(fileobj=stream, mode="r|gz") as archive,
+    ):
         for member in archive:
             name = Path(member.name).name
             if not member.isfile() or not name.endswith(".avro"):
                 continue
             if not 1 <= member.size <= 5_000_000:
                 raise ValueError(f"Unexpected ZTF packet size for {name}")
-            with archive.extractfile(member) as source, (args.directory / name).open("xb") as output:
+            with (
+                archive.extractfile(member) as source,
+                (args.directory / name).open("xb") as output,
+            ):
                 shutil.copyfileobj(source, output)
             count += 1
             if count == args.packets:
