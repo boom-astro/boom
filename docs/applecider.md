@@ -63,6 +63,8 @@ Both keys are absent together, for any of:
 - **A light curve spanning more than 100 days.** AppleCiDER is a *mid-stage*
   classifier, trained on the first 100 days after discovery. Older objects are
   out of scope rather than mis-scored.
+- **A known asteroid or comet** (`properties.rock`). AppleCiDER classifies
+  transients, and a solar system object is not one.
 - **Inference failed.** Logged at `warn`; ACAI and BTSbot scores are still
   written, so a missing AppleCiDER block never costs you the other classifiers.
 

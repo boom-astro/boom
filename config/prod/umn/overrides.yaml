@@ -44,6 +44,9 @@ workers:
     filter:
       n_workers: 1
 
+gcn:
+  group_id: "boom-gcn-umn"
+
 # Off until each is ingested on this deployment, see docs/catalogs.md.
 crossmatch:
   ztf:

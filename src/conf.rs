@@ -1798,6 +1798,61 @@ impl TnsConfig {
     }
 }
 
+/// The GCN Kafka consumer (`gcn_consumer`), which stores events, notices and localizations.
+#[derive(Deserialize, Debug, Clone)]
+pub struct GcnConfig {
+    #[serde(default = "default_gcn_server")]
+    pub server: String,
+    #[serde(default = "default_gcn_token_url")]
+    pub token_url: String,
+    #[serde(default = "default_gcn_group_id")]
+    pub group_id: String,
+    #[serde(default = "default_gcn_topics")]
+    pub topics: Vec<String>,
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: String,
+}
+
+impl Default for GcnConfig {
+    fn default() -> Self {
+        GcnConfig {
+            server: default_gcn_server(),
+            token_url: default_gcn_token_url(),
+            group_id: default_gcn_group_id(),
+            topics: default_gcn_topics(),
+            client_id: String::new(),
+            client_secret: String::new(),
+        }
+    }
+}
+
+impl GcnConfig {
+    pub fn has_credentials(&self) -> bool {
+        !self.client_id.trim().is_empty() && !self.client_secret.trim().is_empty()
+    }
+}
+
+fn default_gcn_server() -> String {
+    "kafka.gcn.nasa.gov:9092".to_string()
+}
+
+fn default_gcn_token_url() -> String {
+    "https://auth.gcn.nasa.gov/oauth2/token".to_string()
+}
+
+fn default_gcn_group_id() -> String {
+    "boom-gcn".to_string()
+}
+
+fn default_gcn_topics() -> Vec<String> {
+    crate::gcn::DEFAULT_TOPICS
+        .iter()
+        .map(|t| t.to_string())
+        .collect()
+}
+
 fn default_tns_base_url() -> String {
     "https://www.wis-tns.org".to_string()
 }
@@ -1855,6 +1910,8 @@ pub struct AppConfig {
     pub linker: LinkerConfig,
     #[serde(default)]
     pub tns: TnsConfig,
+    #[serde(default)]
+    pub gcn: GcnConfig,
     pub cutouts_storage: CutoutsStorage,
 }
 
