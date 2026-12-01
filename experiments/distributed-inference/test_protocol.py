@@ -1,8 +1,12 @@
 import http.client
 import json
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -183,6 +187,54 @@ class TritonAdapterTest(unittest.TestCase):
                 ["logits"], {"metadata": np.zeros((1, 25))}
             )
         request.assert_called_once()
+
+
+class TritonModelConfigTest(unittest.TestCase):
+    def test_model_batching_overrides_are_independent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            repository = source / "models"
+            for filename, *_ in MODELS.values():
+                (source / filename).write_bytes(b"model stub")
+            command = [
+                sys.executable,
+                "-B",
+                str(Path(__file__).resolve().with_name("triton_model_config.py")),
+                "--source",
+                str(source),
+                "--repository",
+                str(repository),
+            ]
+            cases = (
+                ([], (None, None)),
+                (["--applecider-batching-delay-ms=0"], (0, None)),
+                (
+                    [
+                        "--applecider-batching-delay-ms=0",
+                        "--btsbot-batching-delay-ms=5",
+                    ],
+                    (0, 5000),
+                ),
+                (["--btsbot-batching-delay-ms=5"], (None, 5000)),
+                ([], (None, None)),
+            )
+            for flags, expected in cases:
+                with self.subTest(flags=flags):
+                    subprocess.run(
+                        [*command, *flags],
+                        capture_output=True,
+                        check=True,
+                    )
+                    for model, delay in zip(MODELS, expected, strict=True):
+                        config = (repository / model / "config.pbtxt").read_text()
+                        self.assertIn("max_batch_size: 64", config)
+                        if delay is None:
+                            self.assertNotIn("dynamic_batching", config)
+                        else:
+                            self.assertIn("dynamic_batching {", config)
+                            self.assertIn(
+                                f"max_queue_delay_microseconds: {delay}\n", config
+                            )
 
 
 class RegistryTest(unittest.TestCase):

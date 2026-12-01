@@ -163,6 +163,10 @@ AppleCiDEr decision evaluations per setting agreed.
 - **BTSbot:** Start with batching off. It led both closed-loop sizes on
   throughput and p95 and had the lowest paced p95.
 
+The Nautilus manifest defaults to batching off for both models. To try
+AppleCiDEr at 0 ms with BTSbot off, set the `models` init container's
+`args` to `["--applecider-batching-delay-ms=0"]`.
+
 ## Model and provider contracts
 
 A request identifies a model, its expected SHA-256 digest, the ordered

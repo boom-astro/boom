@@ -74,10 +74,24 @@ digests, and `queued: false`. A discovery lease for Triton must also set
 contract and forwards calls to Triton's binary HTTP V2 API on pod loopback.
 Its readiness follows Triton, and the scheduler applies its usual local
 fallback on errors or deadline expiry. The adapter forwards partial batches
-without padding and admits up to 16 concurrent requests per replica. Triton
-can combine them into batches of up to 64 alerts, with a 10 ms collection
-delay and a queue capped at 16 requests per model.
-[Replay and comparison](../../docs/distributed-inference.md#triton-full-batch-replay)
+without padding and admits up to 16 concurrent requests per replica.
+
+Dynamic batching defaults to off for both models. To enable it, add
+`--applecider-batching-delay-ms` or `--btsbot-batching-delay-ms` to the
+`models` init container's `args` in your copy of the rendered manifest.
+Each flag takes a nonnegative whole number of milliseconds. For
+AppleCiDEr at 0 ms with BTSbot off, use this `args` list:
+
+```yaml
+args: ["--applecider-batching-delay-ms=0"]
+```
+
+Apply the edited manifest to initialize the new pod. With a flag set to
+zero, Triton can combine requests already waiting without adding a
+collection delay. Remove a model's flag to turn its dynamic batching
+off. Enabled models can combine up to 64 alerts and queue up to 16
+requests per model.
+[Delay sweep and recommendations](../../docs/distributed-inference.md#triton-batching-delay-sweep)
 
 ## Public replay
 

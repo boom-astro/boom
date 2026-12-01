@@ -40,6 +40,8 @@ spec:
         - name: models
           image: ghcr.io/boom-astro/boom-inference-worker:replace-with-digest
           command: ["python", "-B", "/app/triton_model_config.py"]
+          # Set model-specific batching flags here, such as --applecider-batching-delay-ms=0.
+          args: []
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}
