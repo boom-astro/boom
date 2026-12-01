@@ -922,6 +922,38 @@ services:
       - ${BOOM_CONFIG_PATH:-./config.yaml}:/app/config.yaml
     command:
       - /app/linker
+  # Stores GCN events, notices and localizations (LVK, Fermi GBM, IceCube, FRBs). Exits at
+  # once, and stays down, without BOOM_GCN__CLIENT_ID and BOOM_GCN__CLIENT_SECRET.
+  gcn-consumer:
+    image: ${BOOM_IMAGE:-ghcr.io/boom-astro/boom:latest}
+    pull_policy: ${BOOM_PULL_POLICY:-build}
+    hostname: gcn-consumer
+    restart: on-failure
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      # Required secrets - must be set in environment
+      BOOM_DATABASE__PASSWORD: ${BOOM_DATABASE__PASSWORD:?BOOM_DATABASE__PASSWORD must be set}
+      BOOM_CUTOUTS_STORAGE__PASSWORD: ${BOOM_DATABASE__PASSWORD:?BOOM_DATABASE__PASSWORD must be set}
+      BOOM_API__AUTH__SECRET_KEY: ${BOOM_API__AUTH__SECRET_KEY:?BOOM_API__AUTH__SECRET_KEY must be set}
+      BOOM_API__AUTH__ADMIN_PASSWORD: ${BOOM_API__AUTH__ADMIN_PASSWORD:?BOOM_API__AUTH__ADMIN_PASSWORD must be set}
+      BOOM_GCN__CLIENT_ID: ${BOOM_GCN__CLIENT_ID:-}
+      BOOM_GCN__CLIENT_SECRET: ${BOOM_GCN__CLIENT_SECRET:-}
+      # Optional overrides
+      BOOM_DATABASE__HOST: mongo
+      BOOM_DATABASE__USERNAME: ${BOOM_DATABASE__USERNAME:-mongoadmin}
+      BOOM_CUTOUTS_STORAGE__USERNAME: ${BOOM_DATABASE__USERNAME:-mongoadmin}
+      BOOM_CUTOUTS_STORAGE__TYPE: mongo
+      BOOM_CUTOUTS_STORAGE__HOST: mongo
+    networks:
+      - boom
+    profiles:
+      - prod
+    volumes:
+      - ${BOOM_CONFIG_PATH:-./config.yaml}:/app/config.yaml
+    command:
+      - /app/gcn_consumer
   otel-collector: # [^1]
     image: otel/opentelemetry-collector:0.131.1
     restart: always

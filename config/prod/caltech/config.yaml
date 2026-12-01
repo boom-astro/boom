@@ -404,6 +404,22 @@ tns:
     max_age_days: 60.0
     refresh_hours: 24.0
     max_objects: 250
+gcn:
+  server: "kafka.gcn.nasa.gov:9092"
+  token_url: "https://auth.gcn.nasa.gov/oauth2/token"
+  group_id: "boom-gcn-caltech"
+  client_id: "" # BOOM_GCN__CLIENT_ID and BOOM_GCN__CLIENT_SECRET; gcn_consumer exits without both
+  client_secret: ""
+  topics:
+    - igwn.gwalert
+    - gcn.classic.voevent.FERMI_GBM_FLT_POS
+    - gcn.classic.voevent.FERMI_GBM_GND_POS
+    - gcn.classic.voevent.FERMI_GBM_FIN_POS
+    - gcn.classic.voevent.FERMI_GBM_SUBTHRESH
+    - gcn.notices.icecube.gold_bronze_track_alerts
+    - gcn.notices.icecube.lvk_nu_track_search
+    - gcn.notices.chime.frb
+    - gcn.notices.dsa110.frb
 # Off until each is ingested on this deployment, see docs/catalogs.md.
 crossmatch:
   ztf:

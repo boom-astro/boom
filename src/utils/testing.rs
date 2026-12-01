@@ -496,6 +496,73 @@ pub fn randomize_object_id(survey: &Survey) -> String {
     }
 }
 
+/// A multi-order (NUNIQ) skymap FITS laid out as BAYESTAR writes it, from
+/// `(uniq, probability per steradian)` rows, so tests need no binary fixture.
+pub fn multiorder_skymap_fits(cells: &[(u64, f64)]) -> Vec<u8> {
+    fn header(cards: &[(&str, String)]) -> Vec<u8> {
+        let mut bytes: Vec<u8> = cards
+            .iter()
+            .flat_map(|(key, value)| format!("{key:<8}= {value:<70}").into_bytes())
+            .collect();
+        bytes.extend(format!("{:<80}", "END").into_bytes());
+        bytes.resize(bytes.len().div_ceil(2880) * 2880, b' ');
+        bytes
+    }
+    let quoted = |s: &str| format!("'{s:<8}'");
+    let order = cells
+        .iter()
+        .map(|&(uniq, _)| (63 - uniq.leading_zeros()) / 2 - 1)
+        .max()
+        .unwrap_or(0);
+
+    let mut fits = header(&[
+        ("SIMPLE", "T".into()),
+        ("BITPIX", "8".into()),
+        ("NAXIS", "0".into()),
+    ]);
+    fits.extend(header(&[
+        ("XTENSION", quoted("BINTABLE")),
+        ("BITPIX", "8".into()),
+        ("NAXIS", "2".into()),
+        ("NAXIS1", "16".into()),
+        ("NAXIS2", cells.len().to_string()),
+        ("PCOUNT", "0".into()),
+        ("GCOUNT", "1".into()),
+        ("TFIELDS", "2".into()),
+        ("TTYPE1", quoted("UNIQ")),
+        ("TFORM1", quoted("K")),
+        ("TTYPE2", quoted("PROBDENSITY")),
+        ("TFORM2", quoted("D")),
+        ("PIXTYPE", quoted("HEALPIX")),
+        ("ORDERING", quoted("NUNIQ")),
+        ("COORDSYS", quoted("C")),
+        ("MOCORDER", order.to_string()),
+    ]));
+    let data_start = fits.len();
+    for &(uniq, density) in cells {
+        fits.extend((uniq as i64).to_be_bytes());
+        fits.extend(density.to_be_bytes());
+    }
+    let data_len = fits.len() - data_start;
+    fits.resize(data_start + data_len.div_ceil(2880) * 2880, 0);
+    fits
+}
+
+/// A multi-order skymap with 95% of its probability in the four order-3 cells
+/// under the order-2 cell containing `(ra_deg, dec_deg)`, and the rest spread
+/// evenly over the other order-2 cells.
+pub fn peaked_multiorder_skymap(ra_deg: f64, dec_deg: f64) -> Vec<u8> {
+    let uniq = |order: u32, ipix: u64| (1u64 << (2 * order + 2)) + ipix;
+    let area = |order: u32| 4.0 * std::f64::consts::PI / (12 * (1u64 << (2 * order))) as f64;
+    let peak = cdshealpix::nested::get(2).hash(ra_deg.to_radians(), dec_deg.to_radians());
+    let mut cells: Vec<(u64, f64)> = (0..192u64)
+        .filter(|&ipix| ipix != peak)
+        .map(|ipix| (uniq(2, ipix), 0.05 / (191.0 * area(2))))
+        .collect();
+    cells.extend((0..4).map(|j| (uniq(3, 4 * peak + j), 0.95 / (4.0 * area(3)))));
+    multiorder_skymap_fits(&cells)
+}
+
 #[derive(Clone, Debug)]
 pub struct AlertRandomizer {
     survey: Survey,
