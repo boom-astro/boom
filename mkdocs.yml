@@ -70,6 +70,7 @@ nav:
       - Argus: argus.md
   - Classification and fits:
       - AppleCiDER: applecider.md
+      - Distributed ZTF inference: distributed-inference.md
       - Villar light-curve fits: villar-fit.md
       - Gaussian-process light-curve fits: gp-fit.md
       - Arnett and temperature fits: lightcurve-fits.md

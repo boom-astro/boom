@@ -75,5 +75,5 @@ BOOM alone commits the output.
 - What parity, tail latency, and backlog thresholds must a shadow replay
   satisfy against the Caltech **GPU** baseline before a live canary?
 
-See the [replay instructions](../experiments/distributed-inference/README.md)
+See the [replay instructions](https://github.com/boom-astro/boom/blob/main/experiments/distributed-inference/README.md)
 for the worker and offline comparison.
