@@ -29,6 +29,46 @@ TCP MSS. Keep this workaround at the affected deployment. The exact failed
 network hop is unknown. These measurements compare an A10 with CPU
 inference, and omit the rest of the broker pipeline.
 
+## Triton full-batch replay
+
+Caltech replayed two batches of 64 public ZTF alerts per model directly
+to Nautilus over HTTPS. The existing BOOM worker ran before and after
+Triton on the same RTX 2080 Ti, using the same pod, ingress, weights, and
+1,200-byte TCP MSS setting. Both used ONNX Runtime 1.24.4 with TF32
+disabled. The alert tensors stayed in request bodies. The Caltech L40S
+provided the local baseline and fallback.
+
+| Inference path | AppleCiDEr median | BTSbot median |
+| --- | ---: | ---: |
+| Caltech local L40S | 57.9 ms | 5.7 ms |
+| BOOM worker over HTTPS | 291.2 ms | 160.6 ms |
+| Triton with BOOM adapter over HTTPS | 310.8 ms | 166.3 ms |
+
+Each median covers 10 timed batches per model. Triton and the BOOM worker
+agreed on all 640 AppleCiDEr decision evaluations. The maximum difference in
+calibrated probability was `1.9e-7`. The maximum BTSbot logit difference
+was `2.9e-6`. All compared tensors passed `rtol=1e-4, atol=1e-5`.
+
+Stopping Triton caused the ingress to return HTTP 503. All eight outage
+batches fell back to the Caltech GPU and produced bit-identical local
+outputs. Median total fallback latency was 68.0 ms for AppleCiDEr and
+11.9 ms for BTSbot. All four recovery batches returned from Triton after
+restart. [Full replay metrics](assets/distributed-inference/triton-replay.json)
+
+Triton adds a model server with a standard inference API and model
+statistics. The optional deployment uses a BOOM adapter for authentication
+and the current binary contract. It supports direct requests, including
+discovered providers with `queued: false`. The current worker also
+supports submit-and-poll. The full Triton image was 7.5 GiB compressed,
+compared with 2.0 GiB for the BOOM worker image. The optional deployment
+pulls both because the BOOM image supplies the adapter and weights.
+
+The recorded comparison used a single test container with an adapter.
+The optional manifest runs Triton and its adapter in separate containers
+in the same pod. The timings cover sequential requests with prebuilt,
+full batches. Dynamic batching and live broker throughput were outside
+the replay.
+
 ## Model and provider contracts
 
 A request identifies a model, its expected SHA-256 digest, the ordered
@@ -74,6 +114,9 @@ BOOM alone commits the output.
   publications.
 - What parity, tail latency, and backlog thresholds must a shadow replay
   satisfy against the Caltech **GPU** baseline before a live canary?
+- Does Triton's model management and metrics justify the larger image
+  and extra process? Does it improve throughput under concurrent or
+  partial-batch traffic?
 
 See the [replay instructions](https://github.com/boom-astro/boom/blob/main/experiments/distributed-inference/README.md)
 for the worker and offline comparison.

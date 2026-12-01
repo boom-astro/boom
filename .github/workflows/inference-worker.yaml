@@ -66,6 +66,19 @@ jobs:
           done
           exit 1
 
+      - name: Check protocol and Triton model packaging
+        run: |
+          image="$IMAGE_NAME:sha-$GITHUB_SHA"
+          docker run --rm --network none --entrypoint /bin/sh \
+            --mount "type=bind,source=$PWD/$WORKER_DIR/test_protocol.py,target=/app/test_protocol.py,readonly" \
+            --mount "type=bind,source=$PWD/$WORKER_DIR/provider_registry.py,target=/app/provider_registry.py,readonly" \
+            "$image" -ec '
+              python -B -m unittest test_protocol
+              python -B /app/triton_model_config.py --repository /tmp/models
+              cmp /app/models/cider_fusion_plus_embedding.onnx /tmp/models/applecider/1/model.onnx
+              cmp /app/models/btsbot-v2.0.0.onnx /tmp/models/btsbot/1/model.onnx
+            '
+
       - name: Log in to GHCR
         if: github.event_name != 'pull_request' && github.repository == 'boom-astro/boom'
         uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
@@ -74,7 +87,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Publish worker and render a digest-pinned manifest
+      - name: Publish worker and render digest-pinned manifests
         id: publish
         if: github.event_name != 'pull_request' && github.repository == 'boom-astro/boom'
         run: |
@@ -83,7 +96,9 @@ jobs:
           digest=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           image="$IMAGE_NAME@$digest"
-          sed "s|$IMAGE_NAME:replace-with-digest|$image|" "$WORKER_DIR/nautilus.yaml" > nautilus.yaml
+          for manifest in nautilus.yaml nautilus-triton.yaml; do
+            sed "s|$IMAGE_NAME:replace-with-digest|$image|" "$WORKER_DIR/$manifest" > "$manifest"
+          done
           printf 'Published %s\n' "$image" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Nautilus manifest
@@ -92,4 +107,12 @@ jobs:
         with:
           name: nautilus-worker-manifest
           path: nautilus.yaml
+          if-no-files-found: error
+
+      - name: Upload optional Triton manifest
+        if: steps.publish.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nautilus-triton-manifest
+          path: nautilus-triton.yaml
           if-no-files-found: error

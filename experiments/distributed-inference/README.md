@@ -48,6 +48,34 @@ replica so queued jobs and their polls share the same in-memory store. Its
 HAProxy HTTPS route uses the 1,200-byte TCP MSS workaround from the replay.
 Use it as a static provider or register it with an existing registry.
 
+### Optional Triton backend
+
+Download the `nautilus-triton-manifest` artifact from the same workflow to
+run Triton. Its [source template](nautilus-triton.yaml) pins the Triton
+release and uses the BOOM worker image to initialize the model repository
+with both checksum-verified ONNX files. The pod needs a CUDA 13.2-compatible
+driver and one NVIDIA GPU with compute capability 7.5 or later.
+[Triton 26.05 compatibility](https://docs.nvidia.com/deeplearning/triton-inference-server/release-notes/rel-26-05.html)
+
+Use a dedicated bearer Secret for the Triton provider:
+
+```sh
+printf '%s' "$BOOM_ZTF_INFERENCE_TOKEN" |
+  kubectl --context nautilus -n umn-boom-gw create secret generic \
+    boom-inference-triton-auth --from-file=token=/dev/stdin
+kubectl --context nautilus -n umn-boom-gw apply -f nautilus-triton.yaml
+kubectl --context nautilus -n umn-boom-gw rollout status deployment/boom-inference-triton
+curl --fail https://boom-inference-triton-umn.nrp-nautilus.io/readyz
+```
+
+In the scheduler routing JSON, use that HTTPS endpoint, both model
+digests, and `queued: false`. A discovery lease for Triton must also set
+`queued: false`. The adapter serves the BOOM authentication and tensor
+contract and forwards calls to Triton's binary HTTP V2 API on pod loopback.
+Its readiness follows Triton, and the scheduler applies its usual local
+fallback on errors or deadline expiry. For the comparison with the existing
+worker, see the [full-batch replay](../../docs/distributed-inference.md#triton-full-batch-replay).
+
 ## Public replay
 
 From this repository's root, download a public night sample and build the

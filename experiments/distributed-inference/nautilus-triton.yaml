@@ -1,0 +1,128 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: boom-inference-triton
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: boom-inference-triton
+  template:
+    metadata:
+      labels:
+        app: boom-inference-triton
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - {key: nvidia.com/gpu.memory, operator: Gt, values: ["8191"]}
+                  - {key: nvidia.com/gpu.compute.major, operator: Gt, values: ["7"]}
+                  - {key: nvidia.com/cuda.driver-version.major, operator: Gt, values: ["594"]}
+              - matchExpressions:
+                  - {key: nvidia.com/gpu.memory, operator: Gt, values: ["8191"]}
+                  - {key: nvidia.com/gpu.compute.major, operator: In, values: ["7"]}
+                  - {key: nvidia.com/gpu.compute.minor, operator: Gt, values: ["4"]}
+                  - {key: nvidia.com/cuda.driver-version.major, operator: Gt, values: ["594"]}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: models
+          image: ghcr.io/boom-astro/boom-inference-worker:replace-with-digest
+          command: ["python", "-B", "/app/triton_model_config.py"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 250m, memory: 256Mi}
+          volumeMounts:
+            - {name: models, mountPath: /models}
+      containers:
+        - name: triton
+          # Triton 26.05 with the ONNX Runtime backend.
+          image: nvcr.io/nvidia/tritonserver@sha256:f319b4364ab48ab44c846654c4aca8ed1e1c6c1687a7c510d1c58b524ca84cdc
+          command: ["/opt/tritonserver/bin/tritonserver"]
+          args:
+            - --model-repository=/models
+            - --disable-auto-complete-config
+            - --http-address=127.0.0.1
+            - --http-port=8000
+            - --allow-grpc=false
+            - --allow-metrics=false
+            - --strict-readiness=true
+          env:
+            - {name: NVIDIA_TF32_OVERRIDE, value: "0"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 350m, memory: 3Gi, nvidia.com/gpu: "1"}
+            limits: {cpu: 650m, memory: 4Gi, nvidia.com/gpu: "1"}
+          volumeMounts:
+            - {name: models, mountPath: /models, readOnly: true}
+            - {name: shm, mountPath: /dev/shm}
+        - name: adapter
+          image: ghcr.io/boom-astro/boom-inference-worker:replace-with-digest
+          command: ["python", "-B", "/app/triton_adapter.py"]
+          ports:
+            - {name: http, containerPort: 8080}
+          env:
+            - name: APPLECIDER_REPLAY_TOKEN
+              valueFrom:
+                secretKeyRef: {name: boom-inference-triton-auth, key: token}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 250m, memory: 256Mi}
+          volumeMounts:
+            - {name: models, mountPath: /models, readOnly: true}
+      volumes:
+        - name: models
+          emptyDir: {sizeLimit: 256Mi}
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: boom-inference-triton
+spec:
+  selector:
+    app: boom-inference-triton
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: boom-inference-triton
+spec:
+  ingressClassName: haproxy
+  tls:
+    - hosts: [boom-inference-triton-umn.nrp-nautilus.io]
+  rules:
+    - host: boom-inference-triton-umn.nrp-nautilus.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: boom-inference-triton
+                port: {name: http}

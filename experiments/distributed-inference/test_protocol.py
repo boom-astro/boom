@@ -1,4 +1,5 @@
 import http.client
+import json
 import threading
 import time
 import unittest
@@ -10,6 +11,7 @@ from applecider_wire import BTSBOT_INPUTS, INPUTS, OUTPUTS, encode, read_result
 from applecider_worker import Handler, LoadedModel, Server
 from inference_queue import Jobs
 from provider_registry import Registry
+from triton_adapter import MODELS, TritonSession
 
 TOKEN = "test-" * 8
 DIGEST = "a" * 64
@@ -101,6 +103,70 @@ class WireTest(unittest.TestCase):
         self.assertTrue(started.wait(2))
         self.assertEqual(queue.submit("b", b"x", None, None, None)[0], 202)
         self.assertEqual(queue.submit("c", b"x", None, None, None)[0], 429)
+
+
+class TritonAdapterTest(unittest.TestCase):
+    @patch("triton_adapter.triton_request")
+    def test_binary_request_and_response(self, request):
+        for name, (_, layout, widths, outputs) in MODELS.items():
+            with self.subTest(model=name):
+                inputs = {
+                    key: np.ones((64, *shape), dtype=dtype)
+                    for key, (shape, dtype) in layout.items()
+                }
+                tensors = [
+                    (key, np.full((64, width), i + 1, dtype="<f4"))
+                    for i, (key, width) in enumerate(zip(outputs, widths, strict=True))
+                ]
+                metadata = {
+                    "model_name": name,
+                    "model_version": "1",
+                    "outputs": [
+                        {
+                            "name": key,
+                            "shape": list(value.shape),
+                            "datatype": "FP32",
+                            "parameters": {"binary_data_size": value.nbytes},
+                        }
+                        for key, value in reversed(tensors)
+                    ],
+                }
+                header = json.dumps(metadata).encode()
+                body = header + b"".join(
+                    value.tobytes() for _, value in reversed(tensors)
+                )
+                headers = {"Inference-Header-Content-Length": str(len(header))}
+                request.return_value = (200, headers, body)
+                session = TritonSession(name, widths)
+                actual = session.run(list(outputs), inputs)
+                for received, (_, expected) in zip(actual, tensors, strict=True):
+                    np.testing.assert_array_equal(received, expected)
+
+                method, path, data, headers = request.call_args.args
+                self.assertEqual(
+                    (method, path), ("POST", f"/v2/models/{name}/versions/1/infer")
+                )
+                split = int(headers["Inference-Header-Content-Length"])
+                encoded = json.loads(data[:split])
+                self.assertEqual([x["name"] for x in encoded["inputs"]], list(inputs))
+                self.assertEqual(
+                    [x["datatype"] for x in encoded["inputs"]],
+                    [
+                        "BOOL" if value.dtype == np.dtype("?") else "FP32"
+                        for value in inputs.values()
+                    ],
+                )
+                self.assertEqual(
+                    data[split:], b"".join(x.tobytes() for x in inputs.values())
+                )
+
+    @patch("triton_adapter.triton_request", side_effect=TimeoutError)
+    def test_backend_timeout_is_an_inference_error(self, request):
+        with self.assertRaisesRegex(RuntimeError, "Triton request failed"):
+            TritonSession("btsbot", (1,)).run(
+                ["logits"], {"metadata": np.zeros((1, 25))}
+            )
+        request.assert_called_once()
 
 
 class RegistryTest(unittest.TestCase):
