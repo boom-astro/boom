@@ -27,7 +27,17 @@ spec:
                     values: ["8191"]
                   - key: nvidia.com/gpu.compute.major
                     operator: Gt
-                    values: ["6"]
+                    values: ["7"]
+              - matchExpressions:
+                  - key: nvidia.com/gpu.memory
+                    operator: Gt
+                    values: ["8191"]
+                  - key: nvidia.com/gpu.compute.major
+                    operator: In
+                    values: ["7"]
+                  - key: nvidia.com/gpu.compute.minor
+                    operator: Gt
+                    values: ["4"]
       containers:
         - name: worker
           image: ghcr.io/boom-astro/boom-inference-worker:replace-with-digest

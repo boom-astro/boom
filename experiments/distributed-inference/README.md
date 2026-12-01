@@ -42,10 +42,11 @@ kubectl --context nautilus -n umn-boom-gw rollout status deployment/boom-inferen
 curl --fail https://boom-inference-umn.nrp-nautilus.io/readyz
 ```
 
-The deployment asks for one generic NVIDIA GPU and keeps a single replica so
-queued jobs and their polls share the same in-memory store. Its HAProxy HTTPS
-route uses the 1,200-byte TCP MSS workaround from the replay. Use it as a
-static provider or register it with an existing registry.
+The deployment asks for one generic NVIDIA GPU with compute capability 7.5
+or later and at least 8 GiB of reported device memory. It keeps a single
+replica so queued jobs and their polls share the same in-memory store. Its
+HAProxy HTTPS route uses the 1,200-byte TCP MSS workaround from the replay.
+Use it as a static provider or register it with an existing registry.
 
 ## Public replay
 

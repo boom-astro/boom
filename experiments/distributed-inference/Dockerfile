@@ -1,6 +1,7 @@
 FROM python:3.12-slim-bookworm
 WORKDIR /app
-RUN pip install --no-cache-dir 'numpy==2.4.2' 'onnxruntime-gpu[cuda,cudnn]==1.24.4'
+RUN pip install --no-cache-dir \
+    'numpy==2.4.2' 'onnxruntime-gpu[cuda,cudnn]==1.24.4' 'nvidia-cudnn-cu12==9.28.1.4'
 COPY experiments/distributed-inference/applecider_wire.py \
      experiments/distributed-inference/applecider_worker.py \
      experiments/distributed-inference/inference_queue.py ./
