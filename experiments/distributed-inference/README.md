@@ -6,12 +6,46 @@ ZTF packets, then sent the prepared tensors to Nautilus over HTTPS.
 
 ## Worker
 
-Copy the AppleCiDEr ONNX file from `data/models/` into this directory after
-fetching the Git LFS object, then build this directory with Docker. Run the
-image on a CUDA-capable host with the NVIDIA container runtime. Supply a
-random bearer token in `APPLECIDER_REPLAY_TOKEN` on both the client and worker.
-Publish the worker behind an HTTPS reverse proxy. For paths that stall on
-jumbo TCP segments, the worker accepts `--tcp-mss 1200`.
+The worker image bundles the AppleCiDEr and BTSbot ONNX files from
+`data/models/`. The build checks both SHA-256 digests and the worker loads both
+models at startup. Build locally from the repository root:
+
+```sh
+git lfs pull --include='data/models/cider_fusion_plus_embedding.onnx,data/models/btsbot-v2.0.0.onnx' --exclude=''
+docker buildx build --platform linux/amd64 --load \
+  -f experiments/distributed-inference/Dockerfile -t boom-inference-worker .
+```
+
+Run on a CUDA-capable host with the NVIDIA container runtime. Supply a shared
+bearer token of at least 32 characters via `APPLECIDER_REPLAY_TOKEN` and expose
+the worker behind HTTPS.
+
+### Nautilus
+
+The **Build ZTF inference worker** workflow publishes the image to
+`ghcr.io/boom-astro/boom-inference-worker` and uploads a
+`nautilus-worker-manifest` artifact with the exact image digest. Download and
+unzip that artifact. The source template lives in [`nautilus.yaml`](nautilus.yaml).
+Set the ingress hostname in both places if deploying to a different hostname.
+For a private image package, configure an image pull secret in the target
+namespace and reference it in the Deployment's pod spec.
+
+Create the inference Secret once from the bearer token used by the BOOM
+scheduler, then apply the rendered manifest:
+
+```sh
+printf '%s' "$BOOM_ZTF_INFERENCE_TOKEN" |
+  kubectl --context nautilus -n umn-boom-gw create secret generic \
+    boom-inference-worker-auth --from-file=token=/dev/stdin
+kubectl --context nautilus -n umn-boom-gw apply -f nautilus.yaml
+kubectl --context nautilus -n umn-boom-gw rollout status deployment/boom-inference-worker
+curl --fail https://boom-inference-umn.nrp-nautilus.io/readyz
+```
+
+The deployment asks for one generic NVIDIA GPU and keeps a single replica so
+queued jobs and their polls share the same in-memory store. Its HAProxy HTTPS
+route uses the 1,200-byte TCP MSS workaround from the replay. Use it as a
+static provider or register it with an existing registry.
 
 ## Public replay
 
@@ -39,15 +73,29 @@ cargo run --locked --bin applecider_export -- compare-calibrated calibration.jso
 
 ## Opt-in BOOM routing
 
-Set `BOOM_ZTF_INFERENCE_CONFIG` to the absolute path of the routing JSON in
-the ZTF scheduler. Mount the JSON into the container if using Compose.
-Set `BOOM_ZTF_INFERENCE_TOKEN` to the worker's bearer token. The scheduler
-uses local inference when the config path is unset. Remote routing
+The base Compose file already forwards `BOOM_ZTF_INFERENCE_CONFIG` and
+`BOOM_ZTF_INFERENCE_TOKEN` to `scheduler-ztf`. Set the token in the deployment
+environment and add a site Compose override for the read-only routing file:
+
+```yaml
+services:
+  scheduler-ztf:
+    environment:
+      BOOM_ZTF_INFERENCE_CONFIG: /etc/boom/ztf-inference.json
+    volumes:
+      - /absolute/host/path/ztf-inference.json:/etc/boom/ztf-inference.json:ro
+```
+
+Recreate `scheduler-ztf` with the site's usual Compose files plus this
+override. The scheduler reads the routing file at startup and uses local
+inference when the config path is unset. Remote routing
 sends only public ZTF rows whose input history through the alert epoch is also public. The other models and GPU light-curve fits
 still run locally.
 
-An example routing file follows. Use the SHA-256 hashes of the actual ONNX
-files read by the scheduler.
+An example routing file follows. For the Nautilus manifest, use
+`https://boom-inference-umn.nrp-nautilus.io` as the endpoint. Use the SHA-256
+hashes of the actual ONNX files read by the scheduler and check that they
+match the worker's startup log. Omit `discovery_url` for a static endpoint.
 
 ```json
 {
@@ -73,10 +121,9 @@ BOOM falls back locally for rows it cannot complete inside that budget.
 
 ### Two models
 
-Start the worker with `--btsbot-model /path/to/btsbot-v2.0.0.onnx` to
-serve BTSbot alone or alongside AppleCiDEr. When running the
-container, mount the BTSbot model file into the container. The worker
-prints the loaded hashes at startup. The `--cpu` mode supports local
+The worker image serves both models and prints their hashes at startup.
+When running the Python worker directly, use `--model` and `--btsbot-model`
+to select which ONNX files it serves. The `--cpu` mode supports local
 smoke checks and `--disable-tf32` fits CPU/GPU parity comparisons.
 For the live client, the named endpoints are `/v1/predict/applecider` and
 `/v1/predict/btsbot`. The offline replay client also supports the original
