@@ -1,0 +1,730 @@
+{
+  "setup": {
+    "boom_commit": "c33c16c671333d24c06cc4cce659396796c1f4c5",
+    "baseline": {
+      "applecider": "off",
+      "btsbot": "off"
+    },
+    "apple_zero": {
+      "applecider_ms": 0,
+      "btsbot": "off"
+    },
+    "gpu": "NVIDIA RTX A6000, 615.71.09, 49140 MiB",
+    "same_pod_gpu_ingress_and_adapter": true,
+    "common_pod_limits": {
+      "cpu": 2,
+      "memory_gib": 4
+    },
+    "runtime": "Triton 26.05 CUDA ONNX Runtime backend; TF32 disabled; 16 concurrent adapter admissions shared between models",
+    "triton_image": "nvcr.io/nvidia/tritonserver@sha256:f319b4364ab48ab44c846654c4aca8ed1e1c6c1687a7c510d1c58b524ca84cdc",
+    "network": "Caltech directly to Nautilus ingress over HTTPS, no tunnel; 1200-byte listener MSS",
+    "distinct_alerts_per_model": 128,
+    "nautilus_staged_alerts": 0,
+    "order": [
+      "off",
+      "apple-zero",
+      "apple-zero",
+      "off"
+    ],
+    "closed_loop": "Equal numbers of clients per model send overlapping requests for 6 seconds, then drain.",
+    "paced": "12 bursts of 8 requests per model each, every 350 ms.",
+    "latency": "Nearest-rank successful-request p95, pooled across two runs per setting. Includes network and response validation.",
+    "throughput": "Successful alert rows per common two-model window, including drain. Each paced window is at least 4.2 seconds.",
+    "retries_or_local_fallback_during_timed_requests": false,
+    "input_batch_sha256": {
+      "batch-000.bin": "4aca09aa0e58abcde4c891258fc04ef98ea1e8446556721e16cc28b9dacab2e9",
+      "batch-001.bin": "4d235615e7920a447b8a320d7de43b433660972b8a767b65fba2b863885b9a38",
+      "btsbot-batch-000.bin": "32ebc0e89525f345029752e0f226035c20c08b9b0a8d813ab7892f8a79650bf7",
+      "btsbot-batch-001.bin": "edf7f47edc1bb1563686360d36e06b9c33432c50204fb96413e584de86cafab7"
+    }
+  },
+  "cases": {
+    "8x1": {
+      "off": {
+        "rows_per_request": 8,
+        "configured_clients_per_model": 1,
+        "bursts_per_run": 0,
+        "burst_interval_seconds": null,
+        "throughput_window_seconds": 12.115135051310062,
+        "overlap_by_run": [
+          {
+            "peak_http_requests": 2,
+            "both_models_share_of_active_http_time": 0.9918577484334634
+          },
+          {
+            "peak_http_requests": 2,
+            "both_models_share_of_active_http_time": 0.9990049649814321
+          }
+        ],
+        "models": {
+          "applecider": {
+            "status_counts": {
+              "200": 96
+            },
+            "successful_alerts_per_second": 63.39178199395745,
+            "successful_p50_ms": 122.20407836139202,
+            "successful_p95_ms": 126.7864927649498,
+            "successful_p99_ms": 381.3489284366369,
+            "throughput_by_run": [
+              64.42911633877341,
+              62.34528397234529
+            ],
+            "successful_p95_ms_by_run": [
+              125.2040397375822,
+              126.7864927649498
+            ],
+            "triton_successful_requests": 96,
+            "triton_gpu_executions": 96,
+            "triton_row_batch_histogram": {
+              "8": 96
+            }
+          },
+          "btsbot": {
+            "status_counts": {
+              "200": 116
+            },
+            "successful_alerts_per_second": 76.59840324269858,
+            "successful_p50_ms": 100.51372647285461,
+            "successful_p95_ms": 109.58321392536163,
+            "successful_p99_ms": 116.11394211649895,
+            "throughput_by_run": [
+              77.57791559158431,
+              75.61023800901451
+            ],
+            "successful_p95_ms_by_run": [
+              109.59398373961449,
+              108.23093354701996
+            ],
+            "triton_successful_requests": 116,
+            "triton_gpu_executions": 116,
+            "triton_row_batch_histogram": {
+              "8": 116
+            }
+          }
+        },
+        "total_successful_alerts_per_second": 139.99018523665603
+      },
+      "apple-zero": {
+        "rows_per_request": 8,
+        "configured_clients_per_model": 1,
+        "bursts_per_run": 0,
+        "burst_interval_seconds": null,
+        "throughput_window_seconds": 12.057896327227354,
+        "overlap_by_run": [
+          {
+            "peak_http_requests": 2,
+            "both_models_share_of_active_http_time": 0.9990638957542798
+          },
+          {
+            "peak_http_requests": 2,
+            "both_models_share_of_active_http_time": 0.9934281721823054
+          }
+        ],
+        "models": {
+          "applecider": {
+            "status_counts": {
+              "200": 98
+            },
+            "successful_alerts_per_second": 65.01963350188103,
+            "successful_p50_ms": 122.22462706267834,
+            "successful_p95_ms": 127.81576812267303,
+            "successful_p99_ms": 132.4558611959219,
+            "throughput_by_run": [
+              65.16301379081382,
+              64.87688279623927
+            ],
+            "successful_p95_ms_by_run": [
+              125.51679834723473,
+              128.064988180995
+            ],
+            "triton_successful_requests": 98,
+            "triton_gpu_executions": 98,
+            "triton_row_batch_histogram": {
+              "8": 98
+            }
+          },
+          "btsbot": {
+            "status_counts": {
+              "200": 118
+            },
+            "successful_alerts_per_second": 78.2889464614486,
+            "successful_p50_ms": 100.4969384521246,
+            "successful_p95_ms": 109.06899347901344,
+            "successful_p99_ms": 116.63336679339409,
+            "throughput_by_run": [
+              78.46158803383705,
+              78.11706295873708
+            ],
+            "successful_p95_ms_by_run": [
+              108.86522009968758,
+              110.11134088039398
+            ],
+            "triton_successful_requests": 118,
+            "triton_gpu_executions": 118,
+            "triton_row_batch_histogram": {
+              "8": 118
+            }
+          }
+        },
+        "total_successful_alerts_per_second": 143.30857996332963
+      }
+    },
+    "8x4": {
+      "off": {
+        "rows_per_request": 8,
+        "configured_clients_per_model": 4,
+        "bursts_per_run": 0,
+        "burst_interval_seconds": null,
+        "throughput_window_seconds": 12.227626590058208,
+        "overlap_by_run": [
+          {
+            "peak_http_requests": 8,
+            "both_models_share_of_active_http_time": 0.9972151814761909
+          },
+          {
+            "peak_http_requests": 8,
+            "both_models_share_of_active_http_time": 0.9961000461392553
+          }
+        ],
+        "models": {
+          "applecider": {
+            "status_counts": {
+              "200": 390
+            },
+            "successful_alerts_per_second": 255.15990180275432,
+            "successful_p50_ms": 123.48497472703457,
+            "successful_p95_ms": 131.15625642240047,
+            "successful_p99_ms": 158.9109767228365,
+            "throughput_by_run": [
+              253.90623149439853,
+              256.4130306596439
+            ],
+            "successful_p95_ms_by_run": [
+              132.61717557907104,
+              129.0534194558859
+            ],
+            "triton_successful_requests": 390,
+            "triton_gpu_executions": 390,
+            "triton_row_batch_histogram": {
+              "8": 390
+            }
+          },
+          "btsbot": {
+            "status_counts": {
+              "200": 465
+            },
+            "successful_alerts_per_second": 304.22911368789937,
+            "successful_p50_ms": 102.59096883237362,
+            "successful_p95_ms": 112.24515736103058,
+            "successful_p99_ms": 122.5647684186697,
+            "throughput_by_run": [
+              303.6404417871158,
+              304.817531345393
+            ],
+            "successful_p95_ms_by_run": [
+              114.22328278422356,
+              111.1369151622057
+            ],
+            "triton_successful_requests": 465,
+            "triton_gpu_executions": 465,
+            "triton_row_batch_histogram": {
+              "8": 465
+            }
+          }
+        },
+        "total_successful_alerts_per_second": 559.3890154906537
+      },
+      "apple-zero": {
+        "rows_per_request": 8,
+        "configured_clients_per_model": 4,
+        "bursts_per_run": 0,
+        "burst_interval_seconds": null,
+        "throughput_window_seconds": 12.203026235103607,
+        "overlap_by_run": [
+          {
+            "peak_http_requests": 8,
+            "both_models_share_of_active_http_time": 0.9981530612606341
+          },
+          {
+            "peak_http_requests": 8,
+            "both_models_share_of_active_http_time": 0.9981607693077945
+          }
+        ],
+        "models": {
+          "applecider": {
+            "status_counts": {
+              "200": 387
+            },
+            "successful_alerts_per_second": 253.70755912119157,
+            "successful_p50_ms": 123.6034706234932,
+            "successful_p95_ms": 134.72849503159523,
+            "successful_p99_ms": 164.91344943642616,
+            "throughput_by_run": [
+              252.85372404501587,
+              254.56273421455305
+            ],
+            "successful_p95_ms_by_run": [
+              132.78423622250557,
+              135.51722466945648
+            ],
+            "triton_successful_requests": 387,
+            "triton_gpu_executions": 381,
+            "triton_row_batch_histogram": {
+              "8": 377,
+              "16": 2,
+              "24": 2
+            }
+          },
+          "btsbot": {
+            "status_counts": {
+              "200": 463
+            },
+            "successful_alerts_per_second": 303.53126582199405,
+            "successful_p50_ms": 102.43925265967846,
+            "successful_p95_ms": 115.55732600390911,
+            "successful_p99_ms": 130.02441078424454,
+            "throughput_by_run": [
+              302.6383951005112,
+              304.4255378235892
+            ],
+            "successful_p95_ms_by_run": [
+              117.23938770592213,
+              114.72915671765804
+            ],
+            "triton_successful_requests": 463,
+            "triton_gpu_executions": 463,
+            "triton_row_batch_histogram": {
+              "8": 463
+            }
+          }
+        },
+        "total_successful_alerts_per_second": 557.2388249431856
+      }
+    },
+    "8x8": {
+      "off": {
+        "rows_per_request": 8,
+        "configured_clients_per_model": 8,
+        "bursts_per_run": 0,
+        "burst_interval_seconds": null,
+        "throughput_window_seconds": 12.229964978992939,
+        "overlap_by_run": [
+          {
+            "peak_http_requests": 16,
+            "both_models_share_of_active_http_time": 0.9957942351738995
+          },
+          {
+            "peak_http_requests": 16,
+            "both_models_share_of_active_http_time": 0.9982898903591146
+          }
+        ],
+        "models": {
+          "applecider": {
+            "status_counts": {
+              "200": 761
+            },
+            "successful_alerts_per_second": 497.79373943074927,
+            "successful_p50_ms": 125.34677237272263,
+            "successful_p95_ms": 134.24927927553654,
+            "successful_p99_ms": 192.50894896686077,
+            "throughput_by_run": [
+              500.7480792719683,
+              494.83566480095897
+            ],
+            "successful_p95_ms_by_run": [
+              130.42784295976162,
+              138.45709525048733
+            ],
+            "triton_successful_requests": 761,
+            "triton_gpu_executions": 761,
+            "triton_row_batch_histogram": {
+              "8": 761
+            }
+          },
+          "btsbot": {
+            "status_counts": {
+              "200": 889
+            },
+            "successful_alerts_per_second": 581.5225155767886,
+            "successful_p50_ms": 108.56371186673641,
+            "successful_p95_ms": 117.90652014315128,
+            "successful_p99_ms": 139.89657536149025,
+            "throughput_by_run": [
+              583.1165622853731,
+              579.9264537217588
+            ],
+            "successful_p95_ms_by_run": [
+              115.4641080647707,
+              119.37332898378372
+            ],
+            "triton_successful_requests": 889,
+            "triton_gpu_executions": 889,
+            "triton_row_batch_histogram": {
+              "8": 889
+            }
+          }
+        },
+        "total_successful_alerts_per_second": 1079.3162550075378
+      },
+      "apple-zero": {
+        "rows_per_request": 8,
+        "configured_clients_per_model": 8,
+        "bursts_per_run": 0,
+        "burst_interval_seconds": null,
+        "throughput_window_seconds": 12.25423843972385,
+        "overlap_by_run": [
+          {
+            "peak_http_requests": 16,
+            "both_models_share_of_active_http_time": 0.9955544895253301
+          },
+          {
+            "peak_http_requests": 16,
+            "both_models_share_of_active_http_time": 0.9981619487013703
+          }
+        ],
+        "models": {
+          "applecider": {
+            "status_counts": {
+              "200": 729
+            },
+            "successful_alerts_per_second": 475.91696772397916,
+            "successful_p50_ms": 126.37056782841682,
+            "successful_p95_ms": 174.42747578024864,
+            "successful_p99_ms": 217.13569574058056,
+            "throughput_by_run": [
+              474.9410202350029,
+              476.8942440312683
+            ],
+            "successful_p95_ms_by_run": [
+              188.6204071342945,
+              167.22756624221802
+            ],
+            "triton_successful_requests": 729,
+            "triton_gpu_executions": 672,
+            "triton_row_batch_histogram": {
+              "8": 643,
+              "16": 16,
+              "24": 7,
+              "32": 2,
+              "40": 1,
+              "48": 1,
+              "56": 2
+            }
+          },
+          "btsbot": {
+            "status_counts": {
+              "200": 888
+            },
+            "successful_alerts_per_second": 579.7177878448471,
+            "successful_p50_ms": 108.03074948489666,
+            "successful_p95_ms": 120.6511314958334,
+            "successful_p99_ms": 141.51210896670818,
+            "throughput_by_run": [
+              583.2380111127645,
+              576.1927715555871
+            ],
+            "successful_p95_ms_by_run": [
+              117.70365573465824,
+              121.61276116967201
+            ],
+            "triton_successful_requests": 888,
+            "triton_gpu_executions": 888,
+            "triton_row_batch_histogram": {
+              "8": 888
+            }
+          }
+        },
+        "total_successful_alerts_per_second": 1055.6347555688262
+      }
+    },
+    "16x8": {
+      "off": {
+        "rows_per_request": 16,
+        "configured_clients_per_model": 8,
+        "bursts_per_run": 0,
+        "burst_interval_seconds": null,
+        "throughput_window_seconds": 12.322015319019556,
+        "overlap_by_run": [
+          {
+            "peak_http_requests": 16,
+            "both_models_share_of_active_http_time": 0.9948252196309565
+          },
+          {
+            "peak_http_requests": 16,
+            "both_models_share_of_active_http_time": 0.9932285445391729
+          }
+        ],
+        "models": {
+          "applecider": {
+            "status_counts": {
+              "200": 523
+            },
+            "successful_alerts_per_second": 679.1096897180151,
+            "successful_p50_ms": 184.17479656636715,
+            "successful_p95_ms": 188.98188695311546,
+            "successful_p99_ms": 279.3755605816841,
+            "throughput_by_run": [
+              677.8542726952811,
+              680.3649472087599
+            ],
+            "successful_p95_ms_by_run": [
+              189.1114078462124,
+              188.89451771974564
+            ],
+            "triton_successful_requests": 523,
+            "triton_gpu_executions": 523,
+            "triton_row_batch_histogram": {
+              "16": 523
+            }
+          },
+          "btsbot": {
+            "status_counts": {
+              "200": 749
+            },
+            "successful_alerts_per_second": 972.568178965188,
+            "successful_p50_ms": 127.99019180238247,
+            "successful_p95_ms": 141.39836095273495,
+            "successful_p99_ms": 179.97240833938122,
+            "throughput_by_run": [
+              971.3314099158434,
+              973.8047908522326
+            ],
+            "successful_p95_ms_by_run": [
+              143.22525821626186,
+              140.20926132798195
+            ],
+            "triton_successful_requests": 749,
+            "triton_gpu_executions": 749,
+            "triton_row_batch_histogram": {
+              "16": 749
+            }
+          }
+        },
+        "total_successful_alerts_per_second": 1651.677868683203
+      },
+      "apple-zero": {
+        "rows_per_request": 16,
+        "configured_clients_per_model": 8,
+        "bursts_per_run": 0,
+        "burst_interval_seconds": null,
+        "throughput_window_seconds": 12.340038444846869,
+        "overlap_by_run": [
+          {
+            "peak_http_requests": 16,
+            "both_models_share_of_active_http_time": 0.9878159132898702
+          },
+          {
+            "peak_http_requests": 16,
+            "both_models_share_of_active_http_time": 0.9909808900795045
+          }
+        ],
+        "models": {
+          "applecider": {
+            "status_counts": {
+              "200": 515
+            },
+            "successful_alerts_per_second": 667.7450833583893,
+            "successful_p50_ms": 184.9941648542881,
+            "successful_p95_ms": 220.76120041310787,
+            "successful_p99_ms": 343.80862675607204,
+            "throughput_by_run": [
+              667.1590190252489,
+              668.3299006960452
+            ],
+            "successful_p95_ms_by_run": [
+              220.90310417115688,
+              216.02788008749485
+            ],
+            "triton_successful_requests": 515,
+            "triton_gpu_executions": 307,
+            "triton_row_batch_histogram": {
+              "16": 120,
+              "32": 168,
+              "48": 17,
+              "64": 2
+            }
+          },
+          "btsbot": {
+            "status_counts": {
+              "200": 681
+            },
+            "successful_alerts_per_second": 882.9794209069186,
+            "successful_p50_ms": 139.71241936087608,
+            "successful_p95_ms": 177.4816084653139,
+            "successful_p99_ms": 183.09040553867817,
+            "throughput_by_run": [
+              898.1985236682339,
+              867.7927005161828
+            ],
+            "successful_p95_ms_by_run": [
+              174.64235238730907,
+              177.82490514218807
+            ],
+            "triton_successful_requests": 681,
+            "triton_gpu_executions": 681,
+            "triton_row_batch_histogram": {
+              "16": 681
+            }
+          }
+        },
+        "total_successful_alerts_per_second": 1550.7245042653078
+      }
+    },
+    "paced8x8": {
+      "off": {
+        "rows_per_request": 8,
+        "configured_clients_per_model": 8,
+        "bursts_per_run": 12,
+        "burst_interval_seconds": 0.35,
+        "throughput_window_seconds": 8.399999999999999,
+        "overlap_by_run": [
+          {
+            "peak_http_requests": 16,
+            "both_models_share_of_active_http_time": 0.7237834534283535
+          },
+          {
+            "peak_http_requests": 16,
+            "both_models_share_of_active_http_time": 0.6961378322779207
+          }
+        ],
+        "models": {
+          "applecider": {
+            "status_counts": {
+              "200": 192
+            },
+            "successful_alerts_per_second": 182.8571428571429,
+            "successful_p50_ms": 185.4190118610859,
+            "successful_p95_ms": 227.25064866244793,
+            "successful_p99_ms": 237.72646859288216,
+            "throughput_by_run": [
+              182.8571428571429,
+              182.8571428571429
+            ],
+            "successful_p95_ms_by_run": [
+              227.0681858062744,
+              228.42064313590527
+            ],
+            "triton_successful_requests": 192,
+            "triton_gpu_executions": 192,
+            "triton_row_batch_histogram": {
+              "8": 192
+            }
+          },
+          "btsbot": {
+            "status_counts": {
+              "200": 192
+            },
+            "successful_alerts_per_second": 182.8571428571429,
+            "successful_p50_ms": 134.08015482127666,
+            "successful_p95_ms": 163.36859948933125,
+            "successful_p99_ms": 170.31015641987324,
+            "throughput_by_run": [
+              182.8571428571429,
+              182.8571428571429
+            ],
+            "successful_p95_ms_by_run": [
+              164.48882408440113,
+              162.2630599886179
+            ],
+            "triton_successful_requests": 192,
+            "triton_gpu_executions": 192,
+            "triton_row_batch_histogram": {
+              "8": 192
+            }
+          }
+        },
+        "total_successful_alerts_per_second": 365.7142857142858
+      },
+      "apple-zero": {
+        "rows_per_request": 8,
+        "configured_clients_per_model": 8,
+        "bursts_per_run": 12,
+        "burst_interval_seconds": 0.35,
+        "throughput_window_seconds": 8.399999999999999,
+        "overlap_by_run": [
+          {
+            "peak_http_requests": 16,
+            "both_models_share_of_active_http_time": 0.6361522849301784
+          },
+          {
+            "peak_http_requests": 16,
+            "both_models_share_of_active_http_time": 0.6382246601981749
+          }
+        ],
+        "models": {
+          "applecider": {
+            "status_counts": {
+              "200": 192
+            },
+            "successful_alerts_per_second": 182.8571428571429,
+            "successful_p50_ms": 212.98266761004925,
+            "successful_p95_ms": 220.3292716294527,
+            "successful_p99_ms": 222.90508821606636,
+            "throughput_by_run": [
+              182.8571428571429,
+              182.8571428571429
+            ],
+            "successful_p95_ms_by_run": [
+              219.25372071564198,
+              221.61942720413208
+            ],
+            "triton_successful_requests": 192,
+            "triton_gpu_executions": 48,
+            "triton_row_batch_histogram": {
+              "8": 24,
+              "56": 24
+            }
+          },
+          "btsbot": {
+            "status_counts": {
+              "200": 192
+            },
+            "successful_alerts_per_second": 182.8571428571429,
+            "successful_p50_ms": 121.34143896400928,
+            "successful_p95_ms": 144.82929930090904,
+            "successful_p99_ms": 194.5493407547474,
+            "throughput_by_run": [
+              182.8571428571429,
+              182.8571428571429
+            ],
+            "successful_p95_ms_by_run": [
+              148.42192828655243,
+              144.82929930090904
+            ],
+            "triton_successful_requests": 192,
+            "triton_gpu_executions": 192,
+            "triton_row_batch_histogram": {
+              "8": 192
+            }
+          }
+        },
+        "total_successful_alerts_per_second": 365.7142857142858
+      }
+    }
+  },
+  "numeric_sample_vs_both_off": {
+    "applecider": {
+      "unique_alerts": 128,
+      "sampled_rows": 1280,
+      "allclose": true,
+      "max_abs_delta_by_tensor": [
+        2.086162567138672e-07,
+        1.52587890625e-05,
+        1.1920928955078125e-07
+      ],
+      "calibration": {
+        "alerts": 1280,
+        "decision_agreement": 1280,
+        "max_calibrated_probability_delta": 2.384185791015625e-07
+      }
+    },
+    "btsbot": {
+      "unique_alerts": 128,
+      "sampled_rows": 1280,
+      "allclose": true,
+      "max_abs_delta_by_tensor": [
+        0.0
+      ]
+    }
+  }
+}

@@ -167,6 +167,51 @@ The Nautilus manifest defaults to batching off for both models. To try
 AppleCiDEr at 0 ms with BTSbot off, set the `models` init container's
 `args` to `["--applecider-batching-delay-ms=0"]`.
 
+## Triton mixed-model replay
+
+Caltech sent AppleCiDEr and BTSbot requests concurrently to one Nautilus
+RTX A6000 over direct HTTPS. It reused the same 128 public alerts per
+model in 8- and 16-alert requests. All alert tensors arrived in request
+bodies. Both settings used the same pod, adapter, ingress and GPU. The
+adapter admitted up to 16 concurrent requests shared between the two
+models.
+
+The two settings were batching off for both models and AppleCiDEr at
+0 ms with BTSbot off. The run order was off, AppleCiDEr 0 ms, AppleCiDEr
+0 ms, off. Each closed-loop run had equal client counts per model and
+ran both streams for six seconds before draining outstanding requests.
+The paced case sent eight requests per model every 350 ms. Throughput
+counts successful alerts over the shared wall-clock window, and p95
+pools successful request latencies across the two runs per setting.
+These are inference endpoint measurements without retries or local
+fallback.
+
+Each cell shows **successful alerts/s / successful-request p95 in ms**.
+
+| Workload | Model | Both off | AppleCiDEr 0 ms, BTSbot off |
+| --- | --- | ---: | ---: |
+| 8 alerts, 8 clients per model | AppleCiDEr | 497.8 / 134.2 | 475.9 / 174.4 |
+| 8 alerts, 8 clients per model | BTSbot | 581.5 / 117.9 | 579.7 / 120.7 |
+| 16 alerts, 8 clients per model | AppleCiDEr | 679.1 / 189.0 | 667.7 / 220.8 |
+| 16 alerts, 8 clients per model | BTSbot | 972.6 / 141.4 | 883.0 / 177.5 |
+| Eight 8-alert requests per model every 350 ms | AppleCiDEr | 182.9 / 227.3 | 182.9 / 220.3 |
+| Eight 8-alert requests per model every 350 ms | BTSbot | 182.9 / 163.4 | 182.9 / 144.8 |
+
+All 8,636 timed requests succeeded. At 16 alerts per request in the
+closed-loop test, enabling AppleCiDEr at 0 ms reduced total throughput
+by 6% and raised both models' p95. BTSbot completed 9% fewer alerts per
+second even though its batching setting remained off. At the fixed
+burst rate, AppleCiDEr handled 192 requests in 48 GPU executions, down
+from 192 executions with batching off. Both models served the full
+offered load and had lower p95 with the override.
+
+Both off remains the starting point for sustained mixed traffic.
+AppleCiDEr at 0 ms is worth testing when arrival patterns resemble
+the paced bursts. Sampled tensors matched the baseline within
+`rtol=1e-4, atol=1e-5`, and all 1,280 sampled AppleCiDEr decision
+evaluations agreed.
+[Full mixed-model metrics](assets/distributed-inference/triton-mixed-replay.json)
+
 ## Model and provider contracts
 
 A request identifies a model, its expected SHA-256 digest, the ordered
