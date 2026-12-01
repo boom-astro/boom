@@ -11,7 +11,7 @@ from applecider_wire import BTSBOT_INPUTS, INPUTS, OUTPUTS, encode, read_result
 from applecider_worker import Handler, LoadedModel, Server
 from inference_queue import Jobs
 from provider_registry import Registry
-from triton_adapter import MODELS, TritonSession
+from triton_adapter import MODELS, TritonServer, TritonSession
 
 TOKEN = "test-" * 8
 DIGEST = "a" * 64
@@ -106,6 +106,22 @@ class WireTest(unittest.TestCase):
 
 
 class TritonAdapterTest(unittest.TestCase):
+    def test_server_passes_unpadded_batches_to_triton(self):
+        ids = list(range(1, 9))
+        inputs = {"image": np.zeros((len(ids), 3, 63, 63), dtype="<f4")}
+        for server_type, expected_rows in ((Server, 64), (TritonServer, 8)):
+            with self.subTest(server=server_type.__name__):
+                session = FakeSession()
+                with server_type(("127.0.0.1", 0), Handler) as server:
+                    server.batch_size = 64
+                    model = LoadedModel(DIGEST, session, BTSBOT_INPUTS, ("logits",))
+                    with patch.object(session, "run", wraps=session.run) as run:
+                        result = server.run_model(model, ids, inputs)
+                        self.assertEqual(
+                            run.call_args.args[1]["image"].shape[0], expected_rows
+                        )
+                read_result(result, ids, DIGEST, [(8, 1)])
+
     @patch("triton_adapter.triton_request")
     def test_binary_request_and_response(self, request):
         for name, (_, layout, widths, outputs) in MODELS.items():

@@ -73,8 +73,11 @@ digests, and `queued: false`. A discovery lease for Triton must also set
 `queued: false`. The adapter serves the BOOM authentication and tensor
 contract and forwards calls to Triton's binary HTTP V2 API on pod loopback.
 Its readiness follows Triton, and the scheduler applies its usual local
-fallback on errors or deadline expiry. For the comparison with the existing
-worker, see the [full-batch replay](../../docs/distributed-inference.md#triton-full-batch-replay).
+fallback on errors or deadline expiry. The adapter forwards partial batches
+without padding and admits up to 16 concurrent requests per replica. Triton
+can combine them into batches of up to 64 alerts, with a 10 ms collection
+delay and a queue capped at 16 requests per model.
+[Replay and comparison](../../docs/distributed-inference.md#triton-full-batch-replay)
 
 ## Public replay
 

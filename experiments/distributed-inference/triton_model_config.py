@@ -5,7 +5,9 @@ from pathlib import Path
 from shutil import copyfile
 
 from applecider_wire import BATCH_LIMIT
-from triton_adapter import MODEL_REPOSITORY, MODELS
+from triton_adapter import MAX_IN_FLIGHT, MODEL_REPOSITORY, MODELS
+
+MAX_BATCH_WAIT_US = 10_000
 
 
 def tensor(name, dtype, shape):
@@ -32,6 +34,10 @@ def build_repository(source, repository):
         (model / "config.pbtxt").write_text(f'''name: "{name}"
 platform: "onnxruntime_onnx"
 max_batch_size: {BATCH_LIMIT}
+dynamic_batching {{
+  max_queue_delay_microseconds: {MAX_BATCH_WAIT_US}
+  default_queue_policy {{ max_queue_size: {MAX_IN_FLIGHT} }}
+}}
 input [
 {inputs}
 ]

@@ -23,6 +23,7 @@ MODELS = {
     "btsbot": ("btsbot-v2.0.0.onnx", BTSBOT_INPUTS, (1,), ("logits",)),
 }
 MODEL_REPOSITORY = Path("/models")
+MAX_IN_FLIGHT = 16
 
 
 def triton_request(method, path, body=None, headers=None, timeout=0.9):
@@ -136,11 +137,18 @@ class TritonHandler(Handler):
         return super().do_POST()
 
 
+class TritonServer(Server):
+    pad_batches = False
+    request_queue_size = 2 * MAX_IN_FLIGHT
+
+
 def main():
     token = os.environ["APPLECIDER_REPLAY_TOKEN"]
     if len(token) < 32:
         raise ValueError("Bearer token must have at least 32 characters")
-    with Server(("0.0.0.0", 8080), TritonHandler, bind_and_activate=False) as server:
+    with TritonServer(
+        ("0.0.0.0", 8080), TritonHandler, bind_and_activate=False
+    ) as server:
         server.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 1200)
         server.server_bind()
         server.server_activate()
@@ -155,7 +163,7 @@ def main():
             for name, (_, layout, widths, outputs) in MODELS.items()
         }
         server.batch_size = BATCH_LIMIT
-        server.available = threading.BoundedSemaphore()
+        server.available = threading.BoundedSemaphore(MAX_IN_FLIGHT)
         print(
             json.dumps(
                 {

@@ -212,9 +212,12 @@ class LoadedModel:
 
 
 class Server(ThreadingHTTPServer):
+    pad_batches = True
+
     def run_model(self, model, ids, inputs):
         start = time.perf_counter()
-        outputs = predict(model.session, inputs, self.batch_size, model.outputs)
+        batch_size = self.batch_size if self.pad_batches else len(ids)
+        outputs = predict(model.session, inputs, batch_size, model.outputs)
         header = {
             "version": 1,
             "candids": ids,

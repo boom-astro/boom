@@ -66,10 +66,9 @@ pulls both because the BOOM image supplies the adapter and weights.
 The recorded comparison used a single test container with an adapter.
 The optional manifest runs Triton and its adapter in separate containers
 in the same pod. The timings cover sequential requests with prebuilt,
-full batches. The adapter preserves BOOM's 64-row padding and permits one
-in-flight inference per replica. Evaluating Triton dynamic batching would
-require passing partial batches through and allowing concurrent requests.
-The replay did not measure live broker throughput.
+full batches. The original adapter preserved BOOM's 64-row padding and
+permitted one in-flight inference per replica. The replay did not measure
+dynamic batching or live broker throughput.
 
 ## Model and provider contracts
 
