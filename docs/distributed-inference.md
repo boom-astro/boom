@@ -120,6 +120,49 @@ This was an inference-endpoint replay. It did not exercise live scheduler
 concurrency, retries, or Caltech fallback. The code keeps the ordinary
 BOOM worker's direct and queued behavior and selects Triton by endpoint.
 
+## Triton batching delay sweep
+
+Caltech repeated the small-batch HTTPS replay on one Nautilus RTX A6000
+with the same adapter, ingress, 128 public alerts per model, and no staged
+alert data. Each arm changed only Triton's scheduler for both models.
+Batching off removed the `dynamic_batching` stanza. The 0, 1, and 5 ms
+arms kept that stanza and changed the collection delay. At 0 ms Triton
+can still combine requests already waiting for a model instance.
+
+The sweep used 8 and 16 alerts per request and the same client counts
+and 350 ms paced bursts as the preceding replay. The three eight-client
+cases were repeated in a different order. Throughput pools successful
+alerts over both timing windows, and p95 pools successful request
+latencies. The runs used the inference endpoint without scheduler
+retries or local fallback.
+
+Each cell shows **successful alerts/s / successful-request p95 in ms**.
+
+| Workload | Model | Off | 0 ms | 1 ms | 5 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 8 alerts, 8 closed-loop clients | AppleCiDEr | 490.4 / 149.4 | 458.0 / 182.4 | 465.6 / 183.1 | 421.6 / 171.6 |
+| 8 alerts, 8 closed-loop clients | BTSbot | 615.5 / 114.2 | 581.8 / 133.9 | 523.1 / 137.4 | 517.4 / 136.3 |
+| 16 alerts, 8 closed-loop clients | AppleCiDEr | 739.6 / 209.3 | 709.3 / 246.3 | 703.5 / 248.3 | 670.7 / 234.8 |
+| 16 alerts, 8 closed-loop clients | BTSbot | 1056.7 / 140.6 | 1017.3 / 150.0 | 1030.3 / 150.8 | 925.7 / 151.9 |
+| Eight 8-alert requests every 350 ms | AppleCiDEr | 182.9 / 210.4 | 182.9 / 194.5 | 182.9 / 193.1 | 182.9 / 190.2 |
+| Eight 8-alert requests every 350 ms | BTSbot | 182.9 / 127.1 | 182.9 / 135.7 | 182.9 / 137.5 | 182.9 / 135.9 |
+
+All 6,400 timed requests succeeded. At 0 ms in the paced case,
+AppleCiDEr processed 192 requests in 48 GPU executions. Batching off
+used 192 executions for the same requests. All sampled tensors matched
+the batching-off reference within tolerance, and all 768 sampled
+AppleCiDEr decision evaluations per setting agreed.
+[Full delay-sweep metrics](assets/distributed-inference/triton-delay-sweep.json)
+
+- **AppleCiDEr:** Start with batching off for sustained traffic.
+  It led both closed-loop sizes on throughput and p95. For a workload
+  dominated by bursts like the paced test, try 0 ms first. It cut
+  paced p95 from 210.4 to 194.5 ms at the same offered throughput.
+  A 5 ms wait cut another 4.3 ms in that case and had a larger sustained
+  throughput cost.
+- **BTSbot:** Start with batching off. It led both closed-loop sizes on
+  throughput and p95 and had the lowest paced p95.
+
 ## Model and provider contracts
 
 A request identifies a model, its expected SHA-256 digest, the ordered
