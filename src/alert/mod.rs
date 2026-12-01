@@ -52,3 +52,5 @@ pub use ztf::{
     ZtfAlert, ZtfAlertWorker, ZtfAliases, ZtfCandidate, ZtfForcedPhot, ZtfObject, ZtfPrvCandidate,
     ZtfRawAvroAlert, ZTF_DECAM_XMATCH_RADIUS, ZTF_DEC_RANGE, ZTF_LSST_XMATCH_RADIUS,
 };
+
+pub use base::SchemaCache;
