@@ -70,6 +70,56 @@ full batches. The original adapter preserved BOOM's 64-row padding and
 permitted one in-flight inference per replica. The replay did not measure
 dynamic batching or live broker throughput.
 
+## Triton concurrent small-batch replay
+
+Caltech split the same 128 public alerts per model into 8- and 16-alert
+requests and replayed them over direct HTTPS. All test arms shared one
+Nautilus RTX A6000, pod, CPU and memory limits, and ingress. BOOM alert
+tensors arrived in POST bodies. The current worker used its default
+64-row padding and one in-flight inference. The Triton adapter forwarded
+unpadded requests and admitted up to 16 in flight. Triton combined up to
+64 rows with a 10 ms collection delay and a per-model queue capped at 16
+requests.
+
+The table uses eight closed-loop clients per model. Throughput counts only
+alerts in successful responses. p95 measures HTTPS round trips for
+successful requests, so check the rejection counts alongside latency.
+
+| Model | Alerts/request | BOOM alerts/s | Triton alerts/s | BOOM p95 | Triton p95 | BOOM HTTP 429 | Triton HTTP 429 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| AppleCiDEr | 8 | 89.4 | 359.6 | 178.8 ms | 192.0 ms | 107/128 | 0/128 |
+| BTSbot | 8 | 215.7 | 507.2 | 110.0 ms | 137.2 ms | 84/128 | 0/128 |
+| AppleCiDEr | 16 | 179.0 | 624.5 | 192.6 ms | 216.1 ms | 78/96 | 0/96 |
+| BTSbot | 16 | 479.9 | 988.9 | 121.8 ms | 144.6 ms | 54/96 | 0/96 |
+
+The fixed offered-load case sent eight 8-alert requests every 350 ms.
+Triton completed 182.9 alerts/s per model. BOOM completed 22.9 alerts/s for
+AppleCiDEr and 30.5 for BTSbot. Successful-request p95 changed from 184.6
+to 190.4 ms for AppleCiDEr and 142.4 to 129.4 ms for BTSbot. For four
+concurrent clients, Triton combined 96 eight-alert requests per model
+into exactly 24 executions of 32 alerts.
+
+An otherwise identical Triton control disabled only its dynamic batcher.
+With eight clients sending 8-alert requests, that control completed
+429.1 AppleCiDEr and 602.9 BTSbot alerts/s. The 10 ms batcher reduced
+throughput by about 16% for both models at that load. AppleCiDEr p95
+improved from 265.7 to 192.0 ms, while BTSbot p95 rose from 119.9 to
+137.2 ms. Both Triton modes accepted every request in these cases.
+Unpadding and higher admission concurrency accompanied the gains over
+the current worker. The BOOM repeat produced the same rejection counts
+under paced load. Its closed-loop BTSbot throughput ranged from 216 to
+278 alerts/s across the two 8-alert runs.
+
+Every successful response passed the wire checks. Comparing one output
+per distinct request payload per case gave 640 sampled rows per model.
+All sampled tensors passed `rtol=1e-4, atol=1e-5`, and all 640 sampled
+AppleCiDEr decisions agreed.
+[Full concurrent replay metrics](assets/distributed-inference/triton-dynamic-replay.json)
+
+This was an inference-endpoint replay. It did not exercise live scheduler
+concurrency, retries, or Caltech fallback. The code keeps the ordinary
+BOOM worker's direct and queued behavior and selects Triton by endpoint.
+
 ## Model and provider contracts
 
 A request identifies a model, its expected SHA-256 digest, the ordered
@@ -116,8 +166,8 @@ BOOM alone commits the output.
 - What parity, tail latency, and backlog thresholds must a shadow replay
   satisfy against the Caltech **GPU** baseline before a live canary?
 - Does Triton's model management and metrics justify the larger image
-  and extra process? Does it improve throughput under concurrent or
-  partial-batch traffic?
+  and extra process? Which batching delay best balances throughput and
+  tail latency under realistic scheduler traffic?
 
 See the [replay instructions](https://github.com/boom-astro/boom/blob/main/experiments/distributed-inference/README.md)
 for the worker and offline comparison.
