@@ -214,6 +214,32 @@ impl<S: SpectralSurvey> SpectraAlertWorker<S> {
         Ok(SpectraAliases { ztf, lsst })
     }
 
+    async fn refresh_exposure(
+        &self,
+        object_id: &str,
+        candidate: &SpectrumCandidate,
+    ) -> Result<(), AlertError> {
+        self.alert_aux_collection_update
+            .update_one(
+                doc! { "_id": object_id },
+                doc! { "$push": { "spectra": { "$each": [], "$sort": { "jd": 1 } } } },
+            )
+            .await
+            .inspect_err(as_error!())?;
+        self.alert_collection
+            .update_many(
+                doc! {
+                    "objectId": object_id,
+                    "candidate.exposure_id": &candidate.exposure_id,
+                    "candidate.pipeline": &candidate.pipeline,
+                },
+                doc! { "$set": { "candidate.groups": candidate.groups.clone() } },
+            )
+            .await
+            .inspect_err(as_error!())?;
+        Ok(())
+    }
+
     /// Adds the (exposure, pipeline) entry to the object, or replaces an earlier revision of it.
     #[instrument(skip(self, candidate, aliases), err)]
     async fn update_aux(
@@ -276,7 +302,10 @@ impl<S: SpectralSurvey> SpectraAlertWorker<S> {
                     return Ok(AuxOutcome::Superseded)
                 }
                 // Already written by an earlier attempt that stopped before the alert insert.
-                Some(revision) if revision == candidate.revision => return Ok(AuxOutcome::Current),
+                Some(revision) if revision == candidate.revision => {
+                    self.refresh_exposure(object_id, candidate).await?;
+                    return Ok(AuxOutcome::Current);
+                }
                 Some(_) => {
                     self.alert_aux_collection_update
                         .update_one(
@@ -316,6 +345,9 @@ impl<S: SpectralSurvey> SpectraAlertWorker<S> {
             }
             .inspect_err(as_error!())?;
             if result.matched_count > 0 {
+                if held.is_some() {
+                    self.refresh_exposure(object_id, candidate).await?;
+                }
                 return Ok(AuxOutcome::Current);
             }
         }

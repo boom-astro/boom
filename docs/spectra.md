@@ -42,7 +42,7 @@ survey:
 |---|---|
 | `n_spectra` | distinct exposures, this one included |
 | `n_epochs` | groups of non-coadd spectra more than 12 hours apart |
-| `first_spectrum` | no other spectrum of the object |
+| `first_spectrum` | no other spectrum of the object observed earlier |
 | `new_epoch` | a non-coadd spectrum more than 12 hours from every other one |
 | `rv_delta`, `rv_delta_sig` | the most significant RV change, in km/s, against another epoch from the same pipeline |
 
@@ -81,6 +81,10 @@ only spectra visible to every group that can see the current one.
 uv run python -m boompy.spectra.fritz --state fritz-spectra.json --since 2026-11-01 \
   --bootstrap-servers kafka:9092
 
+# Less often: also follow group shares, unshares and deletions.
+uv run python -m boompy.spectra.fritz --state fritz-spectra.json \
+  --bootstrap-servers kafka:9092 --reconcile
+
 # A data release imported by boompy.archival_spectra; only new and changed entries.
 uv run python -m boompy.spectra.release --manifest archival-spectra/manifest.json \
   --revision 1 --seen release-seen.sqlite --bootstrap-servers kafka:9092
@@ -91,8 +95,12 @@ uv run python -m boompy.spectra.fourmost --export visits.csv \
 ```
 
 The Fritz producer publishes spectra that at least one group can see, with
-those groups, and moves its cursor in `--state` only after Kafka holds every
-event. A spectrum edited on Fritz gets a later revision. The release producer
+those groups, one day of modifications at a time, and moves its cursor in
+`--state` only after Kafka holds every event of the day. A spectrum edited on
+Fritz gets a later revision. Sharing a spectrum with a group or removing it
+from one leaves its modification time unchanged, so `--reconcile` lists the
+spectra of every group the token can read and republishes those whose groups
+changed, and those no group can see any more with no groups. The release producer
 records what it published in `--seen`; run the next release with a higher
 `--revision` so its reprocessed exposures replace the old entries. It sets
 `pipeline` to the archive product (`lrs`, `mrs`, `boss`, `apogee`, `exposure`,

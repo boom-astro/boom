@@ -123,7 +123,9 @@ pub fn spectra_properties(
     SpectraAlertProperties {
         n_spectra: exposures.len() as i32 + 1,
         n_epochs: count_epochs(others.iter().copied().chain(std::iter::once(current))),
-        first_spectrum: others.is_empty(),
+        first_spectrum: !others
+            .iter()
+            .any(|o| (o.jd, o.exposure_id.as_str()) < (current.jd, current.exposure_id.as_str())),
         new_epoch,
         rv_delta: best.map(|(delta, _)| delta),
         rv_delta_sig: best.map(|(_, sig)| sig),

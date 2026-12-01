@@ -145,9 +145,14 @@ def spectrum_event(record: dict, revision: int) -> dict | None:
     )
 
 
+RELEASE_FIELDS = {"revision", "release", "fits_url", "fits_md5"}
+
+
 def digest(event: dict) -> bytes:
-    """Content of an event apart from its revision, to detect reprocessing."""
-    candidate = {k: v for k, v in event["candidate"].items() if k != "revision"}
+    """Content of an event apart from its release, to detect reprocessing."""
+    candidate = {
+        k: v for k, v in event["candidate"].items() if k not in RELEASE_FIELDS
+    }
     content = json.dumps([event["objectId"], candidate], sort_keys=True)
     return hashlib.blake2b(content.encode(), digest_size=16).digest()
 
