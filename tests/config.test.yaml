@@ -47,6 +47,21 @@ kafka:
     roman:
       server: "localhost:9092"
       group_id: "test" # Set via BOOM_KAFKA__CONSUMER__ROMAN__GROUP_ID environment variable
+    fritz:
+      server: "localhost:9092"
+      group_id: "test" # Set via BOOM_KAFKA__CONSUMER__FRITZ__GROUP_ID environment variable
+    desi:
+      server: "localhost:9092"
+      group_id: "test" # Set via BOOM_KAFKA__CONSUMER__DESI__GROUP_ID environment variable
+    sdss:
+      server: "localhost:9092"
+      group_id: "test" # Set via BOOM_KAFKA__CONSUMER__SDSS__GROUP_ID environment variable
+    lamost:
+      server: "localhost:9092"
+      group_id: "test" # Set via BOOM_KAFKA__CONSUMER__LAMOST__GROUP_ID environment variable
+    fourmost:
+      server: "localhost:9092"
+      group_id: "test" # Set via BOOM_KAFKA__CONSUMER__FOURMOST__GROUP_ID environment variable
   producer:
     server: "localhost:9092" # Only one global producer for now (filter worker output)
 cutouts_storage:
@@ -122,6 +137,61 @@ workers:
       reference_night:
       reference_window_days: 30
   roman:
+    command_interval: 500
+    alert:
+      n_workers: 1
+    enrichment:
+      n_workers: 1
+    filter:
+      n_workers: 1
+      refresh_interval_minutes: 15
+      max_match_rate: 5
+      reference_night:
+  fritz:
+    command_interval: 500
+    alert:
+      n_workers: 1
+    enrichment:
+      n_workers: 1
+    filter:
+      n_workers: 1
+      refresh_interval_minutes: 15
+      max_match_rate: 5
+      reference_night:
+  desi:
+    command_interval: 500
+    alert:
+      n_workers: 1
+    enrichment:
+      n_workers: 1
+    filter:
+      n_workers: 1
+      refresh_interval_minutes: 15
+      max_match_rate: 5
+      reference_night:
+  sdss:
+    command_interval: 500
+    alert:
+      n_workers: 1
+    enrichment:
+      n_workers: 1
+    filter:
+      n_workers: 1
+      refresh_interval_minutes: 15
+      max_match_rate: 5
+      reference_night:
+  lamost:
+    command_interval: 500
+    alert:
+      n_workers: 1
+    enrichment:
+      n_workers: 1
+    filter:
+      n_workers: 1
+      refresh_interval_minutes: 15
+      max_match_rate: 5
+      reference_night:
+  fourmost:
     command_interval: 500
     alert:
       n_workers: 1
@@ -211,3 +281,8 @@ crossmatch:
   winter: {}
   askap: {}
   roman: {}
+  fritz: {}
+  desi: {}
+  sdss: {}
+  lamost: {}
+  fourmost: {}

@@ -26,12 +26,13 @@
 
 use super::context::TaskContext;
 use super::ledger::{MutationTarget, Operation};
+use crate::alert::{DesiSpectra, FourmostSpectra, FritzSpectra, LamostSpectra, SdssSpectra};
 use crate::conf::AppConfig;
 use crate::enrichment::{
     models::{SharedModelPool, SharedModels},
     ArgusEnrichmentWorker, AskapEnrichmentWorker, DecamEnrichmentWorker, EnrichmentWorker,
-    EnrichmentWorkerError, LsstEnrichmentWorker, RomanEnrichmentWorker, WinterEnrichmentWorker,
-    ZtfEnrichmentWorker, ZtfSubsetWorker,
+    EnrichmentWorkerError, LsstEnrichmentWorker, RomanEnrichmentWorker, SpectraEnrichmentWorker,
+    WinterEnrichmentWorker, ZtfEnrichmentWorker, ZtfSubsetWorker,
 };
 use crate::utils::{
     enums::Survey,
@@ -414,6 +415,11 @@ pub async fn run(
                     Survey::Askap => run_enrich_only::<AskapEnrichmentWorker>,
                     Survey::Argus => run_enrich_only::<ArgusEnrichmentWorker>,
                     Survey::Roman => run_enrich_only::<RomanEnrichmentWorker>,
+                    Survey::Fritz => run_enrich_only::<SpectraEnrichmentWorker<FritzSpectra>>,
+                    Survey::Desi => run_enrich_only::<SpectraEnrichmentWorker<DesiSpectra>>,
+                    Survey::Sdss => run_enrich_only::<SpectraEnrichmentWorker<SdssSpectra>>,
+                    Survey::Lamost => run_enrich_only::<SpectraEnrichmentWorker<LamostSpectra>>,
+                    Survey::Fourmost => run_enrich_only::<SpectraEnrichmentWorker<FourmostSpectra>>,
                 };
                 let result = run_worker(
                     receiver,
