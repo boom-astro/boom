@@ -212,6 +212,56 @@ the paced bursts. Sampled tensors matched the baseline within
 evaluations agreed.
 [Full mixed-model metrics](assets/distributed-inference/triton-mixed-replay.json)
 
+## Triton one-GPU-per-model replay
+
+Caltech replayed the same 128 public ZTF alerts per model over direct
+HTTPS. Both streams ran concurrently, and all alert tensors arrived in
+request bodies. No alert files were staged on Nautilus.
+
+The shared layout served both models from one pod on an RTX A6000. The
+split layout kept AppleCiDEr on the same pod and A6000, and served BTSbot
+from a separate pod on an NVIDIA A10 at another Nautilus site. Both
+layouts used the same ingress hostname and Triton runtime. The split
+also changed BTSbot's GPU type, network path, and share of the pod CPU
+budget. Within each layout, the two batching settings kept placement
+fixed.
+
+Each eight-client workload ran twice per setting, with the second pass
+reversing the order. Closed-loop clients ran for six seconds and drained
+outstanding work. The paced test sent 12 bursts of eight requests per
+model every 350 ms. Timed requests used neither retries nor local
+fallback.
+
+Each cell shows **successful alerts/s / successful-request p95 in ms**.
+The 0 ms columns enable batching for AppleCiDEr only. BTSbot batching
+is off throughout.
+
+| Workload | Model | Shared, both off | Shared, AppleCiDEr 0 ms | Split, both off | Split, AppleCiDEr 0 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 8 alerts, 8 clients per model | AppleCiDEr | 480.7 / 151.6 | 315.5 / 534.1 | 495.2 / 130.4 | 483.9 / 165.8 |
+| 8 alerts, 8 clients per model | BTSbot | 567.0 / 124.5 | 382.8 / 458.9 | 195.3 / 339.9 | 194.8 / 344.5 |
+| 16 alerts, 8 clients per model | AppleCiDEr | 680.5 / 189.6 | 652.1 / 219.0 | 749.6 / 164.0 | 738.5 / 195.6 |
+| 16 alerts, 8 clients per model | BTSbot | 966.2 / 146.7 | 932.6 / 162.6 | 335.8 / 401.1 | 325.3 / 412.6 |
+| Eight 8-alert requests per model every 350 ms | AppleCiDEr | 182.9 / 227.0 | 182.9 / 218.1 | 182.6 / 210.7 | 182.6 / 210.0 |
+| Eight 8-alert requests per model every 350 ms | BTSbot | 182.9 / 165.8 | 182.9 / 136.1 | 182.6 / 362.6 | 182.6 / 379.0 |
+
+At 16 alerts per request, the override reduced BTSbot throughput by
+3.5% and raised its p95 by 15.9 ms on the shared A6000. With a dedicated
+A10, BTSbot still lost 3.1% throughput and added 11.4 ms at p95. Both
+repeats moved in the same direction in each layout. The split improved
+AppleCiDEr throughput and p95 at this load, while combined throughput
+with the override fell from 1,585 to 1,064 alerts/s. The result supports
+keeping both defaults off for sustained mixed traffic on these
+placements.
+
+At eight alerts per request, one shared-GPU 0 ms repeat slowed sharply
+for both models. BTSbot ran at 588 and 179 alerts/s in those two repeats.
+The cause was undetermined. The table retains both repeats, and the
+aggregate metrics include per-run values. Both layouts served the full
+paced load. All 12,292 timed requests succeeded, and sampled predictions
+agreed with the shared both-off run within `rtol=1e-4, atol=1e-5`.
+[Full one-GPU-per-model replay metrics](assets/distributed-inference/triton-split-gpu-replay.json)
+
 ## Model and provider contracts
 
 A request identifies a model, its expected SHA-256 digest, the ordered
