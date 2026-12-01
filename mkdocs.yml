@@ -66,6 +66,7 @@ nav:
       - Data model: data-model.md
       - Task system: task-system.md
       - Archival catalogs: catalogs.md
+      - Archival spectroscopy: archival-spectroscopy.md
       - Argus: argus.md
       - Spectra: spectra.md
   - Classification and fits:

@@ -868,7 +868,8 @@ struct AlertWork {
 impl AlertWork {
     fn cider_eligible(&self) -> bool {
         let lc = &self.ztf_lightcurve;
-        lc.len() >= CIDER_MIN_PHOTOMETRY_POINTS
+        !self.properties.rock
+            && lc.len() >= CIDER_MIN_PHOTOMETRY_POINTS
             && lc
                 .last()
                 .and_then(|last| lc.first().map(|first| last.time - first.time))

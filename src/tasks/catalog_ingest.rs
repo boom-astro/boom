@@ -179,6 +179,7 @@ pub async fn run(
                 "chunks_resumed": report.chunks_resumed as i64,
                 "records_read": report.records.read as i64,
                 "records_inserted": report.records.inserted as i64,
+                "records_updated": report.records.updated as i64,
                 "records_skipped": report.records.skipped as i64,
                 "drop_existing": drop_existing,
                 "code_version": mongodb::bson::to_bson(&super::ledger::CodeVersion::current())

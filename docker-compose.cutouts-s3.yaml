@@ -88,7 +88,7 @@ services:
   # valkey so it can be capped with a fixed maxmemory budget and its eviction
   # policy doesn't interfere with application queues.
   valkey-cutouts:
-    image: valkey/valkey:7.2.6
+    image: valkey/valkey:8.1.4
     hostname: valkey-cutouts
     command:
       - valkey-server
@@ -100,6 +100,8 @@ services:
       - ""
       - --appendonly
       - "no"
+      - --io-threads
+      - "4"
     expose:
       - "6379"
     networks:
