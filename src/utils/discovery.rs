@@ -390,6 +390,14 @@ pub async fn latest_night(db: &mongodb::Database) -> Result<f64, DiscoveryError>
     Ok(night_of(jd) as f64 + 0.5)
 }
 
+fn at_site_precision(cfg: &TrackletConfig, site: Option<&Site>) -> TrackletConfig {
+    let sigma = site.map_or(ZTF.astrometric_sigma_arcsec, |s| s.astrometric_sigma_arcsec);
+    TrackletConfig {
+        min_arc_arcsec: cfg.min_arc_arcsec * (sigma / ZTF.astrometric_sigma_arcsec).min(1.0),
+        ..cfg.clone()
+    }
+}
+
 /// Tracklets found independently in each night the detections span.
 pub fn tracklets_per_night(detections: &[Detection], cfg: &TrackletConfig) -> Vec<Tracklet> {
     let mut by_night: HashMap<(i64, Option<&str>), Vec<Detection>> = HashMap::new();
@@ -406,7 +414,7 @@ pub fn tracklets_per_night(detections: &[Detection], cfg: &TrackletConfig) -> Ve
     nights
         .par_iter()
         .flat_map(|((night, site), dets)| {
-            let found = find_tracklets(dets, cfg);
+            let found = find_tracklets(dets, &at_site_precision(cfg, dets[0].site.as_ref()));
             info!(
                 "night {}{}: {} detections -> {} tracklets",
                 night,
