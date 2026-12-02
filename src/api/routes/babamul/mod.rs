@@ -224,6 +224,16 @@ impl BabamulUser {
     pub fn has_acl(&self, acl: BabamulAcl) -> bool {
         self.is_admin || self.acls.contains(&acl)
     }
+
+    pub fn ztf_programids(&self) -> Vec<i32> {
+        if self.has_acl(BabamulAcl::ZtfCaltech) {
+            vec![1, 2, 3]
+        } else if self.has_acl(BabamulAcl::ZtfPartnership) {
+            vec![1, 2]
+        } else {
+            vec![1]
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, ToSchema)]
