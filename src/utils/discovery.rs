@@ -485,7 +485,7 @@ impl Default for ThorSearch {
                 min_nights: 3,
                 ..thor::Config::default()
             },
-            distances_au: vec![1.8, 2.2, 2.6, 3.0, 3.4],
+            distances_au: vec![1.8, 2.2, 2.6, 3.0, 3.4, 4.2, 5.2, 6.5, 8.5, 11.0, 15.0],
             max_residual_arcsec: 2.0,
             max_poor_residual_arcsec: 10.0,
             site: crate::utils::sso_geometry::ZTF,
