@@ -385,9 +385,10 @@ workers:
 # stored as `objtype`):
 #   NED      -> Diam, Diam_ba, Diam_pa, Diam_survey, DistMpc, DistMpc_method, z
 #   LSDR10   -> shape_r, shape_e1, shape_e2, objtype, flux_r, and where the
-#               ingest provides them sersic, flux_{g,i,z}, flux_ivar_{r,g,i,z},
-#               fracflux_{r,g,i,z}
+#               ingest provides them sersic, flux_{g,i,z,w1}, flux_ivar_{r,g,i,z,w1},
+#               fracflux_{r,g,i,z,w1}, nobs_{g,r,i,z}, ebv
 #
+# A row never imaged in r (`nobs_r` 0) gets its r flux from g-i, g-z, i-W1 or i.
 # No `sersic` leaves a SER row on its half-light radius, no `fracflux_<band>`
 # reads as unblended. A REX row is judged in r, or in the best of g, i, z when r
 # was not observed, and is dropped when no band has a `flux_ivar_<band>`.
@@ -757,6 +758,12 @@ crossmatch:
         fracflux_g: 1
         fracflux_i: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_i: 1
+        nobs_z: 1
+        flux_ivar_w1: 1
+        fracflux_w1: 1
     LSDR9:
       radius: 30.0
       use_distance: true
@@ -793,6 +800,9 @@ crossmatch:
         flux_ivar_z: 1
         fracflux_g: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_z: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -1217,6 +1227,12 @@ crossmatch:
         fracflux_g: 1
         fracflux_i: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_i: 1
+        nobs_z: 1
+        flux_ivar_w1: 1
+        fracflux_w1: 1
     LSDR9:
       radius: 30.0
       use_distance: true
@@ -1253,6 +1269,9 @@ crossmatch:
         flux_ivar_z: 1
         fracflux_g: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_z: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -1677,6 +1696,12 @@ crossmatch:
         fracflux_g: 1
         fracflux_i: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_i: 1
+        nobs_z: 1
+        flux_ivar_w1: 1
+        fracflux_w1: 1
     LSDR9:
       radius: 30.0
       use_distance: true
@@ -1713,6 +1738,9 @@ crossmatch:
         flux_ivar_z: 1
         fracflux_g: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_z: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -2129,6 +2157,12 @@ crossmatch:
         fracflux_g: 1
         fracflux_i: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_i: 1
+        nobs_z: 1
+        flux_ivar_w1: 1
+        fracflux_w1: 1
     LSDR9:
       radius: 30.0
       use_distance: true
@@ -2165,6 +2199,9 @@ crossmatch:
         flux_ivar_z: 1
         fracflux_g: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_z: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -2603,6 +2640,12 @@ crossmatch:
         fracflux_g: 1
         fracflux_i: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_i: 1
+        nobs_z: 1
+        flux_ivar_w1: 1
+        fracflux_w1: 1
     LSDR9:
       radius: 30.0
       use_distance: true
@@ -2639,6 +2682,9 @@ crossmatch:
         flux_ivar_z: 1
         fracflux_g: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_z: 1
     AllWISE:
       radius: 3.0
       use_distance: false
