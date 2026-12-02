@@ -1,16 +1,19 @@
 use crate::{
     alert::{
-        run_alert_worker, ArgusAlertWorker, AskapAlertWorker, DecamAlertWorker, LsstAlertWorker,
-        RomanAlertWorker, WinterAlertWorker, ZtfAlertWorker,
+        run_alert_worker, ArgusAlertWorker, AskapAlertWorker, DecamAlertWorker, DesiSpectra,
+        FourmostSpectra, FritzSpectra, LamostSpectra, LsstAlertWorker, RomanAlertWorker,
+        SdssSpectra, SpectraAlertWorker, WinterAlertWorker, ZtfAlertWorker,
     },
     enrichment::{
         models::{SharedModelPool, SharedModels},
         run_enrichment_worker, ArgusEnrichmentWorker, AskapEnrichmentWorker, DecamEnrichmentWorker,
-        LsstEnrichmentWorker, RomanEnrichmentWorker, WinterEnrichmentWorker, ZtfEnrichmentWorker,
+        LsstEnrichmentWorker, RomanEnrichmentWorker, SpectraEnrichmentWorker,
+        WinterEnrichmentWorker, ZtfEnrichmentWorker,
     },
     filter::{
         run_filter_worker, ArgusFilterWorker, AskapFilterWorker, DecamFilterWorker,
-        LsstFilterWorker, RomanFilterWorker, WinterFilterWorker, ZtfFilterWorker,
+        LsstFilterWorker, RomanFilterWorker, SpectraFilterWorker, WinterFilterWorker,
+        ZtfFilterWorker,
     },
     utils::{
         enums::Survey,
@@ -398,6 +401,11 @@ impl Worker {
                     Survey::Winter => run_alert_worker::<WinterAlertWorker>,
                     Survey::Argus => run_alert_worker::<ArgusAlertWorker>,
                     Survey::Roman => run_alert_worker::<RomanAlertWorker>,
+                    Survey::Fritz => run_alert_worker::<SpectraAlertWorker<FritzSpectra>>,
+                    Survey::Desi => run_alert_worker::<SpectraAlertWorker<DesiSpectra>>,
+                    Survey::Sdss => run_alert_worker::<SpectraAlertWorker<SdssSpectra>>,
+                    Survey::Lamost => run_alert_worker::<SpectraAlertWorker<LamostSpectra>>,
+                    Survey::Fourmost => run_alert_worker::<SpectraAlertWorker<FourmostSpectra>>,
                 };
                 run(receiver, &config_path, id, queues)
                     .unwrap_or_else(as_error!("alert worker failed"));
@@ -414,6 +422,11 @@ impl Worker {
                     Survey::Winter => run_filter_worker::<WinterFilterWorker>,
                     Survey::Argus => run_filter_worker::<ArgusFilterWorker>,
                     Survey::Roman => run_filter_worker::<RomanFilterWorker>,
+                    Survey::Fritz => run_filter_worker::<SpectraFilterWorker<FritzSpectra>>,
+                    Survey::Desi => run_filter_worker::<SpectraFilterWorker<DesiSpectra>>,
+                    Survey::Sdss => run_filter_worker::<SpectraFilterWorker<SdssSpectra>>,
+                    Survey::Lamost => run_filter_worker::<SpectraFilterWorker<LamostSpectra>>,
+                    Survey::Fourmost => run_filter_worker::<SpectraFilterWorker<FourmostSpectra>>,
                 };
                 run(receiver, &config_path, id, queues)
                     .unwrap_or_else(as_error!("filter worker failed"));
@@ -430,6 +443,15 @@ impl Worker {
                     Survey::Winter => run_enrichment_worker::<WinterEnrichmentWorker>,
                     Survey::Argus => run_enrichment_worker::<ArgusEnrichmentWorker>,
                     Survey::Roman => run_enrichment_worker::<RomanEnrichmentWorker>,
+                    Survey::Fritz => run_enrichment_worker::<SpectraEnrichmentWorker<FritzSpectra>>,
+                    Survey::Desi => run_enrichment_worker::<SpectraEnrichmentWorker<DesiSpectra>>,
+                    Survey::Sdss => run_enrichment_worker::<SpectraEnrichmentWorker<SdssSpectra>>,
+                    Survey::Lamost => {
+                        run_enrichment_worker::<SpectraEnrichmentWorker<LamostSpectra>>
+                    }
+                    Survey::Fourmost => {
+                        run_enrichment_worker::<SpectraEnrichmentWorker<FourmostSpectra>>
+                    }
                 };
                 run(receiver, &config_path, id, shared_models, queues)
                     .unwrap_or_else(as_error!("enrichment worker failed"));

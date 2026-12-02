@@ -91,6 +91,8 @@ fn timeseries_fields(survey: &Survey) -> &'static [&'static str] {
         Survey::Askap => &["prv_candidates", "fp_hists"],
         Survey::Argus => &[],
         Survey::Roman => &["prv_candidates", "fp_hists"],
+        // Two pipelines can measure one exposure at the same jd, so a jd dedupe would drop spectra.
+        Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => &[],
     }
 }
 

@@ -20,6 +20,9 @@ kafka:
     decam:
       server: "vm051.bridges2.psc.edu:9093"
 
+host_galaxy:
+  ps1_fallback: {}
+
 workers:
   ztf:
     alert:

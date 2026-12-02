@@ -193,6 +193,23 @@ kafka:
     roman:
       server: "localhost:9092"
       group_id: "" # Set via BOOM_KAFKA__CONSUMER__ROMAN__GROUP_ID environment variable
+    # Spectroscopic surveys read one `<survey>_spectra` topic each, written by
+    # the boompy.spectra producers.
+    fritz:
+      server: "localhost:9092"
+      group_id: "" # Set via BOOM_KAFKA__CONSUMER__FRITZ__GROUP_ID environment variable
+    desi:
+      server: "localhost:9092"
+      group_id: "" # Set via BOOM_KAFKA__CONSUMER__DESI__GROUP_ID environment variable
+    sdss:
+      server: "localhost:9092"
+      group_id: "" # Set via BOOM_KAFKA__CONSUMER__SDSS__GROUP_ID environment variable
+    lamost:
+      server: "localhost:9092"
+      group_id: "" # Set via BOOM_KAFKA__CONSUMER__LAMOST__GROUP_ID environment variable
+    fourmost:
+      server: "localhost:9092"
+      group_id: "" # Set via BOOM_KAFKA__CONSUMER__FOURMOST__GROUP_ID environment variable
   producer:
     server: "localhost:9092" # Only one global producer for now (filter worker output)
 workers:
@@ -292,6 +309,61 @@ workers:
         1d: 1
         sso: 1
   roman:
+    command_interval: 500
+    alert:
+      n_workers: 1
+    enrichment:
+      n_workers: 1
+    filter:
+      n_workers: 1
+      refresh_interval_minutes: 15
+      max_match_rate: 5
+      reference_night:
+  fritz:
+    command_interval: 500
+    alert:
+      n_workers: 1
+    enrichment:
+      n_workers: 1
+    filter:
+      n_workers: 1
+      refresh_interval_minutes: 15
+      max_match_rate: 5
+      reference_night:
+  desi:
+    command_interval: 500
+    alert:
+      n_workers: 1
+    enrichment:
+      n_workers: 1
+    filter:
+      n_workers: 1
+      refresh_interval_minutes: 15
+      max_match_rate: 5
+      reference_night:
+  sdss:
+    command_interval: 500
+    alert:
+      n_workers: 1
+    enrichment:
+      n_workers: 1
+    filter:
+      n_workers: 1
+      refresh_interval_minutes: 15
+      max_match_rate: 5
+      reference_night:
+  lamost:
+    command_interval: 500
+    alert:
+      n_workers: 1
+    enrichment:
+      n_workers: 1
+    filter:
+      n_workers: 1
+      refresh_interval_minutes: 15
+      max_match_rate: 5
+      reference_night:
+  fourmost:
     command_interval: 500
     alert:
       n_workers: 1
@@ -2859,3 +2931,83 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+  fritz:
+    Gaia_DR3:
+      radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pmra: 1
+        pmdec: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        ruwe: 1
+  desi:
+    Gaia_DR3:
+      radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pmra: 1
+        pmdec: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        ruwe: 1
+  sdss:
+    Gaia_DR3:
+      radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pmra: 1
+        pmdec: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        ruwe: 1
+  lamost:
+    Gaia_DR3:
+      radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pmra: 1
+        pmdec: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        ruwe: 1
+  fourmost:
+    Gaia_DR3:
+      radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pmra: 1
+        pmdec: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        ruwe: 1

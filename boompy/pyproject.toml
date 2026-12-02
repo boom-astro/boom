@@ -17,6 +17,10 @@ dependencies = [
     # it directly to refuse the fetch before it starts.
     "s3fs>=2024.6",
     "botocore>=1.34",
+    # Spectrum events: Avro framing BOOM's workers decode, and the Kafka client
+    # the spectra producers publish with.
+    "fastavro>=1.9",
+    "confluent-kafka>=2.4",
 ]
 
 [project.optional-dependencies]
