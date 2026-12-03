@@ -38,6 +38,7 @@ mod likelihood;
 mod photometry;
 mod prior;
 mod ps1;
+mod rband;
 mod sersic;
 mod types;
 

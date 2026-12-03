@@ -12,6 +12,7 @@ use crate::utils::spatial::get_opt_f64_from_doc as opt_f64;
 use super::config::HostGalaxyConfig;
 use super::dlr::compute_dlr;
 use super::ellipse::Ellipse;
+use super::rband::estimate_flux_r;
 use super::sersic::{isophotal_semi_major, sersic_index_for_type, total_mag};
 use super::types::GalaxyCandidate;
 
@@ -155,7 +156,9 @@ fn band_snr(doc: &Document, band: &str) -> Option<f64> {
 fn sersic_profile(doc: &Document) -> Option<(f64, f64)> {
     let objtype = opt_string(doc, "objtype")?;
     let n = sersic_index_for_type(&objtype, opt_f64(doc, "sersic"))?;
-    let m_tot = total_mag(opt_f64(doc, "flux_r")?)?;
+    let m_tot = opt_f64(doc, "flux_r")
+        .and_then(total_mag)
+        .or_else(|| estimate_flux_r(doc).and_then(total_mag))?;
     Some((n, m_tot))
 }
 
