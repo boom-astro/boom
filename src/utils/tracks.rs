@@ -336,7 +336,16 @@ pub fn member_of(d: &Detection) -> Option<Member> {
 
 fn legacy_member_id(survey: &Survey, alert_id: i64) -> i64 {
     match survey {
-        Survey::Ztf | Survey::Lsst | Survey::Askap | Survey::Argus | Survey::Roman => alert_id,
+        Survey::Ztf
+        | Survey::Lsst
+        | Survey::Askap
+        | Survey::Argus
+        | Survey::Roman
+        | Survey::Fritz
+        | Survey::Desi
+        | Survey::Sdss
+        | Survey::Lamost
+        | Survey::Fourmost => alert_id,
         Survey::Decam => DECAM_IDS.wrapping_add(alert_id),
         Survey::Winter => WINTER_IDS.wrapping_add(alert_id),
     }
@@ -355,6 +364,8 @@ fn legacy_member(id: i64) -> Member {
 pub fn survey_site(survey: &Survey) -> Option<Site> {
     match survey {
         Survey::Ztf | Survey::Askap | Survey::Argus | Survey::Roman => None,
+        // Spectra never enter tracks; they carry no site.
+        Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => None,
         Survey::Lsst => Some(RUBIN),
         Survey::Decam => Some(DECAM),
         Survey::Winter => Some(WINTER),

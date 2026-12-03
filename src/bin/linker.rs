@@ -577,6 +577,9 @@ async fn sleep_or_stop(duration: Duration, stop: &Stop, wake: &Notify) -> bool {
     }
 }
 
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[tokio::main]
 async fn main() {
     let (subscriber, _guard) = build_subscriber().expect("failed to build subscriber");

@@ -2,8 +2,9 @@ use crate::{
     alert::{
         ArgusAliases, ArgusPhotometry, AskapAliases, AskapCandidate, DecamAliases, DecamCandidate,
         DecamForcedPhot, LsstAliases, LsstCandidate, LsstForcedPhot, RomanAliases, RomanCandidate,
-        RomanForcedPhot, RomanSsMatch, WinterAliases, WinterCandidate, WinterPrvCandidate,
-        ZtfAliases, ZtfCandidate, ZtfForcedPhot, ZtfPrvCandidate, ARGUS_SCHEMA,
+        RomanForcedPhot, RomanSsMatch, SpectraAliases, SpectrumCandidate, WinterAliases,
+        WinterCandidate, WinterPrvCandidate, ZtfAliases, ZtfCandidate, ZtfForcedPhot,
+        ZtfPrvCandidate, ARGUS_SCHEMA,
     },
     api::{
         catalogs::{catalog_accessible, WATCHLIST_PREFIX},
@@ -14,7 +15,8 @@ use crate::{
     conf::{AppConfig, CatalogXmatchConfig, FilterWorkerConfig},
     enrichment::{
         ArgusAlertProperties, AskapAlertProperties, DecamAlertProperties, LsstAlertProperties,
-        RomanAlertProperties, WinterAlertProperties, ZtfAlertClassifications, ZtfAlertProperties,
+        RomanAlertProperties, SpectraAlertProperties, WinterAlertProperties,
+        ZtfAlertClassifications, ZtfAlertProperties,
     },
     filter::{
         build_filter_pipeline, find_unknown_field,
@@ -1974,6 +1976,24 @@ pub struct RomanAlertToFilter {
     pub aliases: RomanAliases,
 }
 
+#[serdavro]
+#[derive(Debug, Deserialize, Serialize)]
+/// FRITZ, DESI, SDSS, LAMOST and FOURMOST data available at filtering time
+pub struct SpectraAlertToFilter {
+    pub candid: i64,
+    #[serde(rename = "objectId")]
+    pub object_id: String,
+    pub candidate: SpectrumCandidate,
+    pub properties: SpectraAlertProperties,
+    pub coordinates: GalacticCoordinates,
+    pub spectra: Vec<SpectrumCandidate>,
+    pub aliases: SpectraAliases,
+    #[serde(rename = "ZTF")]
+    pub ztf: Option<ZtfFilterMatch>,
+    #[serde(rename = "LSST")]
+    pub lsst: Option<LsstFilterMatch>,
+}
+
 fn filter_schema(survey: &Survey) -> apache_avro::Schema {
     match survey {
         Survey::Ztf => ZtfAlertToFilter::get_schema(),
@@ -1983,6 +2003,9 @@ fn filter_schema(survey: &Survey) -> apache_avro::Schema {
         Survey::Askap => AskapAlertToFilter::get_schema(),
         Survey::Argus => ARGUS_FILTER_SCHEMA.clone(),
         Survey::Roman => RomanAlertToFilter::get_schema(),
+        Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
+            SpectraAlertToFilter::get_schema()
+        }
     }
 }
 
