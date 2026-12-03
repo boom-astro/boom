@@ -47,9 +47,7 @@ def _csv_bytes(rows: list[dict[str, str]]) -> bytes:
                 vals.append("245.0")
             elif col == "ccd":
                 vals.append("10.0")
-            elif col == "quad":
-                vals.append("1.0")
-            elif col == "filter":
+            elif col in ("quad", "filter"):
                 vals.append("1.0")
             else:
                 vals.append("0.0")
