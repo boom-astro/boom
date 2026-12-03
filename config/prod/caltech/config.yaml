@@ -412,6 +412,7 @@ host_galaxy:
   isophote_mag: 25.0 # puts Legacy R_e on the NED-LVS D25 scale
   ps1_catalog: PS1_DR2 # host photometry fallback, queried at the host's position
   photometry_match_arcsec: 2.0
+  stellar_mass_catalog: null # logM of the best host, queried at its center
   ps1_fallback: {}
 # Moving-object discovery, run once each ZTF night is over by the linker-ztf
 # service, which deploys with the rest of the prod profile.
@@ -671,7 +672,6 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
-    REGALADE_v2: null
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true
@@ -1000,7 +1000,6 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
-    REGALADE_v2: null
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true
@@ -1329,7 +1328,6 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
-    REGALADE_v2: null
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true
@@ -1650,7 +1648,6 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
-    REGALADE_v2: null
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true
@@ -1993,7 +1990,6 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
-    REGALADE_v2: null
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true

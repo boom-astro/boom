@@ -410,6 +410,7 @@ host_galaxy:
   isophote_mag: 25.0 # puts Legacy R_e on the NED-LVS D25 scale
   ps1_catalog: PS1_DR2 # host photometry fallback, queried at the host's position
   photometry_match_arcsec: 2.0
+  stellar_mass_catalog: REGALADE_v2 # logM of the best host, queried at its center
 # Moving-object discovery, run once each ZTF night is over by the linker-ztf
 # service, which deploys with the rest of the prod profile.
 # Tracks are stored in ZTF_tracks and stamped on their alerts; nothing is sent
@@ -667,24 +668,6 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
-    REGALADE_v2:
-      radius: 300.0 # 300 arcseconds
-      use_distance: false
-      angular_size_key: R1
-      # R1 is a semi-major axis: 10.0 matches within 5 x R1, as far out as
-      # host_galaxy.max_dlr admits a host.
-      angular_size_scale: 10.0
-      angular_size_radius_max: 3600.0
-      angular_size_radius_min: 2.0
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        D: 1
-        z: 1
-        ref_z_in: 1
-        R1: 1
-        logM: 1
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true
@@ -1145,24 +1128,6 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
-    REGALADE_v2:
-      radius: 300.0 # 300 arcseconds
-      use_distance: false
-      angular_size_key: R1
-      # R1 is a semi-major axis: 10.0 matches within 5 x R1, as far out as
-      # host_galaxy.max_dlr admits a host.
-      angular_size_scale: 10.0
-      angular_size_radius_max: 3600.0
-      angular_size_radius_min: 2.0
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        D: 1
-        z: 1
-        ref_z_in: 1
-        R1: 1
-        logM: 1
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true
@@ -1623,24 +1588,6 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
-    REGALADE_v2:
-      radius: 300.0 # 300 arcseconds
-      use_distance: false
-      angular_size_key: R1
-      # R1 is a semi-major axis: 10.0 matches within 5 x R1, as far out as
-      # host_galaxy.max_dlr admits a host.
-      angular_size_scale: 10.0
-      angular_size_radius_max: 3600.0
-      angular_size_radius_min: 2.0
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        D: 1
-        z: 1
-        ref_z_in: 1
-        R1: 1
-        logM: 1
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true
@@ -2093,24 +2040,6 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
-    REGALADE_v2:
-      radius: 300.0 # 300 arcseconds
-      use_distance: false
-      angular_size_key: R1
-      # R1 is a semi-major axis: 10.0 matches within 5 x R1, as far out as
-      # host_galaxy.max_dlr admits a host.
-      angular_size_scale: 10.0
-      angular_size_radius_max: 3600.0
-      angular_size_radius_min: 2.0
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        D: 1
-        z: 1
-        ref_z_in: 1
-        R1: 1
-        logM: 1
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true
@@ -2585,24 +2514,6 @@ crossmatch:
         deltachi2: 1
         spectype: 1
         zcat_nspec: 1
-    REGALADE_v2:
-      radius: 300.0 # 300 arcseconds
-      use_distance: false
-      angular_size_key: R1
-      # R1 is a semi-major axis: 10.0 matches within 5 x R1, as far out as
-      # host_galaxy.max_dlr admits a host.
-      angular_size_scale: 10.0
-      angular_size_radius_max: 3600.0
-      angular_size_radius_min: 2.0
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        D: 1
-        z: 1
-        ref_z_in: 1
-        R1: 1
-        logM: 1
     DESI_DR1_dwarfs:
       radius: 300.0 # 300 arcseconds
       use_distance: true

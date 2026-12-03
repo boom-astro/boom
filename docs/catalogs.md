@@ -226,16 +226,17 @@ goes in a new collection.
 
 Only what host association needs is stored: `ra`/`dec`, the recommended
 distance `D` (Mpc) and redshift `z`, `ref_z_in` (the redshift's input catalog),
-`R1` (the ellipse's semi-major axis in arcseconds, which sizes the crossmatch to
-5 R1) and `logM`, log10 of the stellar mass computed at `D`.
+`R1` (the ellipse's semi-major axis in arcseconds) and `logM`, log10 of the
+stellar mass computed at `D`.
 
-Host association copies `logM` onto the best host as `log_mstar`, in
-`host_galaxy.best_host` and `properties.best_host`, from the row within 2" of
-the host's center (`host_galaxy.stellar_mass_match_arcsec`), looked up there:
-the alert's crossmatch keeps each row only within its own 5 R1 of the transient,
-so it can hold one row of a duplicated galaxy but not the other. Of those rows it
-takes the one whose `z` is closest to the host's redshift, then the nearest,
-then the first in the file. In a sample of 20,000 rows, 9 galaxies had two.
+REGALADE is not in the alert crossmatch. Host association copies `logM` onto
+the best host as `log_mstar`, in `host_galaxy.best_host` and
+`properties.best_host`, from the rows within 2" of the host's center
+(`host_galaxy.stellar_mass_match_arcsec`). Of those rows it takes the one whose
+`z` is closest to the host's redshift, then the nearest, then the first in the
+file. In a sample of 20,000 rows, 9 galaxies had two. The lookup is on when
+`host_galaxy.stellar_mass_catalog` names the collection; each production
+`overrides.yaml` sets it to `null` until the catalog is ingested there.
 
 ### The two Legacy Survey releases
 
