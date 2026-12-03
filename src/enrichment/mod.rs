@@ -6,6 +6,7 @@ mod decam;
 mod lsst;
 pub mod models;
 mod roman;
+mod spectra;
 pub mod version;
 mod winter;
 mod ztf;
@@ -23,6 +24,10 @@ pub use lsst::{
 pub use roman::{
     create_roman_alert_pipeline, RomanAlertForEnrichment, RomanAlertProperties,
     RomanEnrichmentWorker, RomanPhotometry,
+};
+pub use spectra::{
+    create_spectra_alert_pipeline, spectra_properties, SpectraAlertProperties,
+    SpectraEnrichmentWorker, SpectrumAlertForEnrichment, EPOCH_SEPARATION_DAYS,
 };
 pub use winter::{
     create_winter_alert_pipeline, WinterAlertForEnrichment, WinterAlertProperties,

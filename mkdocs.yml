@@ -68,6 +68,7 @@ nav:
       - Archival catalogs: catalogs.md
       - Archival spectroscopy: archival-spectroscopy.md
       - Argus: argus.md
+      - Spectra: spectra.md
   - Classification and fits:
       - AppleCiDER: applecider.md
       - Villar light-curve fits: villar-fit.md

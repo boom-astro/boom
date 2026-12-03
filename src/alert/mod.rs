@@ -6,6 +6,7 @@ mod decam;
 mod lsst;
 mod roman;
 mod simulation;
+mod spectra;
 mod winter;
 mod ztf;
 pub use argus::{
@@ -40,6 +41,11 @@ pub use roman::{
 pub use simulation::{
     simulated_object, simulated_surroundings, SimulatedAlert, SimulatedEpoch, SimulatedObject,
     SimulatedSurroundings,
+};
+pub use spectra::{
+    DesiSpectra, FourmostSpectra, FritzSpectra, LamostSpectra, SdssSpectra, SpectraAlertWorker,
+    SpectraAliases, SpectralSurvey, SpectrumAlert, SpectrumCandidate, SpectrumObject,
+    SpectrumPixels, SpectrumRawAvroAlert, SPECTRA_SCHEMA_VERSION,
 };
 pub use winter::{
     fid_to_band, sanitize_winter_avro, WinterAlert, WinterAlertWorker, WinterAliases,

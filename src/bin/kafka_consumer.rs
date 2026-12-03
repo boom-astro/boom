@@ -3,7 +3,8 @@ use boom::{
     conf::{load_dotenv, AppConfig, KafkaConsumerConfig},
     kafka::{
         AlertConsumer, ArgusAlertConsumer, AskapAlertConsumer, DecamAlertConsumer,
-        LsstAlertConsumer, RomanAlertConsumer, StartDate, WinterAlertConsumer, ZtfAlertConsumer,
+        LsstAlertConsumer, RomanAlertConsumer, SpectraAlertConsumer, StartDate,
+        WinterAlertConsumer, ZtfAlertConsumer,
     },
     utils::{
         enums::{ProgramId, Survey},
@@ -215,6 +216,16 @@ async fn run(
         Survey::Roman => {
             consume_with(
                 RomanAlertConsumer::new(None),
+                &args,
+                start,
+                &date_label,
+                None,
+            )
+            .await
+        }
+        Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
+            consume_with(
+                SpectraAlertConsumer::new(args.survey.clone(), None),
                 &args,
                 start,
                 &date_label,
