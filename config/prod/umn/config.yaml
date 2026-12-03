@@ -520,6 +520,7 @@ crossmatch:
         phot_rp_n_obs: 1
         ruwe: 1
         phot_bp_rp_excess_factor: 1
+    Gaia_DR4: null
     milliquas_v8:
       radius: 2.0 # 2 arcseconds
       use_distance: false
@@ -859,6 +860,7 @@ crossmatch:
         phot_rp_n_obs: 1
         ruwe: 1
         phot_bp_rp_excess_factor: 1
+    Gaia_DR4: null
     milliquas_v8:
       radius: 2.0
       use_distance: false
@@ -1198,6 +1200,7 @@ crossmatch:
         phot_rp_n_obs: 1
         ruwe: 1
         phot_bp_rp_excess_factor: 1
+    Gaia_DR4: null
     milliquas_v8:
       radius: 2.0
       use_distance: false
@@ -1529,6 +1532,7 @@ crossmatch:
         phot_rp_n_obs: 1
         ruwe: 1
         phot_bp_rp_excess_factor: 1
+    Gaia_DR4: null
     milliquas_v8:
       radius: 2.0 # 2 arcseconds
       use_distance: false
@@ -1882,6 +1886,7 @@ crossmatch:
         phot_rp_n_obs: 1
         ruwe: 1
         phot_bp_rp_excess_factor: 1
+    Gaia_DR4: null
     milliquas_v8:
       radius: 3.0
       use_distance: false
@@ -2204,6 +2209,7 @@ crossmatch:
         phot_bp_mean_mag: 1
         phot_rp_mean_mag: 1
         ruwe: 1
+    Gaia_DR4: null
   desi:
     Gaia_DR3:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
@@ -2220,6 +2226,7 @@ crossmatch:
         phot_bp_mean_mag: 1
         phot_rp_mean_mag: 1
         ruwe: 1
+    Gaia_DR4: null
   sdss:
     Gaia_DR3:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
@@ -2236,6 +2243,7 @@ crossmatch:
         phot_bp_mean_mag: 1
         phot_rp_mean_mag: 1
         ruwe: 1
+    Gaia_DR4: null
   lamost:
     Gaia_DR3:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
@@ -2252,6 +2260,7 @@ crossmatch:
         phot_bp_mean_mag: 1
         phot_rp_mean_mag: 1
         ruwe: 1
+    Gaia_DR4: null
   fourmost:
     Gaia_DR3:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
@@ -2268,3 +2277,4 @@ crossmatch:
         phot_bp_mean_mag: 1
         phot_rp_mean_mag: 1
         ruwe: 1
+    Gaia_DR4: null

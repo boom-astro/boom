@@ -71,6 +71,8 @@ pub enum Reader {
     CatWise2020,
     /// Gaia DR3, read straight from the published gzipped CSV.
     GaiaDr3,
+    /// Gaia DR4, parquet cut down to the stored columns by boompy.
+    GaiaDr4,
     /// GALEX GUVcat_AIS, read straight from the published gzipped CSV.
     Galex,
     /// VSX, fixed-width text.
@@ -218,6 +220,17 @@ pub const CATALOGS: &[CatalogDef] = &[
         description: "Astrometry, parallaxes, proper motions and G/BP/RP photometry for \
                       1.8 billion sources, in ~3400 gzipped CSV files.",
         reader: Reader::GaiaDr3,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "gaia-dr4",
+        collection: "Gaia_DR4",
+        title: "Gaia DR4",
+        description: "Astrometry, G/BP/RP photometry, variability flags and DSC class \
+                      probabilities for 2.0 billion sources, read column by column from \
+                      ESA's 2,813 parquet files.",
+        reader: Reader::GaiaDr4,
         source: Source::Fetched,
         aliases: &[],
     },
@@ -974,6 +987,7 @@ async fn ingest_file(
             Ok(arrow::ingest_parquet::<types::CatWise2020>(inserter, path).await?)
         }
         Reader::GaiaDr3 => Ok(csv::ingest_csv::<types::Gaia>(inserter, path).await?),
+        Reader::GaiaDr4 => Ok(arrow::ingest_parquet::<types::GaiaDr4>(inserter, path).await?),
         Reader::Galex => Ok(csv::ingest_csv::<types::Galex>(inserter, path).await?),
         Reader::Vsx => Ok(ascii::ingest_ascii::<types::Vsx>(inserter, path).await?),
         Reader::PanStarrs => Ok(arrow::ingest_parquet::<types::PanStarrs>(inserter, path).await?),
