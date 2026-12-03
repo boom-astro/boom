@@ -81,6 +81,13 @@ async fn main() {
             std::process::exit(1);
         }
         HashMap::from([(survey.clone(), perms)])
+    } else if survey == Survey::Fritz {
+        // FRITZ filters read only the spectra shared with these Fritz groups.
+        let Some(groups) = args.permissions else {
+            eprintln!("--permissions is required for survey FRITZ: the Fritz group IDs");
+            std::process::exit(1);
+        };
+        HashMap::from([(Survey::Fritz, groups)])
     } else {
         HashMap::new()
     };

@@ -188,6 +188,7 @@ pub async fn build_argus_alerts(
             };
 
         alerts_output.push(Alert {
+            spectrum: None,
             candid,
             object_id: alert.object_id,
             jd: alert.candidate.jd,

@@ -244,6 +244,7 @@ pub async fn build_askap_alerts(
 
         let survey_matches = alert.survey_matches.unwrap_or_default();
         let alert = Alert {
+            spectrum: None,
             candid: alert.candid,
             object_id: alert.object_id,
             jd: alert.candidate.jd,
