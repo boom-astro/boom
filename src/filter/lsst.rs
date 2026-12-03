@@ -301,6 +301,7 @@ pub async fn build_lsst_alerts(
             .ok_or_else(|| FilterWorkerError::MissingCutouts(candid))?;
 
         let alert = Alert {
+            spectrum: None,
             candid: alert.candid,
             object_id: alert.object_id,
             jd: alert.candidate.jd,

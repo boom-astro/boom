@@ -2,7 +2,7 @@ use crate::{
     alert::{
         alert_temp_queue_name, sanitize_winter_avro, AlertWorker, AskapAlertWorker,
         DecamAlertWorker, LightcurveJdOnly, LsstAlertWorker, RomanAlertWorker, SchemaRegistry,
-        WinterAlertWorker, WinterRawAvroAlert, ZtfAlertWorker,
+        SpectraAlertWorker, SpectralSurvey, WinterAlertWorker, WinterRawAvroAlert, ZtfAlertWorker,
         LSST_SCHEMA_REGISTRY_GITHUB_FALLBACK_URL, LSST_SCHEMA_REGISTRY_URL,
     },
     conf,
@@ -53,6 +53,15 @@ pub async fn askap_alert_worker() -> AskapAlertWorker {
         .await
         .unwrap();
     AskapAlertWorker::new(TEST_CONFIG_FILE).await.unwrap()
+}
+
+pub async fn spectra_alert_worker<S: SpectralSurvey>() -> SpectraAlertWorker<S> {
+    initialize_survey_indexes(&S::SURVEY, &conf::get_test_db().await)
+        .await
+        .unwrap();
+    SpectraAlertWorker::<S>::new(TEST_CONFIG_FILE)
+        .await
+        .unwrap()
 }
 
 pub async fn roman_alert_worker() -> RomanAlertWorker {
@@ -135,6 +144,9 @@ const ZTF_TEST_PIPELINE: &str = "[{\"$match\": {\"candidate.drb\": {\"$gt\": 0.5
 const ZTF_TEST_PIPELINE_PRV_CANDIDATES: &str = "[{\"$match\": {\"prv_candidates.0\": {\"$exists\": true}, \"candidate.drb\": {\"$gt\": 0.5}, \"candidate.ndethist\": {\"$gt\": 1.0}, \"candidate.magpsf\": {\"$lte\": 18.5}}}, {\"$project\": {\"objectId\": 1, \"annotations.mag_now\": {\"$round\": [\"$candidate.magpsf\", 2]}}}]";
 const LSST_TEST_PIPELINE: &str = "[{\"$match\": {\"candidate.reliability\": {\"$gt\": 0.1}, \"candidate.snr\": {\"$gt\": 5.0}, \"candidate.magpsf\": {\"$lte\": 25.0}}}, {\"$project\": {\"objectId\": 1, \"annotations.mag_now\": {\"$round\": [\"$candidate.magpsf\", 2]}}}]";
 const ASKAP_TEST_PIPELINE: &str = "[{\"$match\": {\"candidate.snr\": {\"$gte\": 5.0}, \"candidate.flux_peak\": {\"$gt\": 0.0}}}, {\"$project\": {\"objectId\": 1, \"annotations.flux_now\": {\"$round\": [\"$candidate.flux_peak\", 2]}}}]";
+const SPECTRA_TEST_PIPELINE: &str = "[{\"$match\": {\"candidate.good\": true, \"candidate.snr\": {\"$gte\": 5.0}}}, {\"$project\": {\"objectId\": 1, \"annotations.n_spectra\": \"$properties.n_spectra\"}}]";
+/// One DESI spectrum written with `schemas/spectra/0.1`; reused for every spectral survey.
+pub const SPECTRA_TEST_ALERT: &str = "tests/data/alerts/spectra/alert.avro";
 const WINTER_TEST_PIPELINE: &str = "[{\"$match\": {\"candidate.magpsf\": {\"$lte\": 20.0}}}, {\"$project\": {\"objectId\": 1, \"annotations.mag_now\": {\"$round\": [\"$candidate.magpsf\", 2]}}}]";
 // DECam stores the difference-image magnitude as `magap` (not `magpsf`) and the
 // CNN real-bogus score as `reliability`.
@@ -212,6 +224,9 @@ pub async fn insert_test_filter(
         (Survey::Askap, _) => ASKAP_TEST_PIPELINE,
         (Survey::Argus, _) => return Err("ARGUS has no filters yet".into()),
         (Survey::Roman, _) => ROMAN_TEST_PIPELINE,
+        (Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost, _) => {
+            SPECTRA_TEST_PIPELINE
+        }
     };
 
     insert_custom_test_filter(survey, pipeline).await
@@ -493,6 +508,9 @@ pub fn randomize_object_id(survey: &Survey) -> String {
         Survey::Lsst => format!("{}", rand::rng().random_range(0..i64::MAX)),
         Survey::Askap | Survey::Roman => format!("{}", rng.random_range(0..i64::MAX)),
         Survey::Argus => uuid::Uuid::new_v4().to_string(),
+        Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
+            format!("{}-{}", survey, rng.random_range(0..i64::MAX))
+        }
     }
 }
 
@@ -573,6 +591,7 @@ pub struct AlertRandomizer {
     object_id: Option<String>, // Use String for all, convert as needed
     ra: Option<f64>,
     dec: Option<f64>,
+    candidate_fields: Vec<(String, Value)>,
 }
 
 impl AlertRandomizer {
@@ -594,13 +613,23 @@ impl AlertRandomizer {
             object_id: None,
             ra: None,
             dec: None,
+            candidate_fields: Vec::new(),
         }
     }
 
     pub fn new_randomized(survey: Survey) -> Self {
         let (object_id, payload, schema, schema_registry) = match survey {
             Survey::Argus => panic!("ARGUS test alerts come from alert::argus_mock"),
-            Survey::Ztf | Survey::Decam | Survey::Winter | Survey::Askap | Survey::Roman => {
+            Survey::Ztf
+            | Survey::Decam
+            | Survey::Winter
+            | Survey::Askap
+            | Survey::Roman
+            | Survey::Fritz
+            | Survey::Desi
+            | Survey::Sdss
+            | Survey::Lamost
+            | Survey::Fourmost => {
                 let payload = match survey {
                     Survey::Ztf => {
                         fs::read("tests/data/alerts/ztf/2695378462115010012.avro").unwrap()
@@ -608,6 +637,11 @@ impl AlertRandomizer {
                     Survey::Decam => fs::read("tests/data/alerts/decam/alert.avro").unwrap(),
                     Survey::Askap => fs::read("tests/data/alerts/askap/alert.avro").unwrap(),
                     Survey::Roman => fs::read("tests/data/alerts/roman/alert.avro").unwrap(),
+                    Survey::Fritz
+                    | Survey::Desi
+                    | Survey::Sdss
+                    | Survey::Lamost
+                    | Survey::Fourmost => fs::read(SPECTRA_TEST_ALERT).unwrap(),
                     // The upstream WINTER schema has a duplicate field name; sanitize
                     // it so the strict avro Reader can parse the container.
                     Survey::Winter => {
@@ -651,6 +685,7 @@ impl AlertRandomizer {
             object_id,
             ra,
             dec,
+            candidate_fields: Vec::new(),
         }
     }
 
@@ -682,6 +717,11 @@ impl AlertRandomizer {
     }
     pub fn dec(mut self, dec: f64) -> Self {
         self.dec = Some(dec);
+        self
+    }
+    /// Overrides one `candidate` field; an optional field takes a `Value::Union`.
+    pub fn candidate_field(mut self, key: &str, value: Value) -> Self {
+        self.candidate_fields.push((key.to_string(), value));
         self
     }
     pub fn rand_object_id(mut self) -> Self {
@@ -827,7 +867,15 @@ impl AlertRandomizer {
     pub async fn get(self) -> (i64, String, f64, f64, Vec<u8>) {
         match self.survey {
             Survey::Argus => panic!("ARGUS test alerts come from alert::argus_mock"),
-            Survey::Ztf | Survey::Decam | Survey::Winter | Survey::Askap => {
+            Survey::Ztf
+            | Survey::Decam
+            | Survey::Winter
+            | Survey::Askap
+            | Survey::Fritz
+            | Survey::Desi
+            | Survey::Sdss
+            | Survey::Lamost
+            | Survey::Fourmost => {
                 // Use the same logic for ZTF/Decam/WINTER, just different objectId
                 // prefix (and lowercase `objectid` key for WINTER).
                 let mut candid = self.candid;
@@ -847,6 +895,11 @@ impl AlertRandomizer {
                             Survey::Askap => {
                                 fs::read("tests/data/alerts/askap/alert.avro").unwrap()
                             }
+                            Survey::Fritz
+                            | Survey::Desi
+                            | Survey::Sdss
+                            | Survey::Lamost
+                            | Survey::Fourmost => fs::read(SPECTRA_TEST_ALERT).unwrap(),
                             Survey::Winter => {
                                 let raw = fs::read("tests/data/alerts/winter/alert.avro").unwrap();
                                 sanitize_winter_avro(&raw).unwrap()
@@ -891,6 +944,13 @@ impl AlertRandomizer {
                                     &mut dec,
                                     &mut candid,
                                 );
+                                for (field, new_value) in &self.candidate_fields {
+                                    for (key, value) in candidate_record.iter_mut() {
+                                        if key == field {
+                                            *value = new_value.clone();
+                                        }
+                                    }
+                                }
                             }
                         }
                         _ => {}

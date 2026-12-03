@@ -1,0 +1,61 @@
+{
+  "namespace": "boom.spectra",
+  "name": "alert",
+  "type": "record",
+  "doc": "One spectrum of one object, published to the {survey}_spectra topic of a spectroscopic survey (FRITZ, DESI, SDSS, LAMOST, FOURMOST).",
+  "fields": [
+    {"name": "schemavsn", "type": "string", "doc": "Schema version, 0.1"},
+    {"name": "publisher", "type": "string", "doc": "Producer that wrote the event, e.g. boompy.spectra.fritz"},
+    {"name": "candid", "type": "long", "doc": "Unique per (survey, exposure_id, pipeline, revision)"},
+    {"name": "objectId", "type": "string", "doc": "Fritz obj_id, or the survey target ID with a survey prefix (DESI-<TARGETID>)"},
+    {
+      "name": "candidate",
+      "type": {
+        "type": "record",
+        "name": "candidate",
+        "fields": [
+          {"name": "exposure_id", "type": "string", "doc": "Native exposure or visit ID; an object holds one entry per (exposure_id, pipeline)"},
+          {"name": "release", "type": ["null", "string"], "default": null, "doc": "Data release, e.g. DR1; null for Fritz"},
+          {"name": "revision", "type": "long", "doc": "Monotonic per producer; a higher revision replaces the entry with the same exposure_id and pipeline"},
+          {"name": "pipeline", "type": "string", "doc": "Pipeline that measured the values below, e.g. redrock, rvspecfit, corv"},
+          {"name": "instrument", "type": ["null", "string"], "default": null},
+          {"name": "jd", "type": "double", "doc": "Mid-exposure Julian date, UTC"},
+          {"name": "ra", "type": "double", "doc": "ICRS degrees"},
+          {"name": "dec", "type": "double", "doc": "ICRS degrees"},
+          {"name": "coadd", "type": "boolean", "doc": "True for a coadd, which never counts as a new epoch"},
+          {"name": "snr", "type": ["null", "float"], "default": null},
+          {"name": "rv", "type": ["null", "float"], "default": null, "doc": "km/s on the pipeline's own zero point"},
+          {"name": "rv_err", "type": ["null", "float"], "default": null, "doc": "km/s"},
+          {"name": "z", "type": ["null", "double"], "default": null},
+          {"name": "z_err", "type": ["null", "double"], "default": null},
+          {"name": "class", "type": ["null", "string"], "default": null},
+          {"name": "subclass", "type": ["null", "string"], "default": null},
+          {"name": "good", "type": "boolean", "doc": "The producer's verdict from the native quality flags"},
+          {"name": "flags", "type": ["null", "long"], "default": null, "doc": "Native quality bitmask"},
+          {"name": "gaia_dr3_id", "type": ["null", "string"], "default": null},
+          {"name": "fits_url", "type": ["null", "string"], "default": null},
+          {"name": "fits_md5", "type": ["null", "string"], "default": null},
+          {"name": "groups", "type": {"type": "array", "items": "int"}, "default": [], "doc": "Fritz group IDs that can see the spectrum; empty for public spectra"}
+        ]
+      }
+    },
+    {
+      "name": "spectrum",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "spectrum",
+          "fields": [
+            {"name": "wavelength", "type": {"type": "array", "items": "float"}, "doc": "Angstrom"},
+            {"name": "flux", "type": {"type": "array", "items": "float"}},
+            {"name": "flux_err", "type": ["null", {"type": "array", "items": "float"}], "default": null},
+            {"name": "flux_unit", "type": ["null", "string"], "default": null}
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "Pixels for follow-up spectra; survey spectra carry fits_url instead"
+    }
+  ]
+}
