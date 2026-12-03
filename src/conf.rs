@@ -1290,6 +1290,57 @@ fn default_gpu_device_ids() -> Vec<i32> {
     vec![0]
 }
 
+/// The ClickHouse server holding alert photometry; see docs/clickhouse.md.
+/// Off unless `password` is set.
+#[derive(Deserialize, Debug, Clone)]
+pub struct ClickhouseConfig {
+    /// HTTP interface, e.g. `http://localhost:8123`.
+    #[serde(default = "default_clickhouse_url")]
+    pub url: String,
+    #[serde(default = "default_clickhouse_username")]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "default_clickhouse_database")]
+    pub database: String,
+    #[serde(default = "default_clickhouse_timeout_seconds")]
+    pub timeout_seconds: u64,
+}
+
+impl ClickhouseConfig {
+    pub fn is_enabled(&self) -> bool {
+        !self.password.is_empty()
+    }
+}
+
+impl Default for ClickhouseConfig {
+    fn default() -> Self {
+        ClickhouseConfig {
+            url: default_clickhouse_url(),
+            username: default_clickhouse_username(),
+            password: String::new(),
+            database: default_clickhouse_database(),
+            timeout_seconds: default_clickhouse_timeout_seconds(),
+        }
+    }
+}
+
+fn default_clickhouse_url() -> String {
+    "http://localhost:8123".to_string()
+}
+
+fn default_clickhouse_username() -> String {
+    "boom".to_string()
+}
+
+fn default_clickhouse_database() -> String {
+    "boom".to_string()
+}
+
+fn default_clickhouse_timeout_seconds() -> u64 {
+    300
+}
+
 /// Connection settings for a Milvus vector database.
 ///
 /// On the NRP platform Milvus is reachable only over gRPC (there is no REST
@@ -1849,6 +1900,8 @@ pub struct AppConfig {
     pub gpu: GpuConfig,
     #[serde(default)]
     pub milvus: MilvusConfig,
+    #[serde(default)]
+    pub clickhouse: ClickhouseConfig,
     #[serde(default)]
     pub host_galaxy: HostGalaxyConfig,
     #[serde(default)]

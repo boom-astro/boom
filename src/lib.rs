@@ -2,6 +2,7 @@
 pub mod alert;
 pub mod api;
 pub mod catalogs;
+pub mod clickhouse;
 pub mod conf;
 pub mod enrichment;
 pub mod filter;

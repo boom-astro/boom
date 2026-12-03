@@ -23,6 +23,11 @@ api:
 redis:
   host: localhost
   port: 6379
+clickhouse:
+  url: http://localhost:8123
+  username: boom
+  password: boomtest
+  database: boom_test
 kafka:
   consumer:
     ztf:

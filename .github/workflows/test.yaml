@@ -47,6 +47,8 @@ jobs:
       run: |
         cp .env.example .env
         sed -i 's/BOOM_BABAMUL__ENABLED=false/BOOM_BABAMUL__ENABLED=true/' .env
+        # Matches tests/config.test.yaml.
+        sed -i 's/^BOOM_CLICKHOUSE__PASSWORD=$/BOOM_CLICKHOUSE__PASSWORD=boomtest/' .env
     - name: Install ONNX Runtime (CPU) for tests
       run: |
         # ort 2.0.0-rc.12 with load-dynamic will download libonnxruntime.so at
@@ -74,9 +76,9 @@ jobs:
     - name: Start services
       run: |
         if [ "${{ matrix.cutouts_storage_type }}" = "s3" ]; then
-          docker compose -f docker-compose.yaml -f docker-compose.override.yaml -f docker-compose.cutouts-s3.yaml up --build -d
+          docker compose --profile clickhouse -f docker-compose.yaml -f docker-compose.override.yaml -f docker-compose.cutouts-s3.yaml up --build -d
         else
-          docker compose -f docker-compose.yaml -f docker-compose.override.yaml up --build -d
+          docker compose --profile clickhouse -f docker-compose.yaml -f docker-compose.override.yaml up --build -d
         fi
     - name: Wait for MongoDB to be ready
       run: |

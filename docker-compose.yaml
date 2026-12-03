@@ -702,6 +702,9 @@ services:
       BOOM_TNS__BOT_ID: ${BOOM_TNS__BOT_ID:-}
       BOOM_TNS__BOT_NAME: ${BOOM_TNS__BOT_NAME:-}
       BOOM_TNS__API_KEY: ${BOOM_TNS__API_KEY:-}
+      # For clickhouse_sample; see docs/clickhouse.md.
+      BOOM_CLICKHOUSE__URL: ${BOOM_CLICKHOUSE__URL:-http://clickhouse:8123}
+      BOOM_CLICKHOUSE__PASSWORD: ${BOOM_CLICKHOUSE__PASSWORD:-}
     networks:
       - boom
     profiles:

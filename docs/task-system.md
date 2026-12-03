@@ -203,6 +203,7 @@ later.
 | `backfill_track_elements` | Write `orbit.e`, `orbit.q`, `rms_ratio` and `flags` onto tracks stored before they were. |
 | `hold_tracks_to_precision` | Refit every stored track as the linker refits a new or extended one, dropping detections beyond 5 sigma of their survey's precision and deleting a track that would lose more than a quarter of them or keep fewer than 4. Run with `dry_run` first; `after` starts after a given track id. |
 | `publish_tracks` | Run the filters reading `track` over given tracks, whatever their age, and publish what passes on each survey's results topic. |
+| `clickhouse_sample` | Copy a random sample of ZTF aux photometry into `ZTF_alerts_aux_sample` and a separate ClickHouse database, and compare their size, read latency and one aggregate. See [clickhouse.md](./clickhouse.md). |
 | `repair_photometry` | Rewrite `alerts_aux` timeseries arrays that are out of order, duplicated, or carry a non-numeric `jd`. Deletes the offending points — run with `dry_run` first. |
 | `enrich_reprocess` | Select alerts, queue them, and re-run enrichment over them. See [alert-processing.md](./alert-processing.md). |
 | `mpcorb_ingest` | Re-download MPC orbital elements and swap them into `MPC_orbits`. |

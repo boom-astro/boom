@@ -108,6 +108,8 @@ on what is running:
   will see a wall of failures that have nothing to do with your change.
 - **Kafka** is additionally required by the Kafka-credential tests, which shell
   out to `kafka-configs`/`kafka-acls`.
+- **ClickHouse** is required by `tasks::clickhouse_sample`;
+  [docs/clickhouse.md](docs/clickhouse.md) has the `docker run` line.
 - `tests/config.test.yaml` is the config used by tests; it points at
   `localhost:27017` with `mongoadmin` / `mongoadminsecret`.
 

@@ -148,6 +148,14 @@ milvus:
     # Rows replayed per successful batch, and per idle tick when a worker has
     # no alerts, so catch-up cannot starve live work.
     drain_rows: 500
+clickhouse:
+  # Alert photometry. See docs/clickhouse.md.
+  url: http://localhost:8123 # Set via BOOM_CLICKHOUSE__URL environment variable
+  username: boom
+  # Empty disables ClickHouse.
+  password: "" # Set via BOOM_CLICKHOUSE__PASSWORD environment variable
+  database: boom
+  timeout_seconds: 300
 kafka:
   consumer:
     ztf:
