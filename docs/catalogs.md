@@ -164,6 +164,8 @@ still resolves to the same catalog definition.
 | `2sxps` | `2SXPS` | parquet, from FITS | 1 | Swift-XRT point sources, the 146,768 of the clean subset, with count rates, hardness ratios, fluxes and variability probabilities. |
 | `4fgl-dr4` | `4FGL_DR4` | parquet, from FITS | 1 | Fermi-LAT 14-year catalog, 7,195 gamma-ray sources with 95% error ellipses, fluxes, variability and associations. |
 | `regalade` | `REGALADE_v2` | parquet, from slices of one FITS table | 72 slices of 1M rows | 71.5 million galaxies within 2000 Mpc with distance, redshift, size and stellar mass, compiled for transient host identification ([Tranin et al. 2026](https://arxiv.org/abs/2508.13267)). The mass is copied onto an alert's best host. See below. |
+| `euclid-dr1-spe` | `Euclid_DR1_SPE` | parquet, joined from IRSA's HATS tables | 23 classification partitions (13 Wide, 10 Deep) | Euclid NISP grism redshifts for galaxies and QSOs, reliable ones only. See below. |
+| `euclid-dr1-phz` | `Euclid_DR1_PHZ` | parquet, from IRSA's HATS mirror | 91 Deep partitions | Euclid photometric redshifts and VIS/NISP fluxes for galaxies, Deep fields only for now. See below. |
 
 ### Pan-STARRS host fallback
 
@@ -237,6 +239,42 @@ the best host as `log_mstar`, in `host_galaxy.best_host` and
 file. In a sample of 20,000 rows, 9 galaxies had two. The lookup is on when
 `host_galaxy.stellar_mass_catalog` names the collection; each production
 `overrides.yaml` sets it to `null` until the catalog is ingested there.
+
+### Euclid DR1
+
+Both come from IRSA's HATS copy of DR1-Foundation in the public
+`nasa-irsa-euclid-dr1` bucket, read with pyarrow rather than `lsdb` because SPE
+joins four tables partitioned differently. Positions are IRSA's
+`ra_from_object_id`/`dec_from_object_id`, decoded from the MER `object_id`, which
+is also `_id`.
+
+**SPE.** Every MER object has an SPE row, so most of the 875 million are noise.
+`Euclid_DR1_SPE` keeps objects with a spectrum (a classification row) classed
+`galaxy` or `qso` whose rank-0 candidate for that class has `spe_z_prob` of at
+least 0.99 (`MIN_Z_PROB` in `euclid_dr1_spe.py`): about 17% of classified Wide
+objects, 3.7 million in the largest partition. Classified objects carry
+`SPE_ERROR_FLAG` 0, so the quality table is not read. The largest chunk peaks
+at about 3 GB of memory. `object_id` encodes the measured position, so a
+source observed in both Deep and Wide has two ids; a Wide object within 0.3" of
+a kept Deep object is dropped (`TWIN_ARCSEC`), keeping the Deep redshift.
+`spe_z_rel` is stored but is not a probability (median 0.03); cut on
+`spe_z_prob`.
+
+**PHZ.** Rows with `phz_flags` 0 that PHZ accepts as a galaxy and not a star,
+with the median, 70% and 90% intervals, both modes, `phz_weight` and the
+unified VIS/Y/J/H fluxes in µJy. The `fluxerr_*_unif` columns are all zero in
+DR1 and are left out. IRSA has not published the Wide photo-z as HATS yet; once
+it has, add it to `SURVEYS` in `euclid_dr1_phz.py` and drop its Deep twins as
+SPE does.
+
+Both are crossmatched within a fixed 4", about 30 kpc at z 1-2. `use_distance`
+is not used: it converts with 1" = z/0.05 kpc, which holds only at low z and
+would give 0.8-1.7" at Euclid's redshifts. Both are off in the production
+overrides until ingested.
+
+`data/filters/lsst_euclid_nuclear.json` is a starting point for nuclear
+transients with a Euclid redshift: LSST alerts within 0.5" of a reliable SPE
+object, annotated with that object.
 
 ### The two Legacy Survey releases
 

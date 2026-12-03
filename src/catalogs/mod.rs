@@ -92,6 +92,8 @@ pub enum Reader {
     TwoSxps,
     FourFgl,
     Regalade,
+    EuclidSpe,
+    EuclidPhz,
 }
 
 /// Where a catalog's files come from, which decides whether BOOM may delete
@@ -368,6 +370,28 @@ pub const CATALOGS: &[CatalogDef] = &[
                       stellar mass, the mass copied onto an alert's best host. One FITS \
                       table, fetched in slices of rows.",
         reader: Reader::Regalade,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "euclid-dr1-spe",
+        collection: "Euclid_DR1_SPE",
+        title: "Euclid DR1 spectroscopic redshifts",
+        description: "Galaxies and QSOs with a reliable NISP grism redshift (rank-0 \
+                      spe_z_prob >= 0.99), Wide Survey and Deep, joined from IRSA's HATS \
+                      tables one classification partition at a time.",
+        reader: Reader::EuclidSpe,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "euclid-dr1-phz",
+        collection: "Euclid_DR1_PHZ",
+        title: "Euclid DR1 photometric redshifts",
+        description: "Photo-z summaries and VIS/NISP fluxes for unflagged galaxies in the \
+                      Euclid Deep Fields, from IRSA's HATS mirror. Wide follows once IRSA \
+                      publishes it.",
+        reader: Reader::EuclidPhz,
         source: Source::Fetched,
         aliases: &[],
     },
@@ -970,6 +994,8 @@ async fn ingest_file(
         Reader::TwoSxps => Ok(arrow::ingest_parquet::<types::TwoSxps>(inserter, path).await?),
         Reader::FourFgl => Ok(arrow::ingest_parquet::<types::FourFgl>(inserter, path).await?),
         Reader::Regalade => Ok(arrow::ingest_parquet::<types::Regalade>(inserter, path).await?),
+        Reader::EuclidSpe => Ok(arrow::ingest_parquet::<types::EuclidSpe>(inserter, path).await?),
+        Reader::EuclidPhz => Ok(arrow::ingest_parquet::<types::EuclidPhz>(inserter, path).await?),
     }
 }
 

@@ -824,6 +824,8 @@ crossmatch:
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Euclid_DR1_SPE: null
+    Euclid_DR1_PHZ: null
   lsst:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -1161,6 +1163,8 @@ crossmatch:
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Euclid_DR1_SPE: null
+    Euclid_DR1_PHZ: null
   decam:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -1498,6 +1502,8 @@ crossmatch:
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Euclid_DR1_SPE: null
+    Euclid_DR1_PHZ: null
   argus: {}
   roman: {}
   winter:
@@ -1827,6 +1833,8 @@ crossmatch:
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Euclid_DR1_SPE: null
+    Euclid_DR1_PHZ: null
     watchlist_wtp:
       radius: 2.75 # 2.75 arcseconds, one WISE pixel
       use_distance: false
@@ -2178,6 +2186,8 @@ crossmatch:
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Euclid_DR1_SPE: null
+    Euclid_DR1_PHZ: null
   fritz:
     Gaia_DR3:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
