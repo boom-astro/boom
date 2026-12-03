@@ -4,8 +4,12 @@ use boom::{
         AlertWorker, ProcessAlertStatus, DECAM_DEC_RANGE, LSST_DEC_RANGE, ZTF_DECAM_XMATCH_RADIUS,
         ZTF_LSST_XMATCH_RADIUS,
     },
-    conf::{get_test_cutout_storage, get_test_db},
-    enrichment::{EnrichmentWorker, EnrichmentWorkerError, ZtfEnrichmentWorker},
+    clickhouse::ClickhouseClient,
+    conf::{get_test_cutout_storage, get_test_db, AppConfig},
+    enrichment::{
+        add_decam_match, attach_photometry, create_ztf_alert_pipeline, fetch_alerts,
+        EnrichmentWorker, EnrichmentWorkerError, ZtfAlertForEnrichment, ZtfEnrichmentWorker,
+    },
     filter::{alert_to_avro_bytes, load_alert_schema, FilterWorker, Origin, ZtfFilterWorker},
     utils::{
         enums::Survey,
@@ -288,6 +292,40 @@ async fn test_process_ztf_alert_xmatch() {
         .unwrap();
     assert_eq!(matches.len(), 1);
     assert_eq!(matches.get(0).unwrap().as_str().unwrap(), &decam_object_id);
+}
+
+#[tokio::test]
+async fn test_enrichment_reads_the_light_curve_from_clickhouse() {
+    let mut alert_worker = ztf_alert_worker().await;
+    let (candid, object_id, _, _, bytes_content) =
+        AlertRandomizer::new_randomized(Survey::Ztf).get().await;
+    let status = alert_worker.process_alert(&bytes_content).await.unwrap();
+    assert_eq!(status, ProcessAlertStatus::Added(candid));
+
+    let db = get_test_db().await;
+    let mut alerts: Vec<ZtfAlertForEnrichment> = fetch_alerts(
+        &[candid],
+        &add_decam_match(create_ztf_alert_pipeline(false)),
+        &db.collection("ZTF_alerts"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0].prv_candidates.is_empty());
+
+    let config = AppConfig::from_path(TEST_CONFIG_FILE).unwrap();
+    let ch = ClickhouseClient::new(&config.clickhouse).unwrap();
+    attach_photometry(&ch, &mut alerts).await.unwrap();
+    let alert = &alerts[0];
+    assert_eq!(alert.object_id, object_id);
+    assert_eq!(alert.prv_candidates.len(), 8);
+    assert_eq!(alert.prv_nondetections.len(), 3);
+    assert_eq!(alert.fp_hists.len(), 10);
+    assert!(alert.prv_candidates.windows(2).all(|w| w[0].jd <= w[1].jd));
+
+    drop_alert_from_collections(candid, &Survey::Ztf)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

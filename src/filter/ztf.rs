@@ -6,7 +6,8 @@ use crate::alert::ZtfCandidate;
 use crate::conf::AppConfig;
 use crate::enrichment::{
     create_ztf_alert_pipeline, deserialize_ztf_alert_lightcurve, deserialize_ztf_forced_lightcurve,
-    fetch_alerts, LsstMatch, ZtfAlertClassifications, ZtfMatch, ZtfPhotometry,
+    fetch_alerts, project_aux_photometry, LsstMatch, ZtfAlertClassifications, ZtfMatch,
+    ZtfPhotometry,
 };
 use crate::filter::{
     add_decam_survey_match, aux_lookup, build_decam_aux_data, build_loaded_filters,
@@ -222,6 +223,7 @@ pub struct ZtfAlertEnriched {
 
 pub fn ztf_results_pipeline() -> Vec<Document> {
     let mut pipeline = create_ztf_alert_pipeline(true);
+    project_aux_photometry(&mut pipeline);
     add_decam_survey_match(&mut pipeline);
     pipeline
 }

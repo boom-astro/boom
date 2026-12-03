@@ -6,8 +6,8 @@ use crate::{
     enrichment::{
         add_decam_match, create_decam_alert_pipeline, create_lsst_alert_pipeline,
         create_ztf_alert_pipeline, decam_alert_properties_without_sso, lsst_alert_properties,
-        ztf_alert_properties_without_sso, DecamAlertForEnrichment, EnrichmentWorkerError,
-        LsstAlertForEnrichment, ZtfAlertForEnrichment,
+        project_aux_photometry, ztf_alert_properties_without_sso, DecamAlertForEnrichment,
+        EnrichmentWorkerError, LsstAlertForEnrichment, ZtfAlertForEnrichment,
     },
     utils::{db::mongify, enums::Survey, lightcurve_fits, lightcurves::Band},
 };
@@ -98,7 +98,11 @@ fn replay(survey: &Survey) -> Result<Replay, SimulationError> {
         Survey::Ztf => Ok(Replay {
             aux_collection: "ZTF_alerts_aux",
             series: &["prv_candidates", "prv_nondetections", "fp_hists"],
-            enrichment_pipeline: add_decam_match(create_ztf_alert_pipeline(false)),
+            enrichment_pipeline: {
+                let mut pipeline = create_ztf_alert_pipeline(false);
+                project_aux_photometry(&mut pipeline);
+                add_decam_match(pipeline)
+            },
         }),
         Survey::Decam => Ok(Replay {
             aux_collection: "DECAM_alerts_aux",

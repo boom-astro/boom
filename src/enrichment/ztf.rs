@@ -1,4 +1,9 @@
 use crate::alert::{Candidate, ZtfCandidate};
+use crate::clickhouse::{
+    photometry::objects_points,
+    schema::{ZTF_FP_HISTS, ZTF_PRV_CANDIDATES, ZTF_PRV_NONDETECTIONS},
+    ClickhouseClient,
+};
 use crate::conf::AppConfig;
 use crate::enrichment::{
     babamul::{Babamul, BabamulZtfAlert},
@@ -321,9 +326,6 @@ pub fn create_ztf_alert_pipeline(include_classifications: bool) -> Vec<Document>
             "$project": {
                 "objectId": 1,
                 "candidate": 1,
-                "prv_candidates": "$aux.prv_candidates",
-                "prv_nondetections": "$aux.prv_nondetections",
-                "fp_hists": "$aux.fp_hists",
                 "host_galaxy": "$aux.host_galaxy",
                 "survey_matches": {
                     "lsst": {
@@ -358,6 +360,44 @@ pub fn create_ztf_alert_pipeline(include_classifications: bool) -> Vec<Document>
     pipeline
 }
 
+/// Projects the light curve off the aux document, for filters and the
+/// simulator, which still read it there.
+pub fn project_aux_photometry(pipeline: &mut [Document]) {
+    let project = pipeline
+        .iter_mut()
+        .find_map(|stage| stage.get_document_mut("$project").ok());
+    if let Some(project) = project {
+        for field in ["prv_candidates", "prv_nondetections", "fp_hists"] {
+            project.insert(field, format!("$aux.{field}"));
+        }
+    }
+}
+
+/// Fills each alert's light curve from ClickHouse, one query per table.
+#[instrument(skip_all, err)]
+pub async fn attach_photometry(
+    ch: &ClickhouseClient,
+    alerts: &mut [ZtfAlertForEnrichment],
+) -> Result<(), EnrichmentWorkerError> {
+    let mut ids: Vec<&str> = alerts.iter().map(|a| a.object_id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let (detections, nondetections, forced) = tokio::try_join!(
+        objects_points::<ZtfAlertPhotometry>(ch, &ZTF_PRV_CANDIDATES, &ids),
+        objects_points::<ZtfAlertPhotometry>(ch, &ZTF_PRV_NONDETECTIONS, &ids),
+        objects_points::<ZtfForcedPhotometry>(ch, &ZTF_FP_HISTS, &ids),
+    )?;
+    for alert in alerts.iter_mut() {
+        let id = alert.object_id.as_str();
+        alert.prv_candidates =
+            convert_photometry(detections.get(id).cloned(), "ZtfAlertPhotometry");
+        alert.prv_nondetections =
+            convert_photometry(nondetections.get(id).cloned(), "ZtfAlertPhotometry");
+        alert.fp_hists = convert_photometry(forced.get(id).cloned(), "ZtfForcedPhotometry");
+    }
+    Ok(())
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, AvroSchema)]
 pub struct ZtfSurveyMatches {
     pub lsst: Option<LsstMatch>,
@@ -388,11 +428,12 @@ pub struct ZtfAlertForEnrichment {
     #[serde(rename = "objectId")]
     pub object_id: String,
     pub candidate: ZtfCandidate,
-    #[serde(deserialize_with = "deserialize_ztf_alert_lightcurve")]
+    /// Filled by [`attach_photometry`] when read for enrichment.
+    #[serde(default, deserialize_with = "deserialize_ztf_alert_lightcurve")]
     pub prv_candidates: Vec<ZtfPhotometry>,
-    #[serde(deserialize_with = "deserialize_ztf_alert_lightcurve")]
+    #[serde(default, deserialize_with = "deserialize_ztf_alert_lightcurve")]
     pub prv_nondetections: Vec<ZtfPhotometry>,
-    #[serde(deserialize_with = "deserialize_ztf_forced_lightcurve")]
+    #[serde(default, deserialize_with = "deserialize_ztf_forced_lightcurve")]
     pub fp_hists: Vec<ZtfPhotometry>,
     #[serde(default)]
     pub host_galaxy: Option<HostGalaxyAssociation>,
@@ -888,6 +929,7 @@ pub struct ZtfEnrichmentWorker {
     sso_baselines: Collection<Document>,
     alert_cutout_storage: CutoutStorage,
     alert_pipeline: Vec<Document>,
+    photometry: ClickhouseClient,
     /// Shared ONNX models (loaded once, shared across all enrichment workers
     /// via Arc). On Linux+`gpu` this also owns the per-device CUDA stream and
     /// villar-pso `GpuContext` so that PSO and ONNX inference share a stream.
@@ -1028,6 +1070,7 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
             sso_baselines,
             alert_cutout_storage,
             alert_pipeline: add_decam_match(create_ztf_alert_pipeline(false)),
+            photometry: ClickhouseClient::new(&config.clickhouse)?,
             models,
             babamul,
             milvus,
@@ -1061,8 +1104,9 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         &mut self,
         candids: &[i64],
     ) -> Result<Vec<String>, EnrichmentWorkerError> {
-        let alerts: Vec<ZtfAlertForEnrichment> =
+        let mut alerts: Vec<ZtfAlertForEnrichment> =
             fetch_alerts(candids, &self.alert_pipeline, &self.alert_collection).await?;
+        attach_photometry(&self.photometry, &mut alerts).await?;
 
         if alerts.len() != candids.len() {
             warn!(
@@ -1365,6 +1409,7 @@ pub struct ZtfSubsetWorker {
     mpc_orbits: Collection<Document>,
     sso_baselines: Collection<Document>,
     alert_pipeline: Vec<Document>,
+    photometry: ClickhouseClient,
     properties: Vec<String>,
     gp_fit: bool,
 }
@@ -1384,6 +1429,7 @@ impl EnrichmentWorker for ZtfSubsetWorker {
             mpc_orbits: db.collection(ORBITS_COLLECTION),
             sso_baselines: db.collection(BASELINES_COLLECTION),
             alert_pipeline: add_decam_match(create_ztf_alert_pipeline(false)),
+            photometry: ClickhouseClient::new(&config.clickhouse)?,
             properties: Vec::new(),
             gp_fit: false,
         })
@@ -1414,8 +1460,9 @@ impl EnrichmentWorker for ZtfSubsetWorker {
         &mut self,
         candids: &[i64],
     ) -> Result<Vec<String>, EnrichmentWorkerError> {
-        let alerts: Vec<ZtfAlertForEnrichment> =
+        let mut alerts: Vec<ZtfAlertForEnrichment> =
             fetch_alerts(candids, &self.alert_pipeline, &self.alert_collection).await?;
+        attach_photometry(&self.photometry, &mut alerts).await?;
         if alerts.is_empty() {
             return Ok(vec![]);
         }

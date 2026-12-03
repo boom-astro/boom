@@ -1,8 +1,10 @@
 //! Alert photometry rows: one per point, keyed by `(objectId, jd)`.
 
 use super::{client::ClickhouseClient, client::ClickhouseError, schema::Table};
-use serde::Serialize;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tracing::warn;
 
 #[derive(Serialize)]
 struct Row<'a, T> {
@@ -77,4 +79,60 @@ pub async fn object_rows(
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?)
+}
+
+#[derive(Deserialize)]
+struct Keyed<T> {
+    #[serde(rename = "objectId")]
+    object_id: String,
+    #[serde(flatten)]
+    point: T,
+}
+
+/// Several objects' rows in `table`, oldest first, keyed by `objectId`.
+/// A row that does not deserialize as `T` is skipped, and the count logged.
+pub async fn objects_points<T: DeserializeOwned>(
+    ch: &ClickhouseClient,
+    table: &Table,
+    object_ids: &[&str],
+) -> Result<HashMap<String, Vec<T>>, ClickhouseError> {
+    let mut points: HashMap<String, Vec<T>> = HashMap::new();
+    if object_ids.is_empty() {
+        return Ok(points);
+    }
+    let oids = array_param(object_ids);
+    let body = ch
+        .query(
+            &format!(
+                "SELECT * FROM {} FINAL WHERE objectId IN {{oids:Array(String)}} \
+                 ORDER BY objectId, jd \
+                 FORMAT JSONEachRow SETTINGS output_format_json_quote_64bit_integers = 0",
+                ch.qualified(table.name)
+            ),
+            &[("oids", oids.as_str())],
+        )
+        .await?;
+    let mut skipped = 0usize;
+    for line in body.lines() {
+        match serde_json::from_str::<Keyed<T>>(line) {
+            Ok(row) => points.entry(row.object_id).or_default().push(row.point),
+            Err(_) => skipped += 1,
+        }
+    }
+    if skipped > 0 {
+        warn!(
+            table = table.name,
+            skipped, "skipped rows that did not deserialize"
+        );
+    }
+    Ok(points)
+}
+
+/// A string array in the text form ClickHouse parses query parameters from.
+fn array_param(values: &[&str]) -> String {
+    let quoted: Vec<String> = values
+        .iter()
+        .map(|v| format!("'{}'", v.replace('\\', "\\\\").replace('\'', "\\'")))
+        .collect();
+    format!("[{}]", quoted.join(","))
 }

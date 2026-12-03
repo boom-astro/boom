@@ -101,6 +101,8 @@ pub enum EnrichmentWorkerError {
     EmptyLightcurve(i64),
     #[error("milvus error")]
     Milvus(#[from] crate::milvus::MilvusError),
+    #[error("clickhouse error")]
+    Clickhouse(#[from] crate::clickhouse::ClickhouseError),
 }
 
 #[async_trait::async_trait]
