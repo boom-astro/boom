@@ -2,9 +2,8 @@
 
 ClickHouse is being evaluated as the store for alert photometry: the
 per-point time series that live as arrays in each survey's Mongo aux
-collection. Nothing reads from or writes to it in the alert pipeline yet.
-The first step is measuring whether it is worth moving, on a sample of real
-objects.
+collection. The ZTF alert worker writes each alert's points to both;
+everything else still reads them from `ZTF_alerts_aux`.
 
 | Mongo (`ZTF_alerts_aux`) | ClickHouse table        |
 | ------------------------ | ----------------------- |

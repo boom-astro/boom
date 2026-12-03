@@ -771,36 +771,27 @@ mod tests {
         assert!(summarize(Vec::new()).is_none());
     }
 
-    /// Every field of an aux document's points has a column: the insert
+    /// Every field the ZTF worker writes to aux has a column: the insert
     /// rejects unknown keys.
     #[tokio::test]
-    async fn loads_an_aux_documents_points() {
-        use crate::alert::ZtfRawAvroAlert;
-        use crate::utils::testing::TEST_CONFIG_FILE;
-        use mongodb::bson::to_document;
+    async fn loads_a_processed_alerts_points() {
+        use crate::alert::AlertWorker;
+        use crate::utils::enums::Survey;
+        use crate::utils::testing::AlertRandomizer;
+        use crate::utils::testing::{ztf_alert_worker, TEST_CONFIG_FILE};
 
-        let bytes = std::fs::read("tests/data/alerts/ztf/2695378462115010012.avro").unwrap();
-        let value = apache_avro::Reader::new(&bytes[..])
-            .unwrap()
-            .next()
+        let mut worker = ztf_alert_worker().await;
+        let (_, object_id, _, _, bytes) = AlertRandomizer::new_randomized(Survey::Ztf).get().await;
+        worker.process_alert(&bytes).await.unwrap();
+
+        let config = crate::conf::load_config(Some(TEST_CONFIG_FILE)).unwrap();
+        let db = config.build_db().await.unwrap();
+        let aux_doc = db
+            .collection::<Document>(AUX_COLLECTION)
+            .find_one(doc! { "_id": &object_id })
+            .await
             .unwrap()
             .unwrap();
-        let alert: ZtfRawAvroAlert = apache_avro::from_value(&value).unwrap();
-        let object_id = alert.object_id.clone();
-        let (detections, nondetections): (Vec<_>, Vec<_>) = alert
-            .prv_candidates
-            .unwrap_or_default()
-            .into_iter()
-            .partition(|p| p.prv_candidate.magpsf.is_some());
-        let docs =
-            |points: Vec<Document>| Bson::Array(points.into_iter().map(Bson::Document).collect());
-        let aux_doc = doc! {
-            "_id": &object_id,
-            "prv_candidates": docs(detections.iter().map(|p| to_document(p).unwrap()).collect()),
-            "prv_nondetections": docs(nondetections.iter().map(|p| to_document(p).unwrap()).collect()),
-            "fp_hists": docs(alert.fp_hists.unwrap_or_default().iter().map(|p| to_document(p).unwrap()).collect()),
-        };
-        let config = crate::conf::load_config(Some(TEST_CONFIG_FILE)).unwrap();
 
         let mut ch_config = config.clickhouse.clone();
         ch_config.database = format!("{}_sample", ch_config.database);

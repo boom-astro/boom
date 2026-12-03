@@ -18,20 +18,6 @@ use futures::TryStreamExt;
 use mongodb::{bson::doc, Collection, Database};
 use regex::Regex;
 use std::collections::HashMap;
-
-/// A ZTF aux document with the photometry arrays it carried before the
-/// arrays moved to ClickHouse; empty for objects first seen since.
-#[derive(serde::Deserialize)]
-struct ZtfAuxWithPhotometry {
-    #[serde(flatten)]
-    object: ZtfObject,
-    #[serde(default)]
-    prv_candidates: Vec<ZtfPrvCandidate>,
-    #[serde(default)]
-    prv_nondetections: Vec<ZtfPrvCandidate>,
-    #[serde(default)]
-    fp_hists: Vec<ZtfForcedPhot>,
-}
 use std::sync::OnceLock;
 use utoipa::ToSchema;
 
@@ -206,7 +192,7 @@ pub async fn get_object(
         Survey::Ztf => {
             let alerts_collection: Collection<EnrichedZtfAlert> =
                 db.collection(&format!("{}_alerts", survey));
-            let aux_collection: Collection<ZtfAuxWithPhotometry> =
+            let aux_collection: Collection<ZtfObject> =
                 db.collection(&format!("{}_alerts_aux", survey));
             let lsst_aux_collection: Collection<LsstObject> =
                 db.collection(&format!("LSST_alerts_aux"));
@@ -286,7 +272,7 @@ pub async fn get_object(
             };
 
             // Get the nearest LsstObject if any. We use a near query on the aux collection
-            let (ra, dec) = aux_entry.object.coordinates.get_radec();
+            let (ra, dec) = aux_entry.coordinates.get_radec();
             let nearest_lsst = match lsst_aux_collection
                 .find_one(doc! {
                     "coordinates.radec_geojson": {
@@ -305,8 +291,7 @@ pub async fn get_object(
                 }
             };
 
-            let tns_photometry =
-                tns_photometry_of(&db, aux_entry.object.cross_matches.as_ref()).await;
+            let tns_photometry = tns_photometry_of(&db, aux_entry.cross_matches.as_ref()).await;
             let survey_matches = ZtfSurveyMatches {
                 lsst: match nearest_lsst {
                     Some(lsst_obj) => {
@@ -352,8 +337,8 @@ pub async fn get_object(
                     .collect(),
                 classifications: newest_alert.classifications,
                 classifications_history,
-                cross_matches: serde_json::json!(aux_entry.object.cross_matches),
-                best_host: best_host_of(aux_entry.object.host_galaxy.as_ref()),
+                cross_matches: serde_json::json!(aux_entry.cross_matches),
+                best_host: best_host_of(aux_entry.host_galaxy.as_ref()),
                 survey_matches,
                 tns_photometry,
             };
@@ -364,7 +349,7 @@ pub async fn get_object(
                 db.collection(&format!("{}_alerts", survey));
             let aux_collection: Collection<LsstObject> =
                 db.collection(&format!("{}_alerts_aux", survey));
-            let ztf_aux_collection: Collection<ZtfAuxWithPhotometry> =
+            let ztf_aux_collection: Collection<ZtfObject> =
                 db.collection(&format!("ZTF_alerts_aux"));
 
             // Get the most recent alert for the object
@@ -444,9 +429,9 @@ pub async fn get_object(
             let survey_matches = LsstSurveyMatches {
                 ztf: match nearest_ztf {
                     Some(ztf_obj) => {
-                        let ztf_radec = ztf_obj.object.coordinates.get_radec();
+                        let ztf_radec = ztf_obj.coordinates.get_radec();
                         Some(ZtfMatch {
-                            object_id: ztf_obj.object.object_id,
+                            object_id: ztf_obj.object_id,
                             ra: ztf_radec.0,
                             dec: ztf_radec.1,
                             // Limit photometry to programid 1 (public ZTF alerts)
@@ -1202,7 +1187,7 @@ async fn fetch_object_photometry(
 
     match survey {
         Survey::Ztf => {
-            let aux: ZtfAuxWithPhotometry = db
+            let aux: ZtfObject = db
                 .collection("ZTF_alerts_aux")
                 .find_one(aux_filter)
                 .await
@@ -1226,7 +1211,7 @@ async fn fetch_object_photometry(
                         .filter(|c| c.fp_hist.programid == 1)
                         .collect::<Vec<_>>(),
                 }),
-                serde_json::json!(aux.object.cross_matches),
+                serde_json::json!(aux.cross_matches),
             ))
         }
         Survey::Lsst => {

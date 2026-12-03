@@ -21,7 +21,7 @@ use crate::{
         spatial::{xmatch, Coordinates},
     },
 };
-use mongodb::bson::{to_document, Bson, Document};
+use mongodb::bson::{to_document, Document};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -227,13 +227,6 @@ async fn match_in(
 
 fn bson_document<T: Serialize>(value: &T) -> Result<Document, AlertError> {
     to_document(value).map_err(|e| invalid(e.to_string()))
-}
-
-fn bson_vec<T: Serialize>(values: &[T]) -> Result<Vec<Bson>, AlertError> {
-    values
-        .iter()
-        .map(|v| bson_document(v).map(Bson::Document))
-        .collect()
 }
 
 fn invalid(message: String) -> AlertError {
@@ -597,6 +590,9 @@ fn simulated_ztf_object(
 
     let aux = ZtfObject {
         object_id: object_id.to_string(),
+        prv_candidates,
+        prv_nondetections,
+        fp_hists,
         cross_matches: Some(surroundings.cross_matches.clone()),
         host_galaxy: surroundings.host_galaxy.clone(),
         aliases: Some(ZtfAliases {
@@ -607,12 +603,10 @@ fn simulated_ztf_object(
         created_at: now,
         updated_at: now,
     };
-    // Filters read the light curve off the aux document they are joined to.
-    let mut aux = bson_document(&aux)?;
-    aux.insert("prv_candidates", bson_vec(&prv_candidates)?);
-    aux.insert("prv_nondetections", bson_vec(&prv_nondetections)?);
-    aux.insert("fp_hists", bson_vec(&fp_hists)?);
-    Ok(SimulatedObject { alerts, aux })
+    Ok(SimulatedObject {
+        alerts,
+        aux: bson_document(&aux)?,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

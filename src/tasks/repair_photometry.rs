@@ -542,8 +542,8 @@ mod tests {
 
     #[test]
     fn timeseries_fields_matches_the_alert_aux_for_update_structs() {
-        // ZTF photometry is in ClickHouse, so its worker has no such struct.
         for survey in [
+            Survey::Ztf,
             Survey::Lsst,
             Survey::Decam,
             Survey::Winter,

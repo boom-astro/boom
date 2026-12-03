@@ -1125,6 +1125,9 @@ mod tests {
             .insert_one(boom::alert::ZtfObject {
                 object_id: ztf_id.clone(),
                 coordinates: Coordinates::new(ztf_ra, ztf_dec),
+                prv_candidates: vec![],
+                prv_nondetections: vec![],
+                fp_hists: vec![],
                 aliases: None,
                 created_at: 0.0,
                 updated_at: 0.0,
@@ -2407,6 +2410,9 @@ mod tests {
         let test_object = boom::alert::ZtfObject {
             object_id: test_object_id.clone(),
             coordinates: Coordinates::new(124.5, -12.3),
+            prv_candidates: vec![],
+            prv_nondetections: vec![],
+            fp_hists: vec![],
             aliases: None,
             host_galaxy: None,
             created_at: 0.0,
@@ -2500,6 +2506,9 @@ mod tests {
             boom::alert::ZtfObject {
                 object_id: format!("ZTF24obj001_{}", unique_suffix),
                 coordinates: Coordinates::new(125.0, -12.0),
+                prv_candidates: vec![],
+                prv_nondetections: vec![],
+                fp_hists: vec![],
                 aliases: None,
                 host_galaxy: None,
                 created_at: 0.0,
@@ -2528,6 +2537,9 @@ mod tests {
             boom::alert::ZtfObject {
                 object_id: format!("ZTF24obj002_{}", unique_suffix),
                 coordinates: Coordinates::new(126.0, -11.5),
+                prv_candidates: vec![],
+                prv_nondetections: vec![],
+                fp_hists: vec![],
                 aliases: None,
                 host_galaxy: None,
                 created_at: 0.0,
@@ -2648,6 +2660,9 @@ mod tests {
             boom::alert::ZtfObject {
                 object_id: format!("ZTF24obj001_{}", unique_suffix),
                 coordinates: Coordinates::new(125.0, -12.0),
+                prv_candidates: vec![],
+                prv_nondetections: vec![],
+                fp_hists: vec![],
                 aliases: None,
                 created_at: 0.0,
                 updated_at: 0.0,
@@ -2657,6 +2672,9 @@ mod tests {
             boom::alert::ZtfObject {
                 object_id: format!("ZTF24obj002_{}", unique_suffix),
                 coordinates: Coordinates::new(126.0, -11.5),
+                prv_candidates: vec![],
+                prv_nondetections: vec![],
+                fp_hists: vec![],
                 aliases: None,
                 created_at: 0.0,
                 updated_at: 0.0,
@@ -6054,6 +6072,9 @@ mod tests {
             .insert_one(boom::alert::ZtfObject {
                 object_id: object_id.to_string(),
                 coordinates: boom::utils::spatial::Coordinates::new(124.5, -12.3),
+                prv_candidates: vec![],
+                prv_nondetections: vec![],
+                fp_hists: vec![],
                 aliases: None,
                 host_galaxy: None,
                 created_at: 0.0,
