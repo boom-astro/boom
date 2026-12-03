@@ -822,6 +822,7 @@ mod projection_tests {
             "ps1_catalog",
             "photometry_match_arcsec",
             "ps1_fallback",
+            "stellar_mass_catalog",
         ];
         for (name, config) in deployment_configs() {
             let Some(block) = config.split("\nhost_galaxy:").nth(1) else {
