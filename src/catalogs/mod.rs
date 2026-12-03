@@ -91,6 +91,7 @@ pub enum Reader {
     FiveXmm,
     TwoSxps,
     FourFgl,
+    Regalade,
     EuclidSpe,
     EuclidPhz,
 }
@@ -358,6 +359,17 @@ pub const CATALOGS: &[CatalogDef] = &[
         description: "Gamma-ray sources from 14 years of Fermi-LAT, with 95% error ellipses, \
                       fluxes, variability and associations. One table, converted from FITS.",
         reader: Reader::FourFgl,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "regalade",
+        collection: "REGALADE_v2",
+        title: "REGALADE v2",
+        description: "71 million galaxies within 2000 Mpc with distance, redshift, size and \
+                      stellar mass, the mass copied onto an alert's best host. One FITS \
+                      table, fetched in slices of rows.",
+        reader: Reader::Regalade,
         source: Source::Fetched,
         aliases: &[],
     },
@@ -981,6 +993,7 @@ async fn ingest_file(
         Reader::FiveXmm => Ok(arrow::ingest_parquet::<types::FiveXmm>(inserter, path).await?),
         Reader::TwoSxps => Ok(arrow::ingest_parquet::<types::TwoSxps>(inserter, path).await?),
         Reader::FourFgl => Ok(arrow::ingest_parquet::<types::FourFgl>(inserter, path).await?),
+        Reader::Regalade => Ok(arrow::ingest_parquet::<types::Regalade>(inserter, path).await?),
         Reader::EuclidSpe => Ok(arrow::ingest_parquet::<types::EuclidSpe>(inserter, path).await?),
         Reader::EuclidPhz => Ok(arrow::ingest_parquet::<types::EuclidPhz>(inserter, path).await?),
     }

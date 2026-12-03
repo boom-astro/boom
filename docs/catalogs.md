@@ -163,6 +163,7 @@ still resolves to the same catalog definition.
 | `5xmm-dr15` | `5XMM_DR15` | parquet, from FITS | 1 | XMM-Newton serendipitous source table, 818,656 unique sources, with fluxes, hardness ratios, variability and CLASSX classifications. 2 GB decompressed, so it is read memory-mapped. |
 | `2sxps` | `2SXPS` | parquet, from FITS | 1 | Swift-XRT point sources, the 146,768 of the clean subset, with count rates, hardness ratios, fluxes and variability probabilities. |
 | `4fgl-dr4` | `4FGL_DR4` | parquet, from FITS | 1 | Fermi-LAT 14-year catalog, 7,195 gamma-ray sources with 95% error ellipses, fluxes, variability and associations. |
+| `regalade` | `REGALADE_v2` | parquet, from slices of one FITS table | 72 slices of 1M rows | 71.5 million galaxies within 2000 Mpc with distance, redshift, size and stellar mass, compiled for transient host identification ([Tranin et al. 2026](https://arxiv.org/abs/2508.13267)). The mass is copied onto an alert's best host. See below. |
 | `euclid-dr1-spe` | `Euclid_DR1_SPE` | parquet, joined from IRSA's HATS tables | 23 classification partitions (13 Wide, 10 Deep) | Euclid NISP grism redshifts for galaxies and QSOs, reliable ones only. See below. |
 | `euclid-dr1-phz` | `Euclid_DR1_PHZ` | parquet, from IRSA's HATS mirror | 91 Deep partitions | Euclid photometric redshifts and VIS/NISP fluxes for galaxies, Deep fields only for now. See below. |
 
@@ -210,6 +211,34 @@ the semi-major axis of the 95% ellipse, a circle that contains the ellipse; the
 ellipse itself (`Conf_95_SemiMajor`, `Conf_95_SemiMinor`, `Conf_95_PosAng`, in
 degrees) is projected so a filter can test containment. The 90 4FGL sources
 without an ellipse, 81 of them extended, are never matched.
+
+### REGALADE
+
+REGALADE v2 is published as a single 11.6 GB FITS table on Google Drive, linked
+from [htranin/regalade](https://github.com/htranin/regalade). Drive serves byte
+ranges, so a chunk is a slice of a million rows fetched on its own and given a
+FITS header of its own; nothing ever holds the whole file. A deployment can
+fetch its own copy of the same file instead by setting `BOOM_REGALADE_URL`.
+
+Names are not unique: residual duplicates of one galaxy, with different
+distances, are both kept. `_id` is therefore the row's position in the file,
+which is only meaningful for that file, so the downloader pins the table's
+`DATE-HDU` and fails the ingest if the file has been replaced. A new release
+goes in a new collection.
+
+Only what host association needs is stored: `ra`/`dec`, the recommended
+distance `D` (Mpc) and redshift `z`, `ref_z_in` (the redshift's input catalog),
+`R1` (the ellipse's semi-major axis in arcseconds) and `logM`, log10 of the
+stellar mass computed at `D`.
+
+REGALADE is not in the alert crossmatch. Host association copies `logM` onto
+the best host as `log_mstar`, in `host_galaxy.best_host` and
+`properties.best_host`, from the rows within 2" of the host's center
+(`host_galaxy.stellar_mass_match_arcsec`). Of those rows it takes the one whose
+`z` is closest to the host's redshift, then the nearest, then the first in the
+file. In a sample of 20,000 rows, 9 galaxies had two. The lookup is on when
+`host_galaxy.stellar_mass_catalog` names the collection; each production
+`overrides.yaml` sets it to `null` until the catalog is ingested there.
 
 ### Euclid DR1
 

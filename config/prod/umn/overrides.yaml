@@ -21,6 +21,7 @@ kafka:
       server: "vm051.bridges2.psc.edu:9093"
 
 host_galaxy:
+  stellar_mass_catalog: null
   ps1_fallback: {}
 
 workers:

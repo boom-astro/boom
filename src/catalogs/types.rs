@@ -1841,6 +1841,71 @@ impl super::arrow::FromRecordBatch for FourFgl {
 impl HasCoordinates for FourFgl {}
 
 // ---------------------------------------------------------------------------
+// REGALADE v2 -- parquet, converted from slices of the published FITS table
+// ---------------------------------------------------------------------------
+
+/// One galaxy of REGALADE v2 (Tranin et al. 2026), as host association reads
+/// it: `D` in Mpc and `R1`, the ellipse's semi-major axis, in arcseconds.
+///
+/// `_id` is the row's position in `regalade_v2.fits`. Some galaxies have two
+/// rows with different distances, and so different masses; both are kept.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Regalade {
+    #[serde(rename(serialize = "_id"))]
+    pub row: i64,
+    pub ra: f64,
+    pub dec: f64,
+    #[serde(rename(serialize = "D"))]
+    pub dist_mpc: Option<f64>,
+    pub z: Option<f64>,
+    /// Input catalog the redshift came from.
+    pub ref_z_in: Option<i64>,
+    #[serde(rename(serialize = "R1"))]
+    pub r1: Option<f64>,
+    /// log10 of the stellar mass in solar masses, computed at `D`.
+    #[serde(rename(serialize = "logM"))]
+    pub log_mstar: Option<f64>,
+}
+
+impl super::arrow::FromRecordBatch for Regalade {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column};
+
+        let row = i64_column(batch, "row")?;
+        let ra = f64_column(batch, "gal_ra")?;
+        let dec = f64_column(batch, "gal_dec")?;
+        let dist_mpc = f64_column(batch, "D")?;
+        let z = f64_column(batch, "z")?;
+        let ref_z_in = i64_column(batch, "ref_z_in")?;
+        let r1 = f64_column(batch, "R1")?;
+        let log_mstar = f64_column(batch, "logM")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(row), Some(ra), Some(dec)) = (row[i], ra[i], dec[i]) else {
+                continue;
+            };
+            rows.push(Regalade {
+                row,
+                ra,
+                dec,
+                dist_mpc: dist_mpc[i],
+                z: z[i],
+                ref_z_in: ref_z_in[i],
+                r1: r1[i],
+                log_mstar: log_mstar[i],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for Regalade {}
+
+// ---------------------------------------------------------------------------
 // Euclid DR1 -- parquet, joined and filtered by boompy from IRSA's HATS tables
 // ---------------------------------------------------------------------------
 
@@ -2675,5 +2740,42 @@ mod tests {
             "these record types do not serialize an _id, so a resumed ingest \
              would duplicate every row: {missing:?}"
         );
+    }
+
+    #[test]
+    fn regalade_reads_the_column_types_the_fits_conversion_writes() {
+        use ::arrow::array::{ArrayRef, Float32Array, Int32Array, Int64Array, RecordBatch};
+        use ::arrow::datatypes::{DataType, Field, Schema};
+        use std::sync::Arc;
+
+        use crate::catalogs::arrow::FromRecordBatch;
+
+        let mut fields = vec![
+            Field::new("row", DataType::Int64, false),
+            Field::new("ref_z_in", DataType::Int32, false),
+        ];
+        let mut columns: Vec<ArrayRef> = vec![
+            Arc::new(Int64Array::from(vec![71_480_000, 71_480_001])),
+            Arc::new(Int32Array::from(vec![4, 15])),
+        ];
+        for name in ["gal_ra", "gal_dec", "D", "z", "R1", "logM"] {
+            fields.push(Field::new(name, DataType::Float32, true));
+            // FITS has no null, so a missing stellar mass arrives as NaN.
+            let missing = if name == "logM" { f32::NAN } else { 2.5 };
+            columns.push(Arc::new(Float32Array::from(vec![missing, 2.5])));
+        }
+        let batch =
+            RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).expect("valid batch");
+
+        let rows = Regalade::from_batch(&batch).expect("every column is present");
+        assert_eq!(rows.len(), 2, "both rows of a duplicate are kept");
+        let doc = mongodb::bson::to_document(&rows[0]).expect("serializes");
+        assert_eq!(doc.get_i64("_id").unwrap(), 71_480_000);
+        assert_eq!(doc.get_f64("ra").unwrap(), 2.5);
+        assert_eq!(doc.get_f64("D").unwrap(), 2.5);
+        assert_eq!(doc.get_f64("R1").unwrap(), 2.5);
+        assert_eq!(doc.get_i64("ref_z_in").unwrap(), 4);
+        assert!(!doc.contains_key("logM"));
+        assert!(!doc.contains_key("row") && !doc.contains_key("gal_ra"));
     }
 }

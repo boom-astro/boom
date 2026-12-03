@@ -355,7 +355,8 @@ flowchart TD
 Every ZTF and LSST alert carries its best host in `properties.best_host` (null
 when there is none). The summary includes host coordinates, association
 `posterior`, `sep_arcsec`, and `d_dlr`, the separation in units of the galaxy's
-directional light radius. Only NED-LVS hosts have a `dist_mpc`.
+directional light radius. Only NED-LVS hosts have a `dist_mpc`. `log_mstar` is
+the host's stellar mass, log10 in solar masses, where REGALADE lists the galaxy.
 
 For 4MOST target selection, inspect `best_host.z`, `z_err`, `z_type`,
 `z_catalog` and `z_source_id`. A positive `z` with

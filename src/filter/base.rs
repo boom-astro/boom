@@ -1516,6 +1516,7 @@ mod tests {
             z_source_id: None,
             dist_mpc: Some(40.0),
             dist_mpc_method: Some("zIndependent".to_string()),
+            log_mstar: None,
             a_arcsec: 60.0,
             b_arcsec: 50.0,
             pa_deg: 10.0,

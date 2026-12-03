@@ -18,6 +18,7 @@ linker:
   fast_live_every_minutes: 60
 
 host_galaxy:
+  stellar_mass_catalog: null
   ps1_fallback: {}
 
 workers:
