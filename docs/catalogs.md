@@ -163,6 +163,7 @@ still resolves to the same catalog definition.
 | `5xmm-dr15` | `5XMM_DR15` | parquet, from FITS | 1 | XMM-Newton serendipitous source table, 818,656 unique sources, with fluxes, hardness ratios, variability and CLASSX classifications. 2 GB decompressed, so it is read memory-mapped. |
 | `2sxps` | `2SXPS` | parquet, from FITS | 1 | Swift-XRT point sources, the 146,768 of the clean subset, with count rates, hardness ratios, fluxes and variability probabilities. |
 | `4fgl-dr4` | `4FGL_DR4` | parquet, from FITS | 1 | Fermi-LAT 14-year catalog, 7,195 gamma-ray sources with 95% error ellipses, fluxes, variability and associations. |
+| `scope` | `SCoPe` | parquet, from CSVs in zips | 24 RA-hour archives | ZTF Source Classification Project (SCoPe) DNN and XGBoost classifications across 44 variability classes for ~1.43 billion light curves in 635 ZTF fields ([Zenodo 18894536](https://zenodo.org/records/18894536)). Each field CSV is streamed out of its archive into parquet without writing the uncompressed CSV to disk. |
 
 ### Pan-STARRS host fallback
 

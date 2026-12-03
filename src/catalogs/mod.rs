@@ -91,6 +91,8 @@ pub enum Reader {
     FiveXmm,
     TwoSxps,
     FourFgl,
+    /// ZTF SCoPe variable-source classifications, converted from Zenodo CSV zips.
+    Scope,
 }
 
 /// Where a catalog's files come from, which decides whether BOOM may delete
@@ -356,6 +358,17 @@ pub const CATALOGS: &[CatalogDef] = &[
         description: "Gamma-ray sources from 14 years of Fermi-LAT, with 95% error ellipses, \
                       fluxes, variability and associations. One table, converted from FITS.",
         reader: Reader::FourFgl,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "scope",
+        collection: "SCoPe",
+        title: "ZTF SCoPe",
+        description: "DNN and XGBoost variable-source classifications across 44 classes for \
+                      ZTF light curves in 635 fields (Zenodo record 18894536), published as \
+                      24 RA-hour CSV zip archives.",
+        reader: Reader::Scope,
         source: Source::Fetched,
         aliases: &[],
     },
@@ -957,6 +970,7 @@ async fn ingest_file(
         Reader::FiveXmm => Ok(arrow::ingest_parquet::<types::FiveXmm>(inserter, path).await?),
         Reader::TwoSxps => Ok(arrow::ingest_parquet::<types::TwoSxps>(inserter, path).await?),
         Reader::FourFgl => Ok(arrow::ingest_parquet::<types::FourFgl>(inserter, path).await?),
+        Reader::Scope => Ok(arrow::ingest_parquet::<types::Scope>(inserter, path).await?),
     }
 }
 
