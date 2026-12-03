@@ -10,6 +10,8 @@ pub enum ClickhouseError {
     Request(#[from] reqwest::Error),
     #[error("invalid clickhouse url: {0}")]
     Url(#[from] url::ParseError),
+    #[error("could not encode clickhouse rows: {0}")]
+    Encode(#[from] serde_json::Error),
     #[error("clickhouse returned {status}: {body}")]
     Server {
         status: reqwest::StatusCode,
@@ -86,6 +88,28 @@ impl ClickhouseClient {
                 // A key with no column is an error, so a field missing from the
                 // schema cannot be dropped silently.
                 ("input_format_skip_unknown_fields", "0"),
+            ],
+            rows,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Inserts like [`Self::insert_json_rows`], for many small concurrent
+    /// writers: the server batches them, and this returns once the batch is
+    /// written, so a read that follows sees the rows.
+    pub async fn insert_json_rows_batched(
+        &self,
+        table: &str,
+        rows: Vec<u8>,
+    ) -> Result<(), ClickhouseError> {
+        let query = format!("INSERT INTO {} FORMAT JSONEachRow", self.qualified(table));
+        self.post(
+            &[
+                ("query", query.as_str()),
+                ("input_format_skip_unknown_fields", "0"),
+                ("async_insert", "1"),
+                ("wait_for_async_insert", "1"),
             ],
             rows,
         )

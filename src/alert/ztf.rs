@@ -1,12 +1,19 @@
 use crate::{
     alert::{
         base::{AlertError, AlertWorker, AlertWorkerError, ProcessAlertStatus, SchemaCache},
-        decam, lsst, LightcurveJdOnly, TimeSeries,
+        decam, lsst, TimeSeries,
+    },
+    clickhouse::{
+        photometry,
+        schema::{
+            ensure_tables, ZTF_FP_HISTS, ZTF_PRV_CANDIDATES, ZTF_PRV_NONDETECTIONS, ZTF_TABLES,
+        },
+        ClickhouseClient,
     },
     conf::{self, AppConfig},
     utils::{
         cutouts::CutoutStorage,
-        db::{mongify_vec, update_timeseries_op},
+        db::mongify,
         enums::Survey,
         host::{self, HostGalaxyAssociation, HostGalaxyConfig},
         lightcurves::{diffmaglim2fluxerr, flux2mag, mag2flux, Band, SNT, ZTF_ZP},
@@ -22,7 +29,7 @@ use mongodb::bson::{doc, Document};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_with::{serde_as, skip_serializing_none};
 use std::{collections::HashMap, ops::RangeInclusive};
-use tracing::{debug, error, instrument, warn};
+use tracing::{instrument, warn};
 use utoipa::ToSchema;
 
 pub const STREAM_NAME: &str = "ZTF";
@@ -862,14 +869,11 @@ pub struct ZtfAliases {
     pub decam: Vec<String>,
 }
 
+/// An object's aux document. Its photometry is in ClickHouse; see docs/clickhouse.md.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ZtfObject {
     #[serde(rename = "_id")]
     pub object_id: String,
-    pub prv_candidates: Vec<ZtfPrvCandidate>,
-    #[serde(default)]
-    pub prv_nondetections: Vec<ZtfPrvCandidate>,
-    pub fp_hists: Vec<ZtfForcedPhot>,
     pub cross_matches: Option<HashMap<String, Vec<Document>>>,
     /// `None` when host association is disabled in the config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -892,17 +896,6 @@ pub struct ZtfAlert {
     pub updated_at: f64,
 }
 
-#[derive(Deserialize, Serialize)]
-struct AlertAuxForUpdate {
-    #[serde(default)]
-    pub prv_candidates: Vec<LightcurveJdOnly>,
-    #[serde(default)]
-    pub prv_nondetections: Vec<LightcurveJdOnly>,
-    #[serde(default)]
-    pub fp_hists: Vec<LightcurveJdOnly>,
-    pub version: Option<i32>,
-}
-
 pub struct ZtfAlertWorker {
     xmatch_configs: Vec<conf::CatalogXmatchConfig>,
     host_galaxy_config: HostGalaxyConfig,
@@ -910,7 +903,7 @@ pub struct ZtfAlertWorker {
     alert_collection: mongodb::Collection<ZtfAlert>,
     alert_aux_collection: mongodb::Collection<ZtfObject>,
     alert_cutout_storage: CutoutStorage,
-    alert_aux_collection_update: mongodb::Collection<AlertAuxForUpdate>,
+    photometry: ClickhouseClient,
     schema_cache: SchemaCache,
     lsst_alert_aux_collection: mongodb::Collection<Document>,
     decam_alert_aux_collection: mongodb::Collection<Document>,
@@ -958,116 +951,33 @@ impl ZtfAlertWorker {
         })
     }
 
-    async fn get_existing_aux(
+    /// Refreshes an existing aux document; false if there is none.
+    async fn touch_aux(
         &self,
         object_id: &str,
-    ) -> Result<Option<AlertAuxForUpdate>, AlertError> {
+        survey_matches: &Option<ZtfAliases>,
+        now: f64,
+    ) -> Result<bool, AlertError> {
         let result = self
-            .alert_aux_collection_update
-            .find_one(doc! { "_id": object_id })
-            .projection(
-                doc! { "prv_candidates.jd": 1, "prv_nondetections.jd": 1, "fp_hists.jd": 1, "version": 1 },
+            .alert_aux_collection
+            .update_one(
+                doc! { "_id": object_id },
+                doc! {
+                    "$set": { "aliases": mongify(survey_matches), "updated_at": now },
+                    "$inc": { "version": 1 },
+                },
             )
             .await
             .inspect_err(as_error!())?;
-        Ok(result)
+        Ok(result.matched_count > 0)
     }
 
-    #[instrument(
-        skip(self, prv_candidates, prv_nondetections, fp_hists, survey_matches),
-        err
-    )]
-    async fn update_aux_fallback(
-        &mut self,
-        object_id: &str,
-        prv_candidates: &Vec<ZtfPrvCandidate>,
-        prv_nondetections: &Vec<ZtfPrvCandidate>,
-        fp_hists: &Vec<ZtfForcedPhot>,
-        survey_matches: &Option<ZtfAliases>,
-        now: f64,
-    ) -> Result<(), AlertError> {
-        Self::db_only_aux_update(
-            object_id,
-            doc! {
-                "prv_candidates": update_timeseries_op("prv_candidates", "jd", &mongify_vec(prv_candidates)),
-                "prv_nondetections": update_timeseries_op("prv_nondetections", "jd", &mongify_vec(prv_nondetections)),
-                "fp_hists": update_timeseries_op("fp_hists", "jd", &mongify_vec(fp_hists)),
-            },
-            survey_matches,
-            now,
-            &self.alert_aux_collection,
-        )
-        .await
-    }
-
-    #[instrument(skip(
-        self,
-        prv_candidates,
-        prv_nondetections,
-        fp_hists,
-        survey_matches,
-        existing_alert_aux
-    ))]
-    async fn update_aux_inner(
-        &mut self,
-        object_id: &str,
-        prv_candidates: &Vec<ZtfPrvCandidate>,
-        prv_nondetections: &Vec<ZtfPrvCandidate>,
-        fp_hists: &Vec<ZtfForcedPhot>,
-        survey_matches: &Option<ZtfAliases>,
-        now: f64,
-        existing_alert_aux: &AlertAuxForUpdate,
-    ) -> Result<(), AlertError> {
-        let current_version = existing_alert_aux.version;
-
-        let prepared_prv_candidates = ZtfPrvCandidate::prepare_timeseries_update(
-            prv_candidates,
-            &existing_alert_aux.prv_candidates,
-            "prv_candidates",
-        )?;
-
-        let prepared_prv_nondetections = ZtfPrvCandidate::prepare_timeseries_update(
-            prv_nondetections,
-            &existing_alert_aux.prv_nondetections,
-            "prv_nondetections",
-        )?;
-
-        let prepared_fp_hists = ZtfForcedPhot::prepare_timeseries_update(
-            fp_hists,
-            &existing_alert_aux.fp_hists,
-            "fp_hists",
-        )?;
-
-        let mut push_updates = Document::new();
-        Self::add_to_push_aux_update(&mut push_updates, "prv_candidates", prepared_prv_candidates);
-        Self::add_to_push_aux_update(
-            &mut push_updates,
-            "prv_nondetections",
-            prepared_prv_nondetections,
-        );
-        Self::add_to_push_aux_update(&mut push_updates, "fp_hists", prepared_fp_hists);
-
-        Self::finalize_aux_update(
-            object_id,
-            push_updates,
-            survey_matches,
-            current_version,
-            now,
-            &self.alert_aux_collection,
-            Document::new(),
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub async fn upsert_aux(
         &mut self,
         object_id: &str,
         ra: f64,
         dec: f64,
-        prv_candidates: Vec<ZtfPrvCandidate>,
-        prv_nondetections: Vec<ZtfPrvCandidate>,
-        fp_hists: Vec<ZtfForcedPhot>,
+        is_sso: bool,
         now: f64,
     ) -> Result<(), AlertError> {
         let survey_matches = Some(
@@ -1075,9 +985,6 @@ impl ZtfAlertWorker {
                 .await
                 .inspect_err(as_error!())?,
         );
-        let is_sso = prv_candidates
-            .last()
-            .is_some_and(|p| p.prv_candidate.ssnamenr.is_some());
         if let Some(id) = survey_matches
             .as_ref()
             .and_then(|a| a.lsst.first())
@@ -1094,20 +1001,7 @@ impl ZtfAlertWorker {
             .inspect_err(as_error!())?;
         }
 
-        let existing_alert_aux = self.get_existing_aux(object_id).await?;
-
-        if let Some(existing) = existing_alert_aux {
-            self.update_aux(
-                object_id,
-                &prv_candidates,
-                &prv_nondetections,
-                &fp_hists,
-                &survey_matches,
-                now,
-                &existing,
-            )
-            .await
-            .inspect_err(as_error!())?;
+        if self.touch_aux(object_id, &survey_matches, now).await? {
             return Ok(());
         }
 
@@ -1133,9 +1027,6 @@ impl ZtfAlertWorker {
         .await;
         let obj = ZtfObject {
             object_id: object_id.to_string(),
-            prv_candidates,
-            prv_nondetections,
-            fp_hists,
             cross_matches: Some(xmatches),
             host_galaxy,
             aliases: survey_matches,
@@ -1143,70 +1034,51 @@ impl ZtfAlertWorker {
             created_at: now,
             updated_at: now,
         };
-        let result = self.insert_aux(&obj, &self.alert_aux_collection).await;
-        if let Err(AlertError::AlertAuxExists) = result {
-            debug!(
-                "Alert aux document for object_id {} already exists. Using fallback update.",
-                object_id
-            );
-            self.update_aux_fallback(
-                object_id,
-                &obj.prv_candidates,
-                &obj.prv_nondetections,
-                &obj.fp_hists,
-                &obj.aliases,
-                now,
-            )
-            .await
-            .inspect_err(as_error!())?;
-        } else {
-            result.inspect_err(as_error!())?;
+        match self.insert_aux(&obj, &self.alert_aux_collection).await {
+            // Another worker inserted it first.
+            Err(AlertError::AlertAuxExists) => {
+                self.touch_aux(object_id, &obj.aliases, now).await?;
+            }
+            result => result.inspect_err(as_error!())?,
         }
         Ok(())
     }
 
-    async fn update_aux(
-        &mut self,
+    /// Writes the alert's points to ClickHouse, where repeats of a point
+    /// collapse onto its earliest copy.
+    pub async fn insert_photometry(
+        &self,
         object_id: &str,
-        prv_candidates: &Vec<ZtfPrvCandidate>,
-        prv_nondetections: &Vec<ZtfPrvCandidate>,
-        fp_hists: &Vec<ZtfForcedPhot>,
-        survey_matches: &Option<ZtfAliases>,
-        now: f64,
-        existing_alert_aux: &AlertAuxForUpdate,
+        prv_candidates: &[ZtfPrvCandidate],
+        prv_nondetections: &[ZtfPrvCandidate],
+        fp_hists: &[ZtfForcedPhot],
     ) -> Result<(), AlertError> {
-        match self
-            .update_aux_inner(
+        let version = photometry::version_now();
+        futures::try_join!(
+            photometry::insert_points(
+                &self.photometry,
+                &ZTF_PRV_CANDIDATES,
                 object_id,
-                prv_candidates,
-                prv_nondetections,
-                fp_hists,
-                survey_matches,
-                now,
-                existing_alert_aux,
-            )
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                // if we get a concurrent modification error or an error preparing the lightcurves update,
-                // we fallback to a full in-DB update, safe against concurrency and "self-healing", but less efficient
-                match &e {
-                    AlertError::ConcurrentAuxUpdate(_) => debug!(error = %e),
-                    AlertError::InvalidTimeseriesInput(_) => warn!(error = %e),
-                    _ => error!(error = %e),
-                }
-                self.update_aux_fallback(
-                    object_id,
-                    prv_candidates,
-                    prv_nondetections,
-                    fp_hists,
-                    survey_matches,
-                    now,
-                )
-                .await
-            }
-        }
+                version,
+                prv_candidates
+            ),
+            photometry::insert_points(
+                &self.photometry,
+                &ZTF_PRV_NONDETECTIONS,
+                object_id,
+                version,
+                prv_nondetections
+            ),
+            photometry::insert_points(
+                &self.photometry,
+                &ZTF_FP_HISTS,
+                object_id,
+                version,
+                fp_hists
+            ),
+        )
+        .inspect_err(as_error!())?;
+        Ok(())
     }
 }
 
@@ -1238,7 +1110,11 @@ impl AlertWorker for ZtfAlertWorker {
             .build_cutout_storage(&Survey::Ztf)
             .await
             .inspect_err(as_error!("failed to create cutout storage"))?;
-        let alert_aux_collection_update = db.collection(&ALERT_AUX_COLLECTION);
+        let photometry = ClickhouseClient::new(&config.clickhouse)
+            .inspect_err(as_error!("failed to create clickhouse client"))?;
+        ensure_tables(&photometry, &ZTF_TABLES)
+            .await
+            .inspect_err(as_error!("failed to create clickhouse tables"))?;
 
         let lsst_alert_aux_collection: mongodb::Collection<Document> =
             db.collection(&lsst::ALERT_AUX_COLLECTION);
@@ -1256,7 +1132,7 @@ impl AlertWorker for ZtfAlertWorker {
             schema_cache: SchemaCache::default(),
             lsst_alert_aux_collection,
             decam_alert_aux_collection,
-            alert_aux_collection_update,
+            photometry,
         };
         Ok(worker)
     }
@@ -1318,16 +1194,12 @@ impl AlertWorker for ZtfAlertWorker {
             return Ok(ProcessAlertStatus::Exists(candid));
         }
 
-        self.upsert_aux(
-            &object_id,
-            ra,
-            dec,
-            prv_candidates,
-            prv_nondetections,
-            fp_hists,
-            now,
-        )
-        .await?;
+        let is_sso = prv_candidates
+            .last()
+            .is_some_and(|p| p.prv_candidate.ssnamenr.is_some());
+        self.upsert_aux(&object_id, ra, dec, is_sso, now).await?;
+        self.insert_photometry(&object_id, &prv_candidates, &prv_nondetections, &fp_hists)
+            .await?;
 
         self.format_and_insert_cutouts(
             candid,
@@ -1356,10 +1228,7 @@ mod tests {
     use crate::alert::base::get_schema_and_startidx;
     use crate::utils::{
         enums::Survey,
-        testing::{
-            assert_update_aux_branches_and_fallback, drop_alert_from_collections, ztf_alert_worker,
-            AlertRandomizer, AuxBranchSnapshot, AuxUpdateBranchTestAdapter,
-        },
+        testing::{drop_alert_from_collections, ztf_alert_worker, AlertRandomizer},
     };
     use apache_avro::{from_value, types::Value, Reader};
 
@@ -1391,50 +1260,6 @@ mod tests {
         *value = Value::Union(1, Box::new(Value::Float(corrupt)));
     }
 
-    struct ZtfPrvLightcurveGen {
-        template: ZtfPrvCandidate,
-        next_candid: i64,
-    }
-
-    impl ZtfPrvLightcurveGen {
-        fn new(template: ZtfPrvCandidate, first_candid: i64) -> Self {
-            Self {
-                template,
-                next_candid: first_candid,
-            }
-        }
-
-        fn at_jd(&mut self, jd: f64) -> ZtfPrvCandidate {
-            let mut candidate = self.template.clone();
-            candidate.prv_candidate.jd = jd;
-            candidate.prv_candidate.candid = Some(self.next_candid);
-            self.next_candid += 1;
-            candidate
-        }
-    }
-
-    struct ZtfFpLightcurveGen {
-        template: ZtfForcedPhot,
-        next_pid: i64,
-    }
-
-    impl ZtfFpLightcurveGen {
-        fn new(template: ZtfForcedPhot, first_pid: i64) -> Self {
-            Self {
-                template,
-                next_pid: first_pid,
-            }
-        }
-
-        fn at_jd(&mut self, jd: f64) -> ZtfForcedPhot {
-            let mut fp = self.template.clone();
-            fp.fp_hist.jd = jd;
-            fp.fp_hist.pid = self.next_pid;
-            self.next_pid += 1;
-            fp
-        }
-    }
-
     async fn seed_ztf_alert(worker: &mut ZtfAlertWorker) -> (i64, String, ZtfRawAvroAlert) {
         let (candid, object_id, _ra, _dec, bytes_content) =
             AlertRandomizer::new_randomized(Survey::Ztf).get().await;
@@ -1447,159 +1272,6 @@ mod tests {
         let status = worker.process_alert(&bytes_content).await.unwrap();
         assert_eq!(status, ProcessAlertStatus::Added(candid));
         (candid, object_id, parsed_alert)
-    }
-
-    async fn load_aux(worker: &ZtfAlertWorker, object_id: &str) -> AlertAuxForUpdate {
-        worker.get_existing_aux(object_id).await.unwrap().unwrap()
-    }
-
-    async fn set_aux_fields(worker: &ZtfAlertWorker, object_id: &str, set_doc: Document) {
-        worker
-            .alert_aux_collection
-            .update_one(doc! { "_id": object_id }, doc! { "$set": set_doc })
-            .await
-            .unwrap();
-    }
-
-    async fn apply_update(
-        worker: &mut ZtfAlertWorker,
-        object_id: &str,
-        prv_candidates: Vec<ZtfPrvCandidate>,
-        prv_nondetections: Vec<ZtfPrvCandidate>,
-        fp_hists: Vec<ZtfForcedPhot>,
-        survey_matches: &Option<ZtfAliases>,
-        existing_aux: &AlertAuxForUpdate,
-    ) {
-        worker
-            .update_aux(
-                object_id,
-                &prv_candidates,
-                &prv_nondetections,
-                &fp_hists,
-                survey_matches,
-                Time::now().to_jd(),
-                existing_aux,
-            )
-            .await
-            .unwrap();
-    }
-
-    struct ZtfAuxBranchAdapter {
-        det_gen: ZtfPrvLightcurveGen,
-        nondet_gen: ZtfPrvLightcurveGen,
-        fp_gen: ZtfFpLightcurveGen,
-    }
-
-    #[async_trait::async_trait]
-    impl AuxUpdateBranchTestAdapter for ZtfAuxBranchAdapter {
-        type Worker = ZtfAlertWorker;
-        type ExistingAux = AlertAuxForUpdate;
-        type SurveyMatches = Option<ZtfAliases>;
-        type Updates = (
-            Vec<ZtfPrvCandidate>,
-            Vec<ZtfPrvCandidate>,
-            Vec<ZtfForcedPhot>,
-        );
-
-        async fn load_existing(&self, worker: &Self::Worker, object_id: &str) -> Self::ExistingAux {
-            load_aux(worker, object_id).await
-        }
-
-        fn snapshot(&self, existing_aux: &Self::ExistingAux) -> AuxBranchSnapshot {
-            AuxBranchSnapshot {
-                series: vec![
-                    existing_aux.prv_candidates.clone(),
-                    existing_aux.prv_nondetections.clone(),
-                    existing_aux.fp_hists.clone(),
-                ],
-                version: existing_aux.version,
-            }
-        }
-
-        fn survey_matches(&self) -> Self::SurveyMatches {
-            Some(ZtfAliases::default())
-        }
-
-        fn empty_updates(&self) -> Self::Updates {
-            (vec![], vec![], vec![])
-        }
-
-        fn updates_at_jds(&mut self, jds: &[f64]) -> Self::Updates {
-            assert_eq!(jds.len(), 3);
-            (
-                vec![self.det_gen.at_jd(jds[0])],
-                vec![self.nondet_gen.at_jd(jds[1])],
-                vec![self.fp_gen.at_jd(jds[2])],
-            )
-        }
-
-        async fn inject_corrupted_existing(&self, worker: &Self::Worker, object_id: &str) {
-            set_aux_fields(
-                worker,
-                object_id,
-                doc! {
-                    "prv_candidates": vec![
-                        doc! { "jd": 2.0 },
-                        doc! { "jd": 1.0 },
-                        doc! { "jd": 1.0 },
-                    ],
-                    "prv_nondetections": vec![
-                        doc! { "jd": 4.0 },
-                        doc! { "jd": 3.0 },
-                        doc! { "jd": 3.0 },
-                    ],
-                    "fp_hists": vec![
-                        doc! { "jd": 6.0 },
-                        doc! { "jd": 5.0 },
-                        doc! { "jd": 5.0 },
-                    ],
-                },
-            )
-            .await;
-        }
-
-        fn expected_repaired_jds(&self) -> Vec<Vec<f64>> {
-            vec![vec![1.0, 2.0], vec![3.0, 4.0], vec![5.0, 6.0]]
-        }
-
-        async fn inject_non_finite_existing(&self, worker: &Self::Worker, object_id: &str) {
-            set_aux_fields(
-                worker,
-                object_id,
-                doc! {
-                    "prv_candidates": vec![
-                        doc! { "jd": f64::NAN },
-                        doc! { "jd": 1.0 },
-                    ],
-                },
-            )
-            .await;
-        }
-
-        fn expected_non_finite_repaired_jds(&self) -> Vec<Vec<f64>> {
-            vec![vec![1.0], vec![3.0, 4.0], vec![5.0, 6.0]]
-        }
-
-        async fn apply_update(
-            &self,
-            worker: &mut Self::Worker,
-            object_id: &str,
-            updates: Self::Updates,
-            survey_matches: &Self::SurveyMatches,
-            existing_aux: &Self::ExistingAux,
-        ) {
-            let (prv_candidates, prv_nondetections, fp_hists) = updates;
-            apply_update(
-                worker,
-                object_id,
-                prv_candidates,
-                prv_nondetections,
-                fp_hists,
-                survey_matches,
-                existing_aux,
-            )
-            .await;
-        }
     }
 
     #[tokio::test]
@@ -1790,6 +1462,56 @@ mod tests {
         assert_eq!(avro_alert.cutout_difference.len(), 14878);
     }
 
+    async fn photometry_of(
+        worker: &ZtfAlertWorker,
+        table: &crate::clickhouse::Table,
+        object_id: &str,
+    ) -> Vec<serde_json::Value> {
+        photometry::object_rows(&worker.photometry, table, object_id)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_photometry_goes_to_clickhouse_once_per_point() {
+        let mut worker = ztf_alert_worker().await;
+        let (candid, object_id, parsed_alert) = seed_ztf_alert(&mut worker).await;
+
+        let aux = worker
+            .alert_aux_collection
+            .clone_with_type::<Document>()
+            .find_one(doc! { "_id": &object_id })
+            .await
+            .unwrap()
+            .expect("alert aux should exist after processing");
+        for array in ["prv_candidates", "prv_nondetections", "fp_hists"] {
+            assert!(!aux.contains_key(array), "aux should not hold {array}");
+        }
+
+        // A second alert of the object repeats the first one's history.
+        let (second, _, _, _, bytes) = AlertRandomizer::new_randomized(Survey::Ztf)
+            .objectid(&object_id)
+            .get()
+            .await;
+        worker.process_alert(&bytes).await.unwrap();
+
+        let detections = photometry_of(&worker, &ZTF_PRV_CANDIDATES, &object_id).await;
+        let mut jds: Vec<f64> = detections
+            .iter()
+            .map(|p| p["jd"].as_f64().unwrap())
+            .collect();
+        let n = jds.len();
+        jds.dedup();
+        assert_eq!(jds.len(), n, "each point should be stored once");
+        assert!(detections
+            .iter()
+            .any(|p| p["jd"] == parsed_alert.candidate.candidate.jd));
+
+        for c in [candid, second] {
+            drop_alert_from_collections(c, &Survey::Ztf).await.unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn test_process_alert_includes_current_candidate_in_prv_candidates() {
         let mut worker = ztf_alert_worker().await;
@@ -1797,16 +1519,10 @@ mod tests {
         let (candid, object_id, parsed_alert) = seed_ztf_alert(&mut worker).await;
         let jd = parsed_alert.candidate.candidate.jd;
 
-        let aux = worker
-            .alert_aux_collection
-            .find_one(doc! { "_id": &object_id })
-            .await
-            .unwrap()
-            .expect("alert aux should exist after processing");
-
+        let detections = photometry_of(&worker, &ZTF_PRV_CANDIDATES, &object_id).await;
         assert!(
-            aux.prv_candidates.iter().any(|pc| {
-                pc.prv_candidate.candid == Some(candid) && (pc.prv_candidate.jd - jd).abs() < 1e-9
+            detections.iter().any(|pc| {
+                pc["candid"] == candid && (pc["jd"].as_f64().unwrap() - jd).abs() < 1e-9
             }),
             "current candidate (candid={}, jd={}) should be present in prv_candidates",
             candid,
@@ -1862,15 +1578,22 @@ mod tests {
         let status = worker.process_alert(&avro_bytes).await.unwrap();
         assert_eq!(status, ProcessAlertStatus::Added(candid));
 
-        let aux = worker
-            .alert_aux_collection
-            .find_one(doc! { "_id": "ZTF23aajjzfg" })
+        let object_id = "ZTF23aajjzfg";
+        assert!(photometry_of(&worker, &ZTF_FP_HISTS, object_id)
             .await
-            .unwrap()
-            .expect("alert aux should exist after processing");
-        assert!(aux.fp_hists.is_empty());
-        assert_eq!(aux.prv_candidates.len(), 2);
-        assert_eq!(aux.prv_nondetections.len(), 15);
+            .is_empty());
+        assert_eq!(
+            photometry_of(&worker, &ZTF_PRV_CANDIDATES, object_id)
+                .await
+                .len(),
+            2
+        );
+        assert_eq!(
+            photometry_of(&worker, &ZTF_PRV_NONDETECTIONS, object_id)
+                .await
+                .len(),
+            15
+        );
 
         drop_alert_from_collections(candid, &Survey::Ztf)
             .await
@@ -1938,49 +1661,6 @@ mod tests {
             candids.sort();
             assert_eq!(candids, [2695378462115010012, 2991189033415010000]);
         }
-    }
-
-    #[tokio::test]
-    async fn test_update_aux_branches_and_fallback() {
-        let mut worker = ztf_alert_worker().await;
-
-        let (candid, object_id, mut parsed_alert) = seed_ztf_alert(&mut worker).await;
-
-        let mut parsed_prv_candidates = parsed_alert.prv_candidates.take().unwrap_or_default();
-        let mut parsed_fp_hists = parsed_alert.fp_hists.take().unwrap_or_default();
-        ZtfPrvCandidate::sanitize_timeseries(&mut parsed_prv_candidates);
-        ZtfForcedPhot::sanitize_timeseries(&mut parsed_fp_hists);
-        let (detections, nondetections) = worker.split_prv_candidates(parsed_prv_candidates);
-
-        let mut adapter = ZtfAuxBranchAdapter {
-            det_gen: ZtfPrvLightcurveGen::new(
-                detections
-                    .first()
-                    .cloned()
-                    .expect("test data should include at least one ZTF detection"),
-                candid + 1,
-            ),
-            nondet_gen: ZtfPrvLightcurveGen::new(
-                nondetections
-                    .first()
-                    .cloned()
-                    .expect("test data should include at least one ZTF non-detection"),
-                candid + 10_000,
-            ),
-            fp_gen: ZtfFpLightcurveGen::new(
-                parsed_fp_hists
-                    .first()
-                    .cloned()
-                    .expect("test data should include at least one ZTF forced photometry point"),
-                candid + 20_000,
-            ),
-        };
-
-        assert_update_aux_branches_and_fallback(&mut worker, &object_id, &mut adapter).await;
-
-        drop_alert_from_collections(candid, &Survey::Ztf)
-            .await
-            .unwrap();
     }
 
     #[tokio::test]

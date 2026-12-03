@@ -236,6 +236,8 @@ pub enum SchemaRegistryError {
 pub enum AlertError {
     #[error("error from avro")]
     Avro(#[from] apache_avro::Error),
+    #[error("error writing photometry to clickhouse")]
+    Clickhouse(#[from] crate::clickhouse::ClickhouseError),
     #[error("value access error from bson")]
     BsonValueAccess(#[from] mongodb::bson::document::ValueAccessError),
     #[error("error from mongodb")]
@@ -1056,6 +1058,8 @@ pub enum AlertWorkerError {
     GetAvroBytesError,
     #[error("worker config missing for survey: {0}")]
     WorkerConfigMissing(Survey),
+    #[error("failed to set up clickhouse")]
+    Clickhouse(#[from] crate::clickhouse::ClickhouseError),
 }
 
 #[async_trait::async_trait]

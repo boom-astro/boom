@@ -1233,9 +1233,6 @@ async fn test_babamul_lsst_with_ztf_match() {
 
     let ztf_aux = ZtfObject {
         object_id: ztf_match_id.clone(),
-        prv_candidates: vec![ztf_prv_candidate],
-        prv_nondetections: Vec::new(),
-        fp_hists: vec![ztf_forced_phot],
         cross_matches: None,
         host_galaxy: None,
         aliases: Some(ZtfAliases {
@@ -1247,7 +1244,20 @@ async fn test_babamul_lsst_with_ztf_match() {
         updated_at: now,
     };
 
+    // Shaped as aux documents were before photometry moved to ClickHouse,
+    // which is what the enrichment workers still read.
+    let mut ztf_aux = mongodb::bson::to_document(&ztf_aux).unwrap();
+    ztf_aux.insert(
+        "prv_candidates",
+        vec![mongodb::bson::to_document(&ztf_prv_candidate).unwrap()],
+    );
+    ztf_aux.insert("prv_nondetections", Vec::<mongodb::bson::Document>::new());
+    ztf_aux.insert(
+        "fp_hists",
+        vec![mongodb::bson::to_document(&ztf_forced_phot).unwrap()],
+    );
     ztf_aux_collection
+        .clone_with_type::<mongodb::bson::Document>()
         .insert_one(&ztf_aux)
         .await
         .expect("Failed to insert ZTF aux");

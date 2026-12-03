@@ -83,7 +83,6 @@ services:
       - boom
     restart: always
   clickhouse:
-    # Opt-in: `--profile clickhouse`.
     image: clickhouse/clickhouse-server:25.8
     hostname: clickhouse
     expose:
@@ -104,8 +103,10 @@ services:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
       interval: 10s
       start_period: 20s
+    # Opt-in for dev; prod needs it, as the ZTF alert workers write to it.
     profiles:
       - clickhouse
+      - prod
   valkey:
     image: valkey/valkey:7.2.6
     environment:
@@ -759,6 +760,9 @@ services:
       BOOM_MILVUS__USERNAME: ${BOOM_MILVUS__USERNAME:-}
       BOOM_MILVUS__PASSWORD: ${BOOM_MILVUS__PASSWORD:-}
       BOOM_MILVUS__DATABASE: ${BOOM_MILVUS__DATABASE:-}
+      # The ZTF alert workers write photometry there; see docs/clickhouse.md.
+      BOOM_CLICKHOUSE__URL: ${BOOM_CLICKHOUSE__URL:-http://clickhouse:8123}
+      BOOM_CLICKHOUSE__PASSWORD: ${BOOM_CLICKHOUSE__PASSWORD:-}
     networks:
       - boom
     profiles:
