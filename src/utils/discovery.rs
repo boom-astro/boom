@@ -186,7 +186,15 @@ pub async fn load_unknown(
             "candidate.pixelFlags_bad": { "$ne": true },
             "candidate.pixelFlags_streakCenter": { "$ne": true },
             "candidate.glint_trail": { "$ne": true },
-            "candidate.ndethist": { "$lte": 1 },
+            "$or": [
+                { "candidate.ndethist": { "$lte": 1 } },
+                {
+                    "candidate.jdstarthist": { "$type": "double" },
+                    "$expr": {
+                        "$lt": [{ "$subtract": ["$candidate.jd", "$candidate.jdstarthist"] }, 0.5]
+                    },
+                },
+            ],
         },
         Survey::Decam => doc! {
             "candidate.jd": jd,
