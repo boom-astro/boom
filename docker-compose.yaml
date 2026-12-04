@@ -665,6 +665,7 @@ services:
       # The migration and reprocessing tasks drive their work through Valkey.
       BOOM_REDIS__HOST: valkey
       BOOM_CATALOG_DATA_PATH: /app/data/catalogs
+      BOOM_REGALADE_URL: ${BOOM_REGALADE_URL:-}
       # Pan-STARRS is in a requester-pays bucket, so fetching it is billed to
       # whoever asks and needs credentials that can pay. Prefixed, and renamed
       # to the plain AWS_* names on boompy's environment alone: those are the

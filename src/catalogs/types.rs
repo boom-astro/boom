@@ -1841,6 +1841,239 @@ impl super::arrow::FromRecordBatch for FourFgl {
 impl HasCoordinates for FourFgl {}
 
 // ---------------------------------------------------------------------------
+// REGALADE v2 -- parquet, converted from slices of the published FITS table
+// ---------------------------------------------------------------------------
+
+/// One galaxy of REGALADE v2 (Tranin et al. 2026), as host association reads
+/// it: `D` in Mpc and `R1`, the ellipse's semi-major axis, in arcseconds.
+///
+/// `_id` is the row's position in `regalade_v2.fits`. Some galaxies have two
+/// rows with different distances, and so different masses; both are kept.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Regalade {
+    #[serde(rename(serialize = "_id"))]
+    pub row: i64,
+    pub ra: f64,
+    pub dec: f64,
+    #[serde(rename(serialize = "D"))]
+    pub dist_mpc: Option<f64>,
+    pub z: Option<f64>,
+    /// Input catalog the redshift came from.
+    pub ref_z_in: Option<i64>,
+    #[serde(rename(serialize = "R1"))]
+    pub r1: Option<f64>,
+    /// log10 of the stellar mass in solar masses, computed at `D`.
+    #[serde(rename(serialize = "logM"))]
+    pub log_mstar: Option<f64>,
+}
+
+impl super::arrow::FromRecordBatch for Regalade {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column};
+
+        let row = i64_column(batch, "row")?;
+        let ra = f64_column(batch, "gal_ra")?;
+        let dec = f64_column(batch, "gal_dec")?;
+        let dist_mpc = f64_column(batch, "D")?;
+        let z = f64_column(batch, "z")?;
+        let ref_z_in = i64_column(batch, "ref_z_in")?;
+        let r1 = f64_column(batch, "R1")?;
+        let log_mstar = f64_column(batch, "logM")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(row), Some(ra), Some(dec)) = (row[i], ra[i], dec[i]) else {
+                continue;
+            };
+            rows.push(Regalade {
+                row,
+                ra,
+                dec,
+                dist_mpc: dist_mpc[i],
+                z: z[i],
+                ref_z_in: ref_z_in[i],
+                r1: r1[i],
+                log_mstar: log_mstar[i],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for Regalade {}
+
+// ---------------------------------------------------------------------------
+// Euclid DR1 -- parquet, joined and filtered by boompy from IRSA's HATS tables
+// ---------------------------------------------------------------------------
+
+/// One Euclid DR1 object with a reliable spectroscopic redshift: a galaxy or
+/// QSO whose rank-0 redshift for its SPE class has `spe_z_prob` >= 0.99.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EuclidSpe {
+    #[serde(rename(serialize = "_id"))]
+    pub object_id: i64,
+    pub ra: f64,
+    pub dec: f64,
+    /// `wide` or `deep`.
+    pub survey: String,
+    /// `galaxy` or `qso`, the class the redshift was fitted for.
+    pub spe_class: String,
+    pub spe_star_prob: Option<f64>,
+    pub spe_gal_prob: Option<f64>,
+    pub spe_qso_prob: Option<f64>,
+    pub spe_z: f64,
+    pub spe_z_err: Option<f64>,
+    pub spe_z_prob: Option<f64>,
+    pub spe_z_rel: Option<f64>,
+    pub spe_subclass: Option<String>,
+}
+
+impl super::arrow::FromRecordBatch for EuclidSpe {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column, string_column};
+
+        let object_id = i64_column(batch, "object_id")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let survey = string_column(batch, "survey")?;
+        let spe_class = string_column(batch, "spe_class")?;
+        let spe_star_prob = f64_column(batch, "spe_star_prob")?;
+        let spe_gal_prob = f64_column(batch, "spe_gal_prob")?;
+        let spe_qso_prob = f64_column(batch, "spe_qso_prob")?;
+        let spe_z = f64_column(batch, "spe_z")?;
+        let spe_z_err = f64_column(batch, "spe_z_err")?;
+        let spe_z_prob = f64_column(batch, "spe_z_prob")?;
+        let spe_z_rel = f64_column(batch, "spe_z_rel")?;
+        let spe_subclass = string_column(batch, "spe_subclass")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(object_id), Some(ra), Some(dec), Some(spe_z)) =
+                (object_id[i], ra[i], dec[i], spe_z[i])
+            else {
+                continue;
+            };
+            rows.push(EuclidSpe {
+                object_id,
+                ra,
+                dec,
+                survey: survey[i].clone().unwrap_or_default(),
+                spe_class: spe_class[i].clone().unwrap_or_default(),
+                spe_star_prob: spe_star_prob[i],
+                spe_gal_prob: spe_gal_prob[i],
+                spe_qso_prob: spe_qso_prob[i],
+                spe_z,
+                spe_z_err: spe_z_err[i],
+                spe_z_prob: spe_z_prob[i],
+                spe_z_rel: spe_z_rel[i],
+                spe_subclass: spe_subclass[i].clone(),
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for EuclidSpe {}
+
+/// One Euclid DR1 galaxy photometric redshift, for rows with `phz_flags` 0
+/// that PHZ accepts as a galaxy and not as a star. Fluxes are in µJy.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EuclidPhz {
+    #[serde(rename(serialize = "_id"))]
+    pub object_id: i64,
+    pub ra: f64,
+    pub dec: f64,
+    pub survey: String,
+    pub phz_median: Option<f64>,
+    pub phz_70_int_1: Option<f64>,
+    pub phz_70_int_2: Option<f64>,
+    pub phz_90_int_1: Option<f64>,
+    pub phz_90_int_2: Option<f64>,
+    pub phz_mode_1: Option<f64>,
+    pub phz_mode_1_area: Option<f64>,
+    pub phz_mode_2: Option<f64>,
+    pub phz_mode_2_area: Option<f64>,
+    pub phz_classification: Option<i64>,
+    pub phz_flags: Option<i64>,
+    pub phz_weight: Option<f64>,
+    pub best_chi2: Option<f64>,
+    pub flux_vis_unif: Option<f64>,
+    pub flux_y_unif: Option<f64>,
+    pub flux_j_unif: Option<f64>,
+    pub flux_h_unif: Option<f64>,
+}
+
+impl super::arrow::FromRecordBatch for EuclidPhz {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column, string_column};
+
+        let object_id = i64_column(batch, "object_id")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let survey = string_column(batch, "survey")?;
+        let phz_median = f64_column(batch, "phz_median")?;
+        let phz_70_int_1 = f64_column(batch, "phz_70_int_1")?;
+        let phz_70_int_2 = f64_column(batch, "phz_70_int_2")?;
+        let phz_90_int_1 = f64_column(batch, "phz_90_int_1")?;
+        let phz_90_int_2 = f64_column(batch, "phz_90_int_2")?;
+        let phz_mode_1 = f64_column(batch, "phz_mode_1")?;
+        let phz_mode_1_area = f64_column(batch, "phz_mode_1_area")?;
+        let phz_mode_2 = f64_column(batch, "phz_mode_2")?;
+        let phz_mode_2_area = f64_column(batch, "phz_mode_2_area")?;
+        let phz_classification = i64_column(batch, "phz_classification")?;
+        let phz_flags = i64_column(batch, "phz_flags")?;
+        let phz_weight = f64_column(batch, "phz_weight")?;
+        let best_chi2 = f64_column(batch, "best_chi2")?;
+        let flux_vis_unif = f64_column(batch, "flux_vis_unif")?;
+        let flux_y_unif = f64_column(batch, "flux_y_unif")?;
+        let flux_j_unif = f64_column(batch, "flux_j_unif")?;
+        let flux_h_unif = f64_column(batch, "flux_h_unif")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(object_id), Some(ra), Some(dec)) = (object_id[i], ra[i], dec[i]) else {
+                continue;
+            };
+            rows.push(EuclidPhz {
+                object_id,
+                ra,
+                dec,
+                survey: survey[i].clone().unwrap_or_default(),
+                phz_median: phz_median[i],
+                phz_70_int_1: phz_70_int_1[i],
+                phz_70_int_2: phz_70_int_2[i],
+                phz_90_int_1: phz_90_int_1[i],
+                phz_90_int_2: phz_90_int_2[i],
+                phz_mode_1: phz_mode_1[i],
+                phz_mode_1_area: phz_mode_1_area[i],
+                phz_mode_2: phz_mode_2[i],
+                phz_mode_2_area: phz_mode_2_area[i],
+                phz_classification: phz_classification[i],
+                phz_flags: phz_flags[i],
+                phz_weight: phz_weight[i],
+                best_chi2: best_chi2[i],
+                flux_vis_unif: flux_vis_unif[i],
+                flux_y_unif: flux_y_unif[i],
+                flux_j_unif: flux_j_unif[i],
+                flux_h_unif: flux_h_unif[i],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for EuclidPhz {}
+
+// ---------------------------------------------------------------------------
 // ZTF SCoPe -- parquet converted from Zenodo record 18894536 CSV archives
 // ---------------------------------------------------------------------------
 
@@ -2227,9 +2460,11 @@ mod tests {
     #[test]
     fn twomass_rejects_a_truncated_line() {
         let short = "12.3|4.5|not|enough|fields";
-        assert!(TwoMass::from_line(short)
-            .unwrap_err()
-            .contains("expected 60 fields"));
+        assert!(
+            TwoMass::from_line(short)
+                .unwrap_err()
+                .contains("expected 60 fields")
+        );
     }
 
     #[test]
@@ -2604,7 +2839,7 @@ mod tests {
     }
 
     #[test]
-    fn high_energy_documents_have_every_key_their_crossmatch_projects() {
+    fn documents_have_every_key_their_crossmatch_projects() {
         use crate::catalogs::arrow::FromRecordBatch;
         use mongodb::bson::Document;
 
@@ -2744,6 +2979,50 @@ mod tests {
                     ],
                 )),
             ),
+            (
+                "Euclid_DR1_SPE",
+                first::<EuclidSpe>(one_row(
+                    &["object_id"],
+                    &[
+                        "ra",
+                        "dec",
+                        "spe_star_prob",
+                        "spe_gal_prob",
+                        "spe_qso_prob",
+                        "spe_z",
+                        "spe_z_err",
+                        "spe_z_prob",
+                        "spe_z_rel",
+                    ],
+                    &["survey", "spe_class", "spe_subclass"],
+                )),
+            ),
+            (
+                "Euclid_DR1_PHZ",
+                first::<EuclidPhz>(one_row(
+                    &["object_id", "phz_classification", "phz_flags"],
+                    &[
+                        "ra",
+                        "dec",
+                        "phz_median",
+                        "phz_70_int_1",
+                        "phz_70_int_2",
+                        "phz_90_int_1",
+                        "phz_90_int_2",
+                        "phz_mode_1",
+                        "phz_mode_1_area",
+                        "phz_mode_2",
+                        "phz_mode_2_area",
+                        "phz_weight",
+                        "best_chi2",
+                        "flux_vis_unif",
+                        "flux_y_unif",
+                        "flux_j_unif",
+                        "flux_h_unif",
+                    ],
+                    &["survey"],
+                )),
+            ),
         ];
 
         let config =
@@ -2806,6 +3085,43 @@ mod tests {
             "these record types do not serialize an _id, so a resumed ingest \
              would duplicate every row: {missing:?}"
         );
+    }
+
+    #[test]
+    fn regalade_reads_the_column_types_the_fits_conversion_writes() {
+        use ::arrow::array::{ArrayRef, Float32Array, Int32Array, Int64Array, RecordBatch};
+        use ::arrow::datatypes::{DataType, Field, Schema};
+        use std::sync::Arc;
+
+        use crate::catalogs::arrow::FromRecordBatch;
+
+        let mut fields = vec![
+            Field::new("row", DataType::Int64, false),
+            Field::new("ref_z_in", DataType::Int32, false),
+        ];
+        let mut columns: Vec<ArrayRef> = vec![
+            Arc::new(Int64Array::from(vec![71_480_000, 71_480_001])),
+            Arc::new(Int32Array::from(vec![4, 15])),
+        ];
+        for name in ["gal_ra", "gal_dec", "D", "z", "R1", "logM"] {
+            fields.push(Field::new(name, DataType::Float32, true));
+            // FITS has no null, so a missing stellar mass arrives as NaN.
+            let missing = if name == "logM" { f32::NAN } else { 2.5 };
+            columns.push(Arc::new(Float32Array::from(vec![missing, 2.5])));
+        }
+        let batch =
+            RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).expect("valid batch");
+
+        let rows = Regalade::from_batch(&batch).expect("every column is present");
+        assert_eq!(rows.len(), 2, "both rows of a duplicate are kept");
+        let doc = mongodb::bson::to_document(&rows[0]).expect("serializes");
+        assert_eq!(doc.get_i64("_id").unwrap(), 71_480_000);
+        assert_eq!(doc.get_f64("ra").unwrap(), 2.5);
+        assert_eq!(doc.get_f64("D").unwrap(), 2.5);
+        assert_eq!(doc.get_f64("R1").unwrap(), 2.5);
+        assert_eq!(doc.get_i64("ref_z_in").unwrap(), 4);
+        assert!(!doc.contains_key("logM"));
+        assert!(!doc.contains_key("row") && !doc.contains_key("gal_ra"));
     }
 
     const SCOPE_CLASSES: &[&str] = &[

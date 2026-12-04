@@ -385,9 +385,10 @@ workers:
 # stored as `objtype`):
 #   NED      -> Diam, Diam_ba, Diam_pa, Diam_survey, DistMpc, DistMpc_method, z
 #   LSDR10   -> shape_r, shape_e1, shape_e2, objtype, flux_r, and where the
-#               ingest provides them sersic, flux_{g,i,z}, flux_ivar_{r,g,i,z},
-#               fracflux_{r,g,i,z}
+#               ingest provides them sersic, flux_{g,i,z,w1}, flux_ivar_{r,g,i,z,w1},
+#               fracflux_{r,g,i,z,w1}, nobs_{g,r,i,z}, ebv
 #
+# A row never imaged in r (`nobs_r` 0) gets its r flux from g-i, g-z, i-W1 or i.
 # No `sersic` leaves a SER row on its half-light radius, no `fracflux_<band>`
 # reads as unblended. A REX row is judged in r, or in the best of g, i, z when r
 # was not observed, and is dropped when no band has a `flux_ivar_<band>`.
@@ -410,6 +411,7 @@ host_galaxy:
   isophote_mag: 25.0 # puts Legacy R_e on the NED-LVS D25 scale
   ps1_catalog: PS1_DR2 # host photometry fallback, queried at the host's position
   photometry_match_arcsec: 2.0
+  stellar_mass_catalog: REGALADE_v2 # logM of the best host, queried at its center
 # Moving-object discovery, run once each ZTF night is over by the linker-ztf
 # service, which deploys with the rest of the prod profile.
 # Tracks are stored in ZTF_tracks and stamped on their alerts; nothing is sent
@@ -757,6 +759,12 @@ crossmatch:
         fracflux_g: 1
         fracflux_i: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_i: 1
+        nobs_z: 1
+        flux_ivar_w1: 1
+        fracflux_w1: 1
     LSDR9:
       radius: 30.0
       use_distance: true
@@ -793,6 +801,9 @@ crossmatch:
         flux_ivar_z: 1
         fracflux_g: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_z: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -940,6 +951,35 @@ crossmatch:
         ASSOC_PROB_LR: 1
         RA_Counterpart: 1
         DEC_Counterpart: 1
+    Euclid_DR1_SPE:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        spe_class: 1
+        spe_z: 1
+        spe_z_err: 1
+        spe_z_prob: 1
+        spe_subclass: 1
+        spe_gal_prob: 1
+        spe_qso_prob: 1
+    Euclid_DR1_PHZ:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        phz_median: 1
+        phz_70_int_1: 1
+        phz_70_int_2: 1
+        phz_classification: 1
+        phz_weight: 1
+        flux_vis_unif: 1
   lsst:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -1217,6 +1257,12 @@ crossmatch:
         fracflux_g: 1
         fracflux_i: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_i: 1
+        nobs_z: 1
+        flux_ivar_w1: 1
+        fracflux_w1: 1
     LSDR9:
       radius: 30.0
       use_distance: true
@@ -1253,6 +1299,9 @@ crossmatch:
         flux_ivar_z: 1
         fracflux_g: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_z: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -1400,6 +1449,35 @@ crossmatch:
         ASSOC_PROB_LR: 1
         RA_Counterpart: 1
         DEC_Counterpart: 1
+    Euclid_DR1_SPE:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        spe_class: 1
+        spe_z: 1
+        spe_z_err: 1
+        spe_z_prob: 1
+        spe_subclass: 1
+        spe_gal_prob: 1
+        spe_qso_prob: 1
+    Euclid_DR1_PHZ:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        phz_median: 1
+        phz_70_int_1: 1
+        phz_70_int_2: 1
+        phz_classification: 1
+        phz_weight: 1
+        flux_vis_unif: 1
   decam:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -1677,6 +1755,12 @@ crossmatch:
         fracflux_g: 1
         fracflux_i: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_i: 1
+        nobs_z: 1
+        flux_ivar_w1: 1
+        fracflux_w1: 1
     LSDR9:
       radius: 30.0
       use_distance: true
@@ -1713,6 +1797,9 @@ crossmatch:
         flux_ivar_z: 1
         fracflux_g: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_z: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -1860,6 +1947,35 @@ crossmatch:
         ASSOC_PROB_LR: 1
         RA_Counterpart: 1
         DEC_Counterpart: 1
+    Euclid_DR1_SPE:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        spe_class: 1
+        spe_z: 1
+        spe_z_err: 1
+        spe_z_prob: 1
+        spe_subclass: 1
+        spe_gal_prob: 1
+        spe_qso_prob: 1
+    Euclid_DR1_PHZ:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        phz_median: 1
+        phz_70_int_1: 1
+        phz_70_int_2: 1
+        phz_classification: 1
+        phz_weight: 1
+        flux_vis_unif: 1
   argus: {}
   roman: {}
   winter:
@@ -2129,6 +2245,12 @@ crossmatch:
         fracflux_g: 1
         fracflux_i: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_i: 1
+        nobs_z: 1
+        flux_ivar_w1: 1
+        fracflux_w1: 1
     LSDR9:
       radius: 30.0
       use_distance: true
@@ -2165,6 +2287,9 @@ crossmatch:
         flux_ivar_z: 1
         fracflux_g: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_z: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -2312,6 +2437,35 @@ crossmatch:
         ASSOC_PROB_LR: 1
         RA_Counterpart: 1
         DEC_Counterpart: 1
+    Euclid_DR1_SPE:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        spe_class: 1
+        spe_z: 1
+        spe_z_err: 1
+        spe_z_prob: 1
+        spe_subclass: 1
+        spe_gal_prob: 1
+        spe_qso_prob: 1
+    Euclid_DR1_PHZ:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        phz_median: 1
+        phz_70_int_1: 1
+        phz_70_int_2: 1
+        phz_classification: 1
+        phz_weight: 1
+        flux_vis_unif: 1
     watchlist_wtp:
       radius: 2.75 # 2.75 arcseconds, one WISE pixel
       use_distance: false
@@ -2603,6 +2757,12 @@ crossmatch:
         fracflux_g: 1
         fracflux_i: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_i: 1
+        nobs_z: 1
+        flux_ivar_w1: 1
+        fracflux_w1: 1
     LSDR9:
       radius: 30.0
       use_distance: true
@@ -2639,6 +2799,9 @@ crossmatch:
         flux_ivar_z: 1
         fracflux_g: 1
         fracflux_z: 1
+        nobs_g: 1
+        nobs_r: 1
+        nobs_z: 1
     AllWISE:
       radius: 3.0
       use_distance: false
@@ -2786,6 +2949,35 @@ crossmatch:
         ASSOC_PROB_LR: 1
         RA_Counterpart: 1
         DEC_Counterpart: 1
+    Euclid_DR1_SPE:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        spe_class: 1
+        spe_z: 1
+        spe_z_err: 1
+        spe_z_prob: 1
+        spe_subclass: 1
+        spe_gal_prob: 1
+        spe_qso_prob: 1
+    Euclid_DR1_PHZ:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        phz_median: 1
+        phz_70_int_1: 1
+        phz_70_int_2: 1
+        phz_classification: 1
+        phz_weight: 1
+        flux_vis_unif: 1
   fritz:
     Gaia_DR3:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds

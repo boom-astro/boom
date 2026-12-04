@@ -276,6 +276,7 @@ volume paths, and the specific env keys injected into containers) belong here.
 | `BOOM_API_RATE_LIMIT_AVERAGE` | No | Traefik rate limit; defaults to `50`. |
 | `BOOM_API_RATE_LIMIT_BURST` | No | Traefik rate limit; defaults to `200`. |
 | `BOOM_API_RATE_LIMIT_PERIOD` | No | Traefik rate limit; defaults to `1s`. |
+| `BOOM_REGALADE_URL` | No | A copy of `regalade_v2.fits` for the REGALADE ingest to fetch instead of the Google Drive original. It must be the same file. |
 
 **Secrets** (`secrets.*`):
 

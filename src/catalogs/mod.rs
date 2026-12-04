@@ -24,8 +24,8 @@ pub mod types;
 use crate::tasks::TaskContext;
 use download::{Boompy, Chunk, DownloadError};
 use ingest::{IngestError, IngestReport, Inserter};
-use mongodb::bson::{doc, Document};
 use mongodb::Database;
+use mongodb::bson::{Document, doc};
 use std::path::{Path, PathBuf};
 use tracing::instrument;
 
@@ -91,6 +91,9 @@ pub enum Reader {
     FiveXmm,
     TwoSxps,
     FourFgl,
+    Regalade,
+    EuclidSpe,
+    EuclidPhz,
     /// ZTF SCoPe variable-source classifications, converted from Zenodo CSV zips.
     Scope,
 }
@@ -257,8 +260,7 @@ pub const CATALOGS: &[CatalogDef] = &[
         id: "panstarrs-hosts",
         collection: PS1_HOSTS_COLLECTION,
         title: "Pan-STARRS DR2 Host Galaxies",
-        description:
-            "Staged DR2 stack sizes and PS1-STRM classifications and photo-zs, joined by objID.",
+        description: "Staged DR2 stack sizes and PS1-STRM classifications and photo-zs, joined by objID.",
         reader: Reader::Ps1Hosts,
         source: Source::Staged,
         aliases: &[],
@@ -292,8 +294,7 @@ pub const CATALOGS: &[CatalogDef] = &[
         id: "archival-repeat-rv",
         collection: ARCHIVAL_REPEAT_RV_COLLECTION,
         title: "Archival repeat radial velocity candidates",
-        description:
-            "Ranked repeat-RV candidates from public LAMOST, SDSS, DESI and 4MOST visit metadata.",
+        description: "Ranked repeat-RV candidates from public LAMOST, SDSS, DESI and 4MOST visit metadata.",
         reader: Reader::ArchivalRepeatRv,
         source: Source::Staged,
         aliases: &[],
@@ -302,8 +303,7 @@ pub const CATALOGS: &[CatalogDef] = &[
         id: "archival-spectrum-objects",
         collection: ARCHIVAL_SPECTRUM_OBJECTS,
         title: "Archival spectroscopy objects",
-        description:
-            "Versioned source inventory and candidates awaiting spectra, with watchlist gains.",
+        description: "Versioned source inventory and candidates awaiting spectra, with watchlist gains.",
         reader: Reader::ArchivalSpectrumObjects,
         source: Source::Staged,
         aliases: &[],
@@ -358,6 +358,39 @@ pub const CATALOGS: &[CatalogDef] = &[
         description: "Gamma-ray sources from 14 years of Fermi-LAT, with 95% error ellipses, \
                       fluxes, variability and associations. One table, converted from FITS.",
         reader: Reader::FourFgl,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "regalade",
+        collection: "REGALADE_v2",
+        title: "REGALADE v2",
+        description: "71 million galaxies within 2000 Mpc with distance, redshift, size and \
+                      stellar mass, the mass copied onto an alert's best host. One FITS \
+                      table, fetched in slices of rows.",
+        reader: Reader::Regalade,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "euclid-dr1-spe",
+        collection: "Euclid_DR1_SPE",
+        title: "Euclid DR1 spectroscopic redshifts",
+        description: "Galaxies and QSOs with a reliable NISP grism redshift (rank-0 \
+                      spe_z_prob >= 0.99), Wide Survey and Deep, joined from IRSA's HATS \
+                      tables one classification partition at a time.",
+        reader: Reader::EuclidSpe,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "euclid-dr1-phz",
+        collection: "Euclid_DR1_PHZ",
+        title: "Euclid DR1 photometric redshifts",
+        description: "Photo-z summaries and VIS/NISP fluxes for unflagged galaxies in the \
+                      Euclid Deep Fields, from IRSA's HATS mirror. Wide follows once IRSA \
+                      publishes it.",
+        reader: Reader::EuclidPhz,
         source: Source::Fetched,
         aliases: &[],
     },
@@ -970,6 +1003,9 @@ async fn ingest_file(
         Reader::FiveXmm => Ok(arrow::ingest_parquet::<types::FiveXmm>(inserter, path).await?),
         Reader::TwoSxps => Ok(arrow::ingest_parquet::<types::TwoSxps>(inserter, path).await?),
         Reader::FourFgl => Ok(arrow::ingest_parquet::<types::FourFgl>(inserter, path).await?),
+        Reader::Regalade => Ok(arrow::ingest_parquet::<types::Regalade>(inserter, path).await?),
+        Reader::EuclidSpe => Ok(arrow::ingest_parquet::<types::EuclidSpe>(inserter, path).await?),
+        Reader::EuclidPhz => Ok(arrow::ingest_parquet::<types::EuclidPhz>(inserter, path).await?),
         Reader::Scope => Ok(arrow::ingest_parquet::<types::Scope>(inserter, path).await?),
     }
 }
@@ -1688,9 +1724,11 @@ mod state_tests {
         assert!(doc.get_str("status").is_ok_and(|s| s == "ingesting"));
 
         // The claim that owns the run still works.
-        assert!(record_chunk(&state, def.collection, "chunk-1", 5, second)
-            .await
-            .unwrap());
+        assert!(
+            record_chunk(&state, def.collection, "chunk-1", 5, second)
+                .await
+                .unwrap()
+        );
         state.delete_many(doc! {}).await.unwrap();
     }
 
@@ -1707,9 +1745,11 @@ mod state_tests {
         // Nothing has dropped this collection, so the first attempt must.
         assert!(should_drop(true, "run-1", None));
         let claim = start_state(&state, &def, 3, Some("run-1")).await.unwrap();
-        assert!(record_chunk(&state, def.collection, "chunk-1", 5, claim)
-            .await
-            .unwrap());
+        assert!(
+            record_chunk(&state, def.collection, "chunk-1", 5, claim)
+                .await
+                .unwrap()
+        );
 
         // The same run, claimed again after its lease lapsed. It recognizes its
         // own drop and resumes.

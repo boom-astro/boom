@@ -49,6 +49,10 @@ pub struct StoredHostCandidate {
     /// `dist_mpc_method` says so.
     pub dist_mpc: Option<f64>,
     pub dist_mpc_method: Option<String>,
+    /// log10 of the stellar mass in solar masses, from
+    /// `host_galaxy.stellar_mass_catalog`.
+    #[serde(default)]
+    pub log_mstar: Option<f64>,
     pub a_arcsec: f64,
     pub b_arcsec: f64,
     pub pa_deg: f64,
@@ -78,6 +82,8 @@ pub struct HostSummary {
     pub posterior: Option<f64>,
     pub dist_mpc: Option<f64>,
     pub dist_mpc_method: Option<String>,
+    #[serde(default)]
+    pub log_mstar: Option<f64>,
     pub sep_arcsec: f64,
     pub sep_kpc: Option<f64>,
     pub d_dlr: f64,
@@ -98,6 +104,7 @@ impl From<&StoredHostCandidate> for HostSummary {
             posterior: Some(host.posterior),
             dist_mpc: host.dist_mpc,
             dist_mpc_method: host.dist_mpc_method.clone(),
+            log_mstar: host.log_mstar,
             sep_arcsec: host.sep_arcsec,
             sep_kpc: host.sep_kpc,
             d_dlr: host.d_dlr,
@@ -151,6 +158,7 @@ impl HostGalaxyAssociation {
                 z_source_id: c.galaxy.redshift_source_id.clone(),
                 dist_mpc: c.galaxy.dist_mpc,
                 dist_mpc_method: c.galaxy.dist_mpc_method.clone(),
+                log_mstar: None,
                 a_arcsec: c.galaxy.a_arcsec,
                 b_arcsec: c.galaxy.b_arcsec,
                 pa_deg: c.galaxy.pa_deg,

@@ -12,6 +12,7 @@ use crate::utils::spatial::get_opt_f64_from_doc as opt_f64;
 use super::config::HostGalaxyConfig;
 use super::dlr::compute_dlr;
 use super::ellipse::Ellipse;
+use super::rband::estimate_flux_r;
 use super::sersic::{isophotal_semi_major, sersic_index_for_type, total_mag};
 use super::types::GalaxyCandidate;
 
@@ -155,7 +156,9 @@ fn band_snr(doc: &Document, band: &str) -> Option<f64> {
 fn sersic_profile(doc: &Document) -> Option<(f64, f64)> {
     let objtype = opt_string(doc, "objtype")?;
     let n = sersic_index_for_type(&objtype, opt_f64(doc, "sersic"))?;
-    let m_tot = total_mag(opt_f64(doc, "flux_r")?)?;
+    let m_tot = opt_f64(doc, "flux_r")
+        .and_then(total_mag)
+        .or_else(|| estimate_flux_r(doc).and_then(total_mag))?;
     Some((n, m_tot))
 }
 
@@ -350,6 +353,40 @@ pub(super) fn nearest_galaxy_spectrum(
     max_arcsec: f64,
 ) -> Option<&Document> {
     nearest_where(spectra, ra, dec, max_arcsec, is_good_galaxy_spectrum)
+}
+
+/// The row with a `logM` for the galaxy at (`ra`, `dec`). REGALADE lists some
+/// galaxies twice with different distances, and `logM` is computed at the row's
+/// own distance, which its `z` follows: the row whose `z` is closest to `host_z`
+/// is taken, then the nearest, then the first in the file.
+pub(super) fn stellar_mass_row(
+    rows: &[Document],
+    ra: f64,
+    dec: f64,
+    max_arcsec: f64,
+    host_z: Option<f64>,
+) -> Option<&Document> {
+    rows.iter()
+        .filter_map(|doc| {
+            opt_f64(doc, "logM")?;
+            let sep =
+                great_circle_distance(ra, dec, opt_f64(doc, "ra")?, opt_f64(doc, "dec")?) * 3600.0;
+            let dz = host_z
+                .zip(opt_f64(doc, "z"))
+                .map_or(f64::INFINITY, |(host, row)| (row - host).abs());
+            let row = match doc.get("_id") {
+                Some(Bson::Int64(v)) => *v,
+                Some(Bson::Int32(v)) => i64::from(*v),
+                _ => i64::MAX,
+            };
+            (sep <= max_arcsec).then_some((doc, dz, sep, row))
+        })
+        .min_by(|a, b| {
+            a.1.total_cmp(&b.1)
+                .then(a.2.total_cmp(&b.2))
+                .then(a.3.cmp(&b.3))
+        })
+        .map(|(doc, ..)| doc)
 }
 
 pub(super) fn add_spectroscopic_redshift(
@@ -788,6 +825,7 @@ mod projection_tests {
             "ps1_catalog",
             "photometry_match_arcsec",
             "ps1_fallback",
+            "stellar_mass_catalog",
         ];
         for (name, config) in deployment_configs() {
             let Some(block) = config.split("\nhost_galaxy:").nth(1) else {
@@ -1028,5 +1066,48 @@ mod review_tests {
         ser.insert("objtype", "SER");
         let ser = galaxy_from_legacy(&ser, LS_DR10, &config).expect("ser");
         assert!(!ser.size_is_isophotal);
+    }
+}
+
+#[cfg(test)]
+mod stellar_mass_tests {
+    use super::*;
+    use mongodb::bson::doc;
+
+    const RA: f64 = 148.20647;
+    const DEC: f64 = 2.7405443;
+
+    /// DESI J095249.55+024426.0, which REGALADE lists twice.
+    fn rows() -> Vec<Document> {
+        vec![
+            doc! { "_id": 30_000_001_i64, "ra": RA, "dec": DEC, "z": 0.2374, "logM": 9.48 },
+            doc! { "_id": 30_000_000_i64, "ra": RA, "dec": DEC, "z": 0.0977, "logM": 9.63 },
+            // A neighbour with no mass, closest to every redshift.
+            doc! { "_id": 1_i64, "ra": RA, "dec": DEC, "z": 0.1 },
+            doc! { "_id": 2_i64, "ra": RA, "dec": DEC + 3.0 / 3600.0, "z": 0.1, "logM": 11.0 },
+        ]
+    }
+
+    fn picked(host_z: Option<f64>) -> Option<i64> {
+        let rows = rows();
+        stellar_mass_row(&rows, RA, DEC, 2.0, host_z).map(|row| row.get_i64("_id").unwrap())
+    }
+
+    #[test]
+    fn a_duplicate_is_resolved_by_the_host_redshift() {
+        assert_eq!(picked(Some(0.1)), Some(30_000_000));
+        assert_eq!(picked(Some(0.23)), Some(30_000_001));
+    }
+
+    #[test]
+    fn without_a_host_redshift_the_first_row_in_the_file_wins() {
+        assert_eq!(picked(None), Some(30_000_000));
+    }
+
+    #[test]
+    fn nothing_beyond_the_match_radius_is_taken() {
+        let rows = rows();
+        let far = stellar_mass_row(&rows[3..], RA, DEC, 2.0, Some(0.1));
+        assert!(far.is_none());
     }
 }

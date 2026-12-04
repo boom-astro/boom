@@ -38,6 +38,7 @@ mod likelihood;
 mod photometry;
 mod prior;
 mod ps1;
+mod rband;
 mod sersic;
 mod types;
 
@@ -108,6 +109,7 @@ pub async fn associate_with_photometry(
         db,
     )
     .await;
+    add_stellar_mass(&mut association, config, survey, object_id, db).await;
     attach_photometry(
         &mut association,
         xmatches,
@@ -178,6 +180,47 @@ async fn add_spectrum_at_host_center(
     }
 }
 
+/// REGALADE lists some galaxies twice, so every row near the host's center is read.
+async fn add_stellar_mass(
+    association: &mut HostGalaxyAssociation,
+    config: &HostGalaxyConfig,
+    survey: &crate::utils::enums::Survey,
+    object_id: &str,
+    db: &mongodb::Database,
+) {
+    let (Some(catalog), Some(best)) = (
+        config.stellar_mass_catalog.as_ref(),
+        association.best_host.as_ref(),
+    ) else {
+        return;
+    };
+    let (ra, dec, z) = (best.ra, best.dec, best.z);
+    let radius = config.stellar_mass_match_arcsec;
+    let search = crate::conf::CatalogXmatchConfig {
+        catalog: catalog.clone(),
+        radius: crate::conf::arcsec_to_radians(radius),
+        projection: mongodb::bson::doc! { "_id": 1, "ra": 1, "dec": 1, "z": 1, "logM": 1 },
+        ..Default::default()
+    };
+    let rows = match crate::utils::spatial::xmatch(ra, dec, object_id, survey, &[search], db).await
+    {
+        Ok(mut matches) => matches.remove(catalog).unwrap_or_default(),
+        Err(error) => {
+            tracing::warn!(object_id, %error, "stellar mass lookup failed");
+            return;
+        }
+    };
+    let found = catalog::stellar_mass_row(&rows, ra, dec, radius, z)
+        .and_then(|row| crate::utils::spatial::get_opt_f64_from_doc(row, "logM"));
+    for host in association
+        .best_host
+        .iter_mut()
+        .chain(association.candidates.first_mut())
+    {
+        host.log_mstar = found;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +247,67 @@ mod tests {
             "Diam_pa": 30.0_f64,
             "DistMpc": 16.8_f64,
         }
+    }
+
+    #[tokio::test]
+    async fn the_best_host_takes_the_stellar_mass_at_its_redshift() -> anyhow::Result<()> {
+        use crate::utils::enums::Survey;
+        use crate::utils::spatial::Coordinates;
+
+        let catalog = "REGALADE_v2";
+        let test_db = crate::conf::get_test_db().await;
+        let db = test_db
+            .client()
+            .database(&format!("test_host_mass_{}", uuid::Uuid::new_v4().simple()));
+        let collection = db.collection::<Document>(catalog);
+        // NGC 4321 at z = 0.00524, listed twice at different distances.
+        let (ra, dec) = (185.728_75, 15.822_3);
+        let mut rows = vec![
+            doc! { "_id": 5_i64, "ra": ra, "dec": dec, "z": 0.021, "logM": 10.1 },
+            doc! { "_id": 6_i64, "ra": ra, "dec": dec, "z": 0.0053, "logM": 10.9 },
+        ];
+        for row in rows.iter_mut() {
+            let coordinates = mongodb::bson::to_document(&Coordinates::new(ra, dec))?;
+            row.insert("coordinates", coordinates);
+        }
+        collection.insert_many(rows).await?;
+        collection
+            .create_index(
+                mongodb::IndexModel::builder()
+                    .keys(doc! { "coordinates.radec_geojson": "2dsphere" })
+                    .build(),
+            )
+            .await?;
+        let xmatches = HashMap::from([(NED.to_string(), vec![ngc4321()])]);
+        let log_mstar = |config: HostGalaxyConfig| {
+            let (xmatches, db) = (&xmatches, &db);
+            async move {
+                let association = associate_with_photometry(
+                    ra + 30.0 / 3600.0,
+                    dec,
+                    xmatches,
+                    &config,
+                    &[],
+                    &Survey::Ztf,
+                    "ZTF26aaaaaaa",
+                    db,
+                )
+                .await
+                .unwrap();
+                HostSummary::from(association.best_host.as_ref().unwrap()).log_mstar
+            }
+        };
+        let off = log_mstar(enabled_config()).await;
+        let on = log_mstar(HostGalaxyConfig {
+            stellar_mass_catalog: Some(catalog.to_string()),
+            ..enabled_config()
+        })
+        .await;
+        db.drop().await?;
+
+        assert_eq!(off, None);
+        assert_eq!(on, Some(10.9), "both duplicates are compared");
+        Ok(())
     }
 
     #[test]
