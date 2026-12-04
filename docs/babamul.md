@@ -356,10 +356,11 @@ Every ZTF and LSST alert carries its best host in `properties.best_host` (null
 when there is none). The summary includes host coordinates, association
 `posterior`, `sep_arcsec`, and `d_dlr`, the separation in units of the galaxy's
 directional light radius. Only NED-LVS hosts have a `dist_mpc`. `log_mstar` is
-the host's stellar mass, log10 in solar masses: REGALADE's where it lists the
-galaxy, else a color or W1 scaling relation on the host's Legacy Survey
-photometry, else NED-LVS's, which runs about 0.2 dex higher. `log_mstar_method`
-names the catalog or relation (`taylor2011_gi`, `bell2003_gr`, `cluver2014_w1`). `log_sfr` is log10 of the
+the host's stellar mass, log10 in solar masses: a color or W1 scaling relation
+on the host's Legacy Survey photometry, else REGALADE's where it lists the
+galaxy, else NED-LVS's. Both catalogs' masses run about 0.2 dex higher than the
+relations. `log_mstar_method` names the relation (`taylor2011_gi`,
+`bell2003_gr`, `cluver2014_w1`) or the catalog. `log_sfr` is log10 of the
 star formation rate in solar masses per year: NED-LVS's FUV+W4 or W4 SFR for a
 NED-LVS host (`log_sfr_method: NED:SFR_hybrid` or `NED:SFR_W4`), else one from
 the host's Legacy W3 flux (`cluver2017_w3`). All of them run high for early-type

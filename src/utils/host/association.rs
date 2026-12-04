@@ -49,8 +49,8 @@ pub struct StoredHostCandidate {
     /// `dist_mpc_method` says so.
     pub dist_mpc: Option<f64>,
     pub dist_mpc_method: Option<String>,
-    /// log10 of the stellar mass in solar masses: the stellar-mass catalog's,
-    /// else a scaling relation on the Legacy photometry, else NED-LVS's.
+    /// log10 of the stellar mass in solar masses: a scaling relation on the
+    /// Legacy photometry, else the stellar-mass catalog's, else NED-LVS's.
     #[serde(default)]
     pub log_mstar: Option<f64>,
     /// The catalog `log_mstar` came from, or the relation that produced it.

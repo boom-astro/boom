@@ -110,7 +110,6 @@ pub async fn associate_with_photometry(
         db,
     )
     .await;
-    add_stellar_mass(&mut association, config, survey, object_id, db).await;
     attach_photometry(
         &mut association,
         xmatches,
@@ -121,13 +120,16 @@ pub async fn associate_with_photometry(
         db,
     )
     .await;
+    // Stellar mass: Legacy relations, then REGALADE, then NED-LVS. Both catalogs'
+    // masses run ~0.2 dex above SED fits, so they only fill in for a missing Legacy row.
     add_derived_properties(&mut association, xmatches, config);
+    add_stellar_mass(&mut association, config, survey, object_id, db).await;
+    add_ned_stellar_mass(&mut association, xmatches, config);
     Some(association)
 }
 
-/// Without a stellar-mass catalog entry, the mass comes from scaling relations on
-/// the host's Legacy row, else NED-LVS's W1 mass, which runs ~0.2 dex above SED
-/// fits. The SFR is NED-LVS's for its own galaxies, else the Legacy W3 one.
+/// The mass from scaling relations on the host's Legacy row; the SFR is NED-LVS's
+/// for its own galaxies, else the Legacy W3 one.
 fn add_derived_properties(
     association: &mut HostGalaxyAssociation,
     xmatches: &HashMap<String, Vec<Document>>,
@@ -138,17 +140,9 @@ fn add_derived_properties(
     };
     let ned = ned_row(best, xmatches, config);
     let legacy = photometry::legacy_row(best, xmatches, config).map(|(_, row, _)| row);
-    let mass = if best.log_mstar.is_some() {
-        None
-    } else {
-        legacy
-            .and_then(|row| properties::stellar_mass(row, best.z, best.dist_mpc))
-            .map(|e| (e.log_value, e.method.to_string()))
-            .or_else(|| {
-                ned.and_then(|row| ned_log(row, "Mstar"))
-                    .map(|value| (value, config.ned_catalog.clone()))
-            })
-    };
+    let mass = legacy
+        .and_then(|row| properties::stellar_mass(row, best.z, best.dist_mpc))
+        .map(|e| (e.log_value, e.method.to_string()));
     let sfr = ned
         .and_then(|row| ned_star_formation_rate(row, &config.ned_catalog))
         .or_else(|| {
@@ -169,6 +163,30 @@ fn add_derived_properties(
             host.log_sfr = Some(*value);
             host.log_sfr_method = Some(method.clone());
         }
+    }
+}
+
+fn add_ned_stellar_mass(
+    association: &mut HostGalaxyAssociation,
+    xmatches: &HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+) {
+    let Some(best) = association.best_host.as_ref() else {
+        return;
+    };
+    if best.log_mstar.is_some() {
+        return;
+    }
+    let Some(value) = ned_row(best, xmatches, config).and_then(|row| ned_log(row, "Mstar")) else {
+        return;
+    };
+    for host in association
+        .best_host
+        .iter_mut()
+        .chain(association.candidates.first_mut())
+    {
+        host.log_mstar = Some(value);
+        host.log_mstar_method = Some(config.ned_catalog.clone());
     }
 }
 
@@ -273,6 +291,9 @@ async fn add_stellar_mass(
     ) else {
         return;
     };
+    if best.log_mstar.is_some() {
+        return;
+    }
     let (ra, dec, z) = (best.ra, best.dec, best.z);
     let radius = config.stellar_mass_match_arcsec;
     let search = crate::conf::CatalogXmatchConfig {
@@ -330,7 +351,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_best_host_takes_the_stellar_mass_at_its_redshift() -> anyhow::Result<()> {
+    async fn without_a_legacy_mass_the_host_takes_regalade_at_its_redshift() -> anyhow::Result<()> {
         use crate::utils::enums::Survey;
         use crate::utils::spatial::Coordinates;
 
@@ -358,14 +379,23 @@ mod tests {
                     .build(),
             )
             .await?;
-        let xmatches = HashMap::from([(NED.to_string(), vec![ngc4321()])]);
-        let log_mstar = |config: HostGalaxyConfig| {
-            let (xmatches, db) = (&xmatches, &db);
+        let nmgy = |mag: f64| 10f64.powf(-0.4 * (mag - 22.5));
+        let legacy = doc! {
+            "_id": 1_i64, "ra": ra, "dec": dec, "ebv": 0.02,
+            "flux_g": nmgy(10.5), "flux_ivar_g": 1.0,
+            "flux_r": nmgy(9.9), "flux_ivar_r": 1.0,
+        };
+        let regalade = HostGalaxyConfig {
+            stellar_mass_catalog: Some(catalog.to_string()),
+            ..enabled_config()
+        };
+        let mass = |config: &HostGalaxyConfig, xmatches: HashMap<String, Vec<Document>>| {
+            let (config, db) = (config.clone(), &db);
             async move {
                 let association = associate_with_photometry(
                     ra + 30.0 / 3600.0,
                     dec,
-                    xmatches,
+                    &xmatches,
                     &config,
                     &[],
                     &Survey::Ztf,
@@ -374,19 +404,30 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                HostSummary::from(association.best_host.as_ref().unwrap()).log_mstar
+                let best = HostSummary::from(association.best_host.as_ref().unwrap());
+                (best.log_mstar, best.log_mstar_method)
             }
         };
-        let off = log_mstar(enabled_config()).await;
-        let on = log_mstar(HostGalaxyConfig {
-            stellar_mass_catalog: Some(catalog.to_string()),
-            ..enabled_config()
-        })
+        let ned_only = || HashMap::from([(NED.to_string(), vec![ngc4321()])]);
+        let off = mass(&enabled_config(), ned_only()).await;
+        let on = mass(&regalade, ned_only()).await;
+        let with_legacy = mass(
+            &regalade,
+            HashMap::from([
+                (NED.to_string(), vec![ngc4321()]),
+                (regalade.ls_dr10_catalog.clone(), vec![legacy]),
+            ]),
+        )
         .await;
         db.drop().await?;
 
-        assert_eq!(off, None);
-        assert_eq!(on, Some(10.9), "both duplicates are compared");
+        assert_eq!(off, (None, None));
+        assert_eq!(
+            on,
+            (Some(10.9), Some(catalog.to_string())),
+            "both duplicates are compared"
+        );
+        assert_eq!(with_legacy.1.as_deref(), Some("bell2003_gr"));
         Ok(())
     }
 
@@ -414,6 +455,7 @@ mod tests {
                 associate_from_xmatches(185.728_75, 15.822_3 + 30.0 / 3600.0, &xmatches, &config)
                     .unwrap();
             add_derived_properties(&mut association, &xmatches, &config);
+            add_ned_stellar_mass(&mut association, &xmatches, &config);
             association
         };
 
@@ -440,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn without_a_catalog_mass_the_legacy_photometry_gives_one() {
+    fn the_legacy_photometry_gives_a_mass() {
         let config = enabled_config();
         let nmgy = |mag: f64| 10f64.powf(-0.4 * (mag - 22.5));
         let mut legacy = doc! {
