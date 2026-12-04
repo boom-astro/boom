@@ -8,6 +8,7 @@ pub mod filter;
 pub mod gcn;
 pub mod kafka;
 pub mod milvus;
+pub mod photometry;
 pub mod scheduler;
 pub mod tasks;
 pub mod utils;
