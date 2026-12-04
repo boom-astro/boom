@@ -4,6 +4,7 @@ use super::TaskError;
 use crate::utils::discovery::{
     fails_two_night_rule, held_to_precision, hold_to_precision, load_positions, with_mag_spread,
 };
+use crate::utils::enums::Survey;
 use crate::utils::heliolinc::LinkConfig;
 use crate::utils::identify::predict_radec_from;
 use crate::utils::linking::{angular_separation_deg, Detection, TrackletConfig};
@@ -11,9 +12,9 @@ use crate::utils::mpcorb::{elements_from_document, ORBITS_COLLECTION};
 use crate::utils::nbody::{load_planets, propagate_all};
 use crate::utils::sso_geometry::{OrbitalElements, ZTF};
 use crate::utils::tracks::{
-    acquire_lock, commit_upsert, delete_track, detection_id, release_lock, renew_lock,
-    stamp_members, summarise, Member, StoredTrack, TracksLock, UpsertPlan, COUNTERS_COLLECTION,
-    LOCK_RENEW_EVERY, TRACKS_COLLECTION,
+    acquire_lock, alerts_by_survey, commit_upsert, delete_track, detection_id, release_lock,
+    renew_lock, stamp_members, summarise, Member, StoredTrack, TracksLock, UpsertPlan,
+    COUNTERS_COLLECTION, LOCK_RENEW_EVERY, TRACKS_COLLECTION,
 };
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
@@ -63,6 +64,8 @@ struct Counts {
     cleaned_on_known_orbit: u64,
     deleted: u64,
     detections_dropped: u64,
+    #[serde(default)]
+    known_objects_dropped: u64,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -82,9 +85,10 @@ impl Pass {
 
     fn summary(&self) -> String {
         format!(
-            "{} cleaned, {} deleted",
+            "{} cleaned, {} deleted, {} known-object detections dropped",
             self.total(|c| c.cleaned),
-            self.total(|c| c.deleted)
+            self.total(|c| c.deleted),
+            self.total(|c| c.known_objects_dropped)
         )
     }
 }
@@ -100,6 +104,7 @@ enum Outcome {
 enum Against {
     Fit,
     KnownOrbit,
+    KnownObjects,
 }
 
 fn failed(e: impl std::fmt::Display) -> TaskError {
@@ -120,10 +125,98 @@ fn surveys_of(members: &[Member]) -> String {
     surveys.join("+")
 }
 
+async fn known_objects(
+    db: &Database,
+    members: &[Member],
+) -> Result<HashMap<i64, String>, mongodb::error::Error> {
+    let mut known = HashMap::new();
+    let Some(ids) = alerts_by_survey(members).remove(&Survey::Decam) else {
+        return Ok(known);
+    };
+    for chunk in ids.chunks(10_000) {
+        let mut cursor = db
+            .collection::<Document>(&format!("{}_alerts", Survey::Decam))
+            .find(doc! { "_id": { "$in": chunk }, "properties.sso.is_sso": true })
+            .projection(doc! { "properties.sso.designation": 1 })
+            .await?;
+        while let Some(doc) = cursor.try_next().await? {
+            let designation = doc
+                .get_document("properties")
+                .and_then(|p| p.get_document("sso"))
+                .and_then(|s| s.get_str("designation"));
+            if let (Ok(id), Ok(designation)) = (doc.get_i64("_id"), designation) {
+                known.insert(detection_id(&Survey::Decam, id), designation.to_string());
+            }
+        }
+    }
+    Ok(known)
+}
+
+fn known_members<'a>(
+    track: &StoredTrack,
+    known: &'a HashMap<i64, String>,
+) -> Vec<(Member, &'a str)> {
+    track
+        .member_keys()
+        .into_iter()
+        .filter_map(|member| {
+            let designation = known.get(&detection_id(&member.0, member.1))?;
+            (track.designation.as_deref() != Some(designation.as_str()))
+                .then_some((member, designation.as_str()))
+        })
+        .collect()
+}
+
+fn without(plan: UpsertPlan, gone: &[Member]) -> UpsertPlan {
+    let (mut members, mut epochs, mut dropped) = (Vec::new(), Vec::new(), plan.dropped.clone());
+    for (member, epoch) in plan.members.iter().zip(&plan.epochs) {
+        if gone.contains(member) {
+            dropped.push(member.clone());
+        } else {
+            members.push(member.clone());
+            epochs.push(*epoch);
+        }
+    }
+    let (n_detections, n_nights, arc_days, first_jd, last_jd) = summarise(&members, &epochs);
+    UpsertPlan {
+        members,
+        epochs,
+        n_detections,
+        n_nights,
+        arc_days,
+        first_jd,
+        last_jd,
+        dropped,
+        ..plan
+    }
+}
+
+async fn settle(
+    db: &Database,
+    plan: UpsertPlan,
+    positions: &HashMap<i64, Detection>,
+    against: Against,
+) -> Result<Outcome, mongodb::error::Error> {
+    let plan = with_mag_spread(db, plan, &HashMap::new(), positions).await?;
+    if !plan.meets(
+        TrackletConfig::default().min_detections,
+        LinkConfig::default().min_nights,
+    ) {
+        return Ok(Outcome::Deleted("too few detections or nights left"));
+    }
+    if fails_two_night_rule(&plan, plan.kind.as_deref()) {
+        return Ok(Outcome::Deleted(
+            "unidentified over two nights and failing the two-night rule",
+        ));
+    }
+    Ok(Outcome::Cleaned(plan, against))
+}
+
 async fn vet(
     db: &Database,
     track: &StoredTrack,
     positions: &HashMap<i64, Detection>,
+    known: &[(Member, &str)],
 ) -> Result<Outcome, mongodb::error::Error> {
     let mut plan = UpsertPlan::from(track.clone());
     let Some(epochs) = plan
@@ -137,8 +230,15 @@ async fn vet(
     if plan.epochs.len() != plan.members.len() {
         plan.epochs = epochs;
     }
+    if !known.is_empty() {
+        let gone: Vec<Member> = known.iter().map(|(member, _)| member.clone()).collect();
+        plan = without(plan, &gone);
+    }
     if !held_to_precision(&plan) {
-        return Ok(Outcome::NotChecked);
+        if known.is_empty() {
+            return Ok(Outcome::NotChecked);
+        }
+        return settle(db, plan, positions, Against::KnownObjects).await;
     }
     let run = HashMap::new();
     if let Some(designation) = plan.designation.as_deref() {
@@ -158,19 +258,12 @@ async fn vet(
     if plan.dropped.is_empty() {
         return Ok(Outcome::Unchanged);
     }
-    let plan = with_mag_spread(db, plan, &run, positions).await?;
-    if !plan.meets(
-        TrackletConfig::default().min_detections,
-        LinkConfig::default().min_nights,
-    ) {
-        return Ok(Outcome::Deleted("too few detections or nights left"));
-    }
-    if fails_two_night_rule(&plan, plan.kind.as_deref()) {
-        return Ok(Outcome::Deleted(
-            "unidentified over two nights and failing the two-night rule",
-        ));
-    }
-    Ok(Outcome::Cleaned(plan, Against::Fit))
+    let against = if plan.dropped.len() == known.len() {
+        Against::KnownObjects
+    } else {
+        Against::Fit
+    };
+    settle(db, plan, positions, against).await
 }
 
 async fn known_orbit(
@@ -221,41 +314,32 @@ async fn keep_on_known_orbit(
     positions: &HashMap<i64, Detection>,
 ) -> Result<Option<Outcome>, mongodb::error::Error> {
     let kept = on.iter().filter(|&&on| on).count();
-    if kept == on.len() {
+    if kept == on.len() && plan.dropped.is_empty() {
         return Ok(Some(Outcome::Unchanged));
     }
     if 2 * kept <= on.len() {
         return Ok(None);
     }
-    let (mut members, mut epochs, mut dropped) = (Vec::new(), Vec::new(), plan.dropped.clone());
-    for ((member, epoch), &kept) in plan.members.iter().zip(&plan.epochs).zip(on) {
-        if kept {
-            members.push(member.clone());
-            epochs.push(*epoch);
-        } else {
-            dropped.push(member.clone());
-        }
-    }
-    let (n_detections, n_nights, arc_days, first_jd, last_jd) = summarise(&members, &epochs);
-    let plan = UpsertPlan {
-        members,
-        epochs,
-        n_detections,
-        n_nights,
-        arc_days,
-        first_jd,
-        last_jd,
-        dropped,
-        ..plan.clone()
-    };
-    let plan = with_mag_spread(db, plan, run, positions).await?;
+    let gone: Vec<Member> = plan
+        .members
+        .iter()
+        .zip(on)
+        .filter(|&(_, &on)| !on)
+        .map(|(member, _)| member.clone())
+        .collect();
+    let plan = with_mag_spread(db, without(plan.clone(), &gone), run, positions).await?;
     if !plan.meets(
         TrackletConfig::default().min_detections,
         LinkConfig::default().min_nights,
     ) {
         return Ok(None);
     }
-    Ok(Some(Outcome::Cleaned(plan, Against::KnownOrbit)))
+    let against = if gone.is_empty() {
+        Against::KnownObjects
+    } else {
+        Against::KnownOrbit
+    };
+    Ok(Some(Outcome::Cleaned(plan, against)))
 }
 
 async fn take_lock(ctx: &TaskContext, db: &Database) -> Result<TracksLock, TaskError> {
@@ -275,10 +359,23 @@ async fn apply(
     db: &Database,
     track: &StoredTrack,
     outcome: Outcome,
+    known: &[(Member, &str)],
     dry_run: bool,
     pass: &mut Pass,
 ) {
     let name = track.designation.as_deref().unwrap_or("unidentified");
+    let known_note = if known.is_empty() {
+        String::new()
+    } else {
+        let mut designations: Vec<&str> = known.iter().map(|(_, d)| *d).collect();
+        designations.sort_unstable();
+        designations.dedup();
+        format!(
+            ", {} matched to known {}",
+            known.len(),
+            designations.join(", ")
+        )
+    };
     let counts = pass
         .by_survey
         .entry(surveys_of(&track.member_keys()))
@@ -294,14 +391,15 @@ async fn apply(
             let dropped = plan.dropped.len() as u64;
             let detail = match against {
                 Against::Fit => format!(
-                    "its orbit, residual {:.2}\" to {:.2}\"",
+                    "off its orbit, residual {:.2}\" to {:.2}\"",
                     track.bound_fit_residual_arcsec.unwrap_or(f64::NAN),
                     plan.bound_fit_residual_arcsec.unwrap_or(f64::NAN),
                 ),
-                Against::KnownOrbit => "its catalog orbit".to_string(),
+                Against::KnownOrbit => "off its catalog orbit".to_string(),
+                Against::KnownObjects => "dropped".to_string(),
             };
             ctx.info(format!(
-                "{} {} ({name}): {dropped} of {} detections off {detail}",
+                "{} {} ({name}): {dropped} of {} detections {detail}{known_note}",
                 if dry_run { "would clean" } else { "cleaned" },
                 track.id,
                 track.n_detections,
@@ -322,10 +420,11 @@ async fn apply(
                 counts.cleaned_on_known_orbit += 1;
             }
             counts.detections_dropped += dropped;
+            counts.known_objects_dropped += known.len() as u64;
         }
         Outcome::Deleted(reason) => {
             ctx.info(format!(
-                "{} {} ({name}): {} detections over {} nights, {reason}",
+                "{} {} ({name}): {} detections over {} nights, {reason}{known_note}",
                 if dry_run { "would delete" } else { "deleted" },
                 track.id,
                 track.n_detections,
@@ -339,6 +438,7 @@ async fn apply(
                 }
             }
             counts.deleted += 1;
+            counts.known_objects_dropped += known.len() as u64;
         }
     }
 }
@@ -372,6 +472,7 @@ async fn check_batch(
     }
     let members: Vec<Member> = tracks.iter().flat_map(|t| t.member_keys()).collect();
     let positions = load_positions(db, &members).await.map_err(failed)?;
+    let known_by_id = known_objects(db, &members).await.map_err(failed)?;
     let mut renewed = Instant::now();
     for doc in &docs {
         if ctx.is_canceled() {
@@ -387,8 +488,9 @@ async fn check_batch(
         }
         let id = doc.get_str("_id").map_err(failed)?.to_string();
         if let Some(track) = tracks.iter().find(|t| t.id == id) {
-            match vet(db, track, &positions).await {
-                Ok(outcome) => apply(ctx, db, track, outcome, params.dry_run, pass).await,
+            let known = known_members(track, &known_by_id);
+            match vet(db, track, &positions, &known).await {
+                Ok(outcome) => apply(ctx, db, track, outcome, &known, params.dry_run, pass).await,
                 Err(e) => {
                     ctx.error(format!("could not check {id}: {e}"));
                     pass.failed += 1;
