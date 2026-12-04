@@ -36,7 +36,7 @@ pub async fn get_cutouts(
     db: web::Data<Database>,
     cutout_storages: web::Data<HashMap<Survey, CutoutStorage>>,
 ) -> HttpResponse {
-    let _current_user = match current_user {
+    let current_user = match current_user {
         Some(user) => user,
         None => {
             return HttpResponse::Unauthorized().body("Unauthorized");
@@ -58,12 +58,15 @@ pub async fn get_cutouts(
     };
 
     if let Some(candid) = query.candid {
-        // Only public ZTF alerts are served. Any other candid reads as missing,
-        // so the response doesn't reveal whether a private alert exists.
+        // A ZTF candid outside the user's programids reads as missing, so the
+        // response doesn't reveal whether that alert exists.
         if survey == Survey::Ztf {
             let alert_collection = db.collection::<AlertCandidOnly>(&format!("{}_alerts", survey));
             match alert_collection
-                .find_one(doc! { "_id": candid, "candidate.programid": 1 })
+                .find_one(doc! {
+                    "_id": candid,
+                    "candidate.programid": {"$in": current_user.ztf_programids()},
+                })
                 .projection(doc! { "_id": 1 })
                 .await
             {
@@ -123,8 +126,10 @@ pub async fn get_cutouts(
             filter.insert("candidate.band", band.to_string());
         }
         if survey == Survey::Ztf {
-            // for ZTF, we also want to filter by programid 1 (public alerts) to avoid returning cutouts for private alerts
-            filter.insert("candidate.programid", 1);
+            filter.insert(
+                "candidate.programid",
+                doc! {"$in": current_user.ztf_programids()},
+            );
         }
         let candid = match alert_collection
             .find_one(filter)
@@ -166,8 +171,8 @@ pub async fn get_cutouts(
 ///
 /// Returns the cutouts found, in request order, and lists the candids that
 /// have none under `missing` rather than failing the whole request. For ZTF,
-/// only public (programid 1) alerts are served; any other candid is reported
-/// as missing.
+/// only alerts from the programids the user's access covers are served; any
+/// other candid is reported as missing.
 #[utoipa::path(
     post,
     path = "/babamul/surveys/{survey}/cutouts",
@@ -190,9 +195,9 @@ pub async fn get_batch_cutouts(
     db: web::Data<Database>,
     cutout_storages: web::Data<HashMap<Survey, CutoutStorage>>,
 ) -> HttpResponse {
-    if current_user.is_none() {
+    let Some(current_user) = current_user else {
         return HttpResponse::Unauthorized().body("Unauthorized");
-    }
+    };
     let survey = path.into_inner();
     if survey != Survey::Ztf && survey != Survey::Lsst {
         return response::bad_request(&format!(
@@ -212,12 +217,12 @@ pub async fn get_batch_cutouts(
     };
 
     // One alerts query gives each candid's jd and, for ZTF, doubles as the
-    // gate: only public alerts may be served. Candids that aren't are dropped
-    // before touching storage and reported as missing, so the response doesn't
-    // reveal whether a private alert exists.
+    // gate: only alerts from the user's programids may be served. Candids that
+    // aren't are dropped before touching storage and reported as missing, so the
+    // response doesn't reveal whether such an alert exists.
     let alert_collection = db.collection::<AlertJdOnly>(&format!("{}_alerts", survey));
     let filter = if survey == Survey::Ztf {
-        doc! { "candidate.programid": 1 }
+        doc! { "candidate.programid": {"$in": current_user.ztf_programids()} }
     } else {
         doc! {}
     };
