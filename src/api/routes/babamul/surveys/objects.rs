@@ -175,10 +175,8 @@ pub async fn get_object(
     current_user: Option<web::ReqData<BabamulUser>>,
     db: web::Data<Database>,
 ) -> HttpResponse {
-    // TODO: implement permissions for Babamul users, so we
-    // can constrain access to certain surveys' datapoints
-    let _current_user = match current_user {
-        Some(user) => user,
+    let ztf_programids = match current_user {
+        Some(user) => user.ztf_programids(),
         None => {
             return HttpResponse::Unauthorized().body("Unauthorized");
         }
@@ -205,7 +203,7 @@ pub async fn get_object(
             let mut alert_cursor = match alerts_collection
                 .find(doc! {
                     "objectId": &object_id,
-                    "candidate.programid": 1, // Babamul only returns public ZTF alerts
+                    "candidate.programid": {"$in": ztf_programids.clone()},
                 })
                 .with_options(find_options_recent)
                 .await
@@ -323,21 +321,20 @@ pub async fn get_object(
                 object_id: object_id.clone(),
                 candidate: newest_alert.candidate,
                 properties: newest_alert.properties,
-                // Limit photometry to programid 1 (public ZTF alerts)
                 prv_candidates: aux_entry
                     .prv_candidates
                     .into_iter()
-                    .filter(|c| c.prv_candidate.programid == 1)
+                    .filter(|c| ztf_programids.contains(&c.prv_candidate.programid))
                     .collect(),
                 prv_nondetections: aux_entry
                     .prv_nondetections
                     .into_iter()
-                    .filter(|c| c.prv_candidate.programid == 1)
+                    .filter(|c| ztf_programids.contains(&c.prv_candidate.programid))
                     .collect(),
                 fp_hists: aux_entry
                     .fp_hists
                     .into_iter()
-                    .filter(|c| c.fp_hist.programid == 1)
+                    .filter(|c| ztf_programids.contains(&c.fp_hist.programid))
                     .collect(),
                 classifications: newest_alert.classifications,
                 classifications_history,
@@ -438,21 +435,20 @@ pub async fn get_object(
                             object_id: ztf_obj.object_id,
                             ra: ztf_radec.0,
                             dec: ztf_radec.1,
-                            // Limit photometry to programid 1 (public ZTF alerts)
                             prv_candidates: ztf_obj
                                 .prv_candidates
                                 .into_iter()
-                                .filter(|c| c.prv_candidate.programid == 1)
+                                .filter(|c| ztf_programids.contains(&c.prv_candidate.programid))
                                 .collect(),
                             prv_nondetections: ztf_obj
                                 .prv_nondetections
                                 .into_iter()
-                                .filter(|c| c.prv_candidate.programid == 1)
+                                .filter(|c| ztf_programids.contains(&c.prv_candidate.programid))
                                 .collect(),
                             fp_hists: ztf_obj
                                 .fp_hists
                                 .into_iter()
-                                .filter(|c| c.fp_hist.programid == 1)
+                                .filter(|c| ztf_programids.contains(&c.fp_hist.programid))
                                 .collect(),
                             distance_arcsec: flare::spatial::great_circle_distance(
                                 ra,
@@ -1198,8 +1194,7 @@ async fn fetch_object_photometry(
                 .map_err(aux_lookup_error(object_id))?
                 .ok_or_else(not_found)?;
 
-            // Limit photometry to programid 1 (public ZTF alerts), as the object
-            // endpoint does.
+            // Model inputs stay on public ZTF alerts (programid 1).
             Ok((
                 serde_json::json!({
                     "prv_candidates": aux.prv_candidates
