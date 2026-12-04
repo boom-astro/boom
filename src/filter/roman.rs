@@ -4,24 +4,67 @@ use tracing::{debug, info, instrument, warn};
 
 use crate::alert::RomanCandidate;
 use crate::conf::AppConfig;
-use crate::enrichment::{fetch_alerts, LsstMatch, RomanPhotometry, ZtfMatch};
+use crate::enrichment::{fetch_alerts, RomanPhotometry};
 use crate::filter::{
-    add_decam_survey_match, aux_lookup, build_loaded_filters, decam_survey_match,
-    lsst_survey_match, record_filter_result, run_filters, survey_match_projection,
-    uses_field_in_filter, validate_filter_pipeline, watchlist_projections, ztf_survey_match, Alert,
-    AlertHostGalaxy, Classification, DecamMatch, Filter, FilterError, FilterResults, FilterWorker,
-    FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatches,
+    add_survey_matches, aux_lookup, build_loaded_filters, record_filter_result, run_filters,
+    uses_field_in_filter, validate_filter_pipeline, watchlist_projections, Alert, AlertHostGalaxy,
+    Classification, FetchedSurveyMatches, Filter, FilterError, FilterResults, FilterWorker,
+    FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatch,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
 use crate::utils::enums::Survey;
 use crate::utils::host::HostGalaxyAssociation;
 
-#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
-pub struct RomanSurveyMatches {
-    pub ztf: Option<ZtfMatch>,
-    pub lsst: Option<LsstMatch>,
-    pub decam: Option<DecamMatch>,
+fn roman_photometry(
+    prv_candidates: &[RomanPhotometry],
+    fp_hists: &[RomanPhotometry],
+) -> Vec<Photometry> {
+    let mut photometry = Vec::new();
+    for (points, origin) in [
+        (prv_candidates, Origin::Alert),
+        (fp_hists, Origin::ForcedPhot),
+    ] {
+        for doc in points {
+            let Some(band) = doc.band.as_ref() else {
+                continue;
+            };
+            photometry.push(Photometry {
+                jd: doc.jd,
+                flux: doc.flux,
+                flux_err: doc.flux_err,
+                band: format!("roman{}", band),
+                origin: origin.clone(),
+                programid: 1,
+                survey: Survey::Roman,
+                ra: doc.ra,
+                dec: doc.dec,
+            });
+        }
+    }
+    photometry.sort_by(|a, b| a.jd.partial_cmp(&b.jd).unwrap());
+    photometry
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct RomanMatch {
+    #[serde(rename = "objectId")]
+    pub object_id: String,
+    pub ra: f64,
+    pub dec: f64,
+    #[serde(default)]
+    pub prv_candidates: Vec<RomanPhotometry>,
+    #[serde(default)]
+    pub fp_hists: Vec<RomanPhotometry>,
+}
+
+pub fn roman_survey_match(roman_match: &RomanMatch) -> SurveyMatch {
+    SurveyMatch {
+        object_id: roman_match.object_id.clone(),
+        ra: roman_match.ra,
+        dec: roman_match.dec,
+        photometry: roman_photometry(&roman_match.prv_candidates, &roman_match.fp_hists),
+    }
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -36,7 +79,7 @@ pub struct RomanAlertForFilter {
     #[serde(default)]
     pub fp_hists: Vec<RomanPhotometry>,
     #[serde(default)]
-    pub survey_matches: Option<RomanSurveyMatches>,
+    pub survey_matches: Option<FetchedSurveyMatches>,
     #[serde(default)]
     pub host_galaxy: Option<HostGalaxyAssociation>,
 }
@@ -63,35 +106,9 @@ fn create_roman_filter_alert_pipeline() -> Vec<Document> {
             }
         },
         doc! {
-            "$addFields": {
-                "ztf_alias": { "$arrayElemAt": [{ "$arrayElemAt": [ "$aux.aliases.ZTF", 0 ] }, 0] },
-                "lsst_alias": { "$arrayElemAt": [{ "$arrayElemAt": [ "$aux.aliases.LSST", 0 ] }, 0] },
-            }
-        },
-        doc! {
-            "$lookup": {
-                "from": "ZTF_alerts_aux",
-                "localField": "ztf_alias",
-                "foreignField": "_id",
-                "as": "ztf_aux"
-            }
-        },
-        doc! {
-            "$lookup": {
-                "from": "LSST_alerts_aux",
-                "localField": "lsst_alias",
-                "foreignField": "_id",
-                "as": "lsst_aux"
-            }
-        },
-        doc! {
             "$project": doc! {
                 "objectId": 1,
                 "candidate": 1,
-                "survey_matches": {
-                    "ztf": survey_match_projection("ztf_aux", true),
-                    "lsst": survey_match_projection("lsst_aux", false),
-                },
                 "host_galaxy": { "$arrayElemAt": ["$aux.host_galaxy", 0] },
                 "prv_candidates": fetch_timeseries_op(
                     "aux.prv_candidates",
@@ -108,7 +125,16 @@ fn create_roman_filter_alert_pipeline() -> Vec<Document> {
             }
         },
     ];
-    add_decam_survey_match(&mut pipeline);
+    add_survey_matches(
+        &mut pipeline,
+        &[
+            Survey::Ztf,
+            Survey::Lsst,
+            Survey::Decam,
+            Survey::Winter,
+            Survey::Askap,
+        ],
+    );
     pipeline
 }
 
@@ -180,35 +206,12 @@ pub async fn build_roman_alerts(
             });
         }
 
-        let mut photometry = Vec::new();
-        for (points, origin) in [
-            (alert.prv_candidates.iter(), Origin::Alert),
-            (alert.fp_hists.iter(), Origin::ForcedPhot),
-        ] {
-            for doc in points {
-                let Some(band) = doc.band.as_ref() else {
-                    continue;
-                };
-                photometry.push(Photometry {
-                    jd: doc.jd,
-                    flux: doc.flux,
-                    flux_err: doc.flux_err,
-                    band: format!("roman{}", band),
-                    origin: origin.clone(),
-                    programid: 1,
-                    survey: Survey::Roman,
-                    ra: doc.ra,
-                    dec: doc.dec,
-                });
-            }
-        }
-        photometry.sort_by(|a, b| a.jd.partial_cmp(&b.jd).unwrap());
+        let photometry = roman_photometry(&alert.prv_candidates, &alert.fp_hists);
 
         let cutouts = candid_to_cutouts
             .remove(&candid)
             .ok_or_else(|| FilterWorkerError::MissingCutouts(candid))?;
 
-        let survey_matches = alert.survey_matches.unwrap_or_default();
         let alert = Alert {
             spectrum: None,
             candid: alert.candid,
@@ -226,11 +229,7 @@ pub async fn build_roman_alerts(
             cutout_template: cutouts.cutout_template,
             cutout_difference: cutouts.cutout_difference,
             survey: Survey::Roman,
-            survey_matches: SurveyMatches {
-                ztf: survey_matches.ztf.as_ref().map(ztf_survey_match),
-                lsst: survey_matches.lsst.as_ref().map(lsst_survey_match),
-                decam: survey_matches.decam.as_ref().map(decam_survey_match),
-            },
+            survey_matches: alert.survey_matches.unwrap_or_default().to_survey_matches(),
             host_galaxy: alert
                 .host_galaxy
                 .as_ref()

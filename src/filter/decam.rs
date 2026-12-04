@@ -4,14 +4,14 @@ use tracing::{debug, info, instrument, warn};
 
 use crate::alert::DecamCandidate;
 use crate::conf::AppConfig;
-use crate::enrichment::{fetch_alerts, LsstMatch, ZtfMatch};
+use crate::enrichment::fetch_alerts;
 use crate::filter::{
-    aux_lookup, build_loaded_filters, build_lsst_aux_data, build_ztf_aux_data,
-    insert_lsst_aux_pipeline_if_needed, insert_ztf_aux_pipeline_if_needed, lsst_survey_match,
-    record_filter_result, run_filters, update_aliases_index_multiple, uses_field_in_filter,
-    validate_filter_pipeline, watchlist_projections, without_track_filters, ztf_survey_match,
-    Alert, AlertHostGalaxy, Classification, Filter, FilterError, FilterResults, FilterWorker,
-    FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatch, SurveyMatches,
+    add_survey_matches, aux_lookup, build_loaded_filters, build_lsst_aux_data, build_ztf_aux_data,
+    insert_lsst_aux_pipeline_if_needed, insert_ztf_aux_pipeline_if_needed, record_filter_result,
+    run_filters, update_aliases_index_multiple, uses_field_in_filter, validate_filter_pipeline,
+    watchlist_projections, without_track_filters, Alert, AlertHostGalaxy, Classification,
+    FetchedSurveyMatches, Filter, FilterError, FilterResults, FilterWorker, FilterWorkerError,
+    LoadedFilter, Origin, Photometry, SurveyMatch,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
@@ -100,30 +100,6 @@ pub fn decam_survey_match(decam_match: &DecamMatch) -> SurveyMatch {
     }
 }
 
-/// Adds the DECam object matched to the alert, if any, to the survey matches of
-/// another survey's alert pipeline, which must end with its `$project` stage.
-pub fn add_decam_survey_match(pipeline: &mut Vec<Document>) {
-    let project_index = pipeline.len() - 1;
-    if let Some(survey_matches) = pipeline[project_index]
-        .get_document_mut("$project")
-        .ok()
-        .and_then(|project| project.get_document_mut("survey_matches").ok())
-    {
-        survey_matches.insert("decam", survey_match_projection("decam_aux", false));
-    }
-    pipeline.insert(
-        project_index,
-        doc! {
-            "$lookup": {
-                "from": "DECAM_alerts_aux",
-                "localField": "aux.aliases.DECAM.0",
-                "foreignField": "_id",
-                "as": "decam_aux"
-            }
-        },
-    );
-}
-
 /// For a filter running on another survey, the DECam aux data (prv_candidates,
 /// fp_hists) of the matched object it references, mirroring `build_lsst_aux_data`.
 pub fn build_decam_aux_data(
@@ -204,13 +180,6 @@ pub fn insert_decam_aux_pipeline_if_needed(
     }
 }
 
-/// ZTF and LSST objects matched to a DECam alert, with their photometry.
-#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
-pub struct DecamSurveyMatches {
-    pub ztf: Option<ZtfMatch>,
-    pub lsst: Option<LsstMatch>,
-}
-
 /// DECam alert as fetched from the database to build the outgoing alert packet.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct DecamAlertForFilter {
@@ -224,43 +193,15 @@ pub struct DecamAlertForFilter {
     #[serde(default)]
     pub fp_hists: Vec<DecamPhotometry>,
     #[serde(default)]
-    pub survey_matches: Option<DecamSurveyMatches>,
+    pub survey_matches: Option<FetchedSurveyMatches>,
     #[serde(default)]
     pub host_galaxy: Option<HostGalaxyAssociation>,
-}
-
-/// The object matched in another survey, from its aux lookup, or null.
-pub fn survey_match_projection(aux_field: &str, with_nondetections: bool) -> Document {
-    let aux = format!("${}", aux_field);
-    let mut then = doc! {
-        "objectId": { "$arrayElemAt": [ format!("{}._id", aux), 0 ] },
-        "prv_candidates": { "$arrayElemAt": [ format!("{}.prv_candidates", aux), 0 ] },
-        "fp_hists": { "$arrayElemAt": [ format!("{}.fp_hists", aux), 0 ] },
-        "ra": { "$add": [
-            { "$arrayElemAt": [{ "$arrayElemAt": [ format!("{}.coordinates.radec_geojson.coordinates", aux), 0 ] }, 0]},
-            180
-        ]},
-        "dec": { "$arrayElemAt": [{ "$arrayElemAt": [ format!("{}.coordinates.radec_geojson.coordinates", aux), 0 ] }, 1]},
-    };
-    if with_nondetections {
-        then.insert(
-            "prv_nondetections",
-            doc! { "$arrayElemAt": [ format!("{}.prv_nondetections", aux), 0 ] },
-        );
-    }
-    doc! {
-        "$cond": {
-            "if": { "$gt": [ { "$size": &aux }, 0 ] },
-            "then": then,
-            "else": null
-        }
-    }
 }
 
 /// Pipeline used to fetch full DECam alert data (candidate + lightcurve) to
 /// build the alert packets emitted after filtering.
 pub fn create_decam_filter_alert_pipeline() -> Vec<Document> {
-    vec![
+    let mut pipeline = vec![
         doc! {
             "$match": {
                 "_id": {"$in": []}
@@ -281,35 +222,9 @@ pub fn create_decam_filter_alert_pipeline() -> Vec<Document> {
             }
         },
         doc! {
-            "$addFields": {
-                "ztf_alias": { "$arrayElemAt": [{ "$arrayElemAt": [ "$aux.aliases.ZTF", 0 ] }, 0] },
-                "lsst_alias": { "$arrayElemAt": [{ "$arrayElemAt": [ "$aux.aliases.LSST", 0 ] }, 0] },
-            }
-        },
-        doc! {
-            "$lookup": {
-                "from": "ZTF_alerts_aux",
-                "localField": "ztf_alias",
-                "foreignField": "_id",
-                "as": "ztf_aux"
-            }
-        },
-        doc! {
-            "$lookup": {
-                "from": "LSST_alerts_aux",
-                "localField": "lsst_alias",
-                "foreignField": "_id",
-                "as": "lsst_aux"
-            }
-        },
-        doc! {
             "$project": doc! {
                 "objectId": 1,
                 "candidate": 1,
-                "survey_matches": {
-                    "ztf": survey_match_projection("ztf_aux", true),
-                    "lsst": survey_match_projection("lsst_aux", false),
-                },
                 "host_galaxy": { "$arrayElemAt": ["$aux.host_galaxy", 0] },
                 "prv_candidates": fetch_timeseries_op(
                     "aux.prv_candidates",
@@ -325,25 +240,36 @@ pub fn create_decam_filter_alert_pipeline() -> Vec<Document> {
                 ),
             }
         },
-        doc! {
-            "$project": doc! {
-                "objectId": 1,
-                "candidate": 1,
-                "prv_candidates.jd": 1,
-                "prv_candidates.forcediffimflux": 1,
-                "prv_candidates.forcediffimfluxunc": 1,
-                "prv_candidates.band": 1,
-                "prv_candidates.ra": 1,
-                "prv_candidates.dec": 1,
-                "fp_hists.jd": 1,
-                "fp_hists.forcediffimflux": 1,
-                "fp_hists.forcediffimfluxunc": 1,
-                "fp_hists.band": 1,
-                "survey_matches": 1,
-                "host_galaxy": 1,
-            }
-        },
-    ]
+    ];
+    add_survey_matches(
+        &mut pipeline,
+        &[
+            Survey::Ztf,
+            Survey::Lsst,
+            Survey::Winter,
+            Survey::Askap,
+            Survey::Roman,
+        ],
+    );
+    pipeline.push(doc! {
+        "$project": doc! {
+            "objectId": 1,
+            "candidate": 1,
+            "prv_candidates.jd": 1,
+            "prv_candidates.forcediffimflux": 1,
+            "prv_candidates.forcediffimfluxunc": 1,
+            "prv_candidates.band": 1,
+            "prv_candidates.ra": 1,
+            "prv_candidates.dec": 1,
+            "fp_hists.jd": 1,
+            "fp_hists.forcediffimflux": 1,
+            "fp_hists.forcediffimfluxunc": 1,
+            "fp_hists.band": 1,
+            "survey_matches": 1,
+            "host_galaxy": 1,
+        }
+    });
+    pipeline
 }
 
 /// Builds DECam Alert packets from the provided filter results.
@@ -420,7 +346,6 @@ pub async fn build_decam_alerts(
             .remove(&candid)
             .ok_or_else(|| FilterWorkerError::MissingCutouts(candid))?;
 
-        let survey_matches = alert.survey_matches.unwrap_or_default();
         let alert = Alert {
             spectrum: None,
             candid: alert.candid,
@@ -438,11 +363,7 @@ pub async fn build_decam_alerts(
             cutout_template: cutouts.cutout_template,
             cutout_difference: cutouts.cutout_difference,
             survey: Survey::Decam,
-            survey_matches: SurveyMatches {
-                ztf: survey_matches.ztf.as_ref().map(ztf_survey_match),
-                lsst: survey_matches.lsst.as_ref().map(lsst_survey_match),
-                decam: None,
-            },
+            survey_matches: alert.survey_matches.unwrap_or_default().to_survey_matches(),
             host_galaxy: alert
                 .host_galaxy
                 .as_ref()
