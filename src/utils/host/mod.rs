@@ -125,8 +125,9 @@ pub async fn associate_with_photometry(
     Some(association)
 }
 
-/// NED-LVS's W1 stellar mass and IR SFR for its own galaxies, then scaling
-/// relations on the host's Legacy row, fill in what the stellar-mass catalog did not.
+/// Without a stellar-mass catalog entry, the mass comes from scaling relations on
+/// the host's Legacy row, else NED-LVS's W1 mass, which runs ~0.2 dex above SED
+/// fits. The SFR is NED-LVS's for its own galaxies, else the Legacy W3 one.
 fn add_derived_properties(
     association: &mut HostGalaxyAssociation,
     xmatches: &HashMap<String, Vec<Document>>,
@@ -140,12 +141,12 @@ fn add_derived_properties(
     let mass = if best.log_mstar.is_some() {
         None
     } else {
-        ned.and_then(|row| ned_log(row, "Mstar"))
-            .map(|value| (value, config.ned_catalog.clone()))
+        legacy
+            .and_then(|row| properties::stellar_mass(row, best.z, best.dist_mpc))
+            .map(|e| (e.log_value, e.method.to_string()))
             .or_else(|| {
-                legacy
-                    .and_then(|row| properties::stellar_mass(row, best.z, best.dist_mpc))
-                    .map(|e| (e.log_value, e.method.to_string()))
+                ned.and_then(|row| ned_log(row, "Mstar"))
+                    .map(|value| (value, config.ned_catalog.clone()))
             })
     };
     let sfr = ned
@@ -390,21 +391,21 @@ mod tests {
     }
 
     #[test]
-    fn a_ned_host_takes_the_ned_lvs_mass_and_sfr_before_the_legacy_ones() {
+    fn a_ned_host_takes_the_legacy_mass_and_the_ned_lvs_sfr_first() {
         let config = enabled_config();
         let mut host = ngc4321();
         host.insert("Mstar", 7.0e10);
         host.insert("SFR_W4", 2.0);
         host.insert("SFR_hybrid", 3.0);
         let nmgy = |mag: f64| 10f64.powf(-0.4 * (mag - 22.5));
-        let legacy = doc! {
+        let mut legacy = doc! {
             "_id": 1_i64, "ra": 185.728_75, "dec": 15.822_3, "ebv": 0.02,
             "flux_g": nmgy(10.5), "flux_ivar_g": 1.0,
             "flux_r": nmgy(9.9), "flux_ivar_r": 1.0,
             "flux_w1": nmgy(9.8), "flux_ivar_w1": 1.0,
             "flux_w3": nmgy(8.9), "flux_ivar_w3": 1.0,
         };
-        let derive = |host: &Document| {
+        let derive = |host: &Document, legacy: &Document| {
             let xmatches = HashMap::from([
                 (NED.to_string(), vec![host.clone()]),
                 (config.ls_dr10_catalog.clone(), vec![legacy.clone()]),
@@ -416,21 +417,25 @@ mod tests {
             association
         };
 
-        let association = derive(&host);
+        let association = derive(&host, &legacy);
         let best = HostSummary::from(association.best_host.as_ref().unwrap());
-        assert_close!(best.log_mstar.unwrap(), 7.0e10_f64.log10());
-        assert_eq!(best.log_mstar_method.as_deref(), Some(NED));
+        assert_eq!(best.log_mstar_method.as_deref(), Some("bell2003_gr"));
         assert_close!(best.log_sfr.unwrap(), 3.0_f64.log10());
         assert_eq!(best.log_sfr_method.as_deref(), Some("NED:SFR_hybrid"));
         assert_eq!(association.candidates[0].log_sfr, best.log_sfr);
 
+        legacy.insert("flux_g", -1.0);
+        let best = derive(&host, &legacy).best_host.unwrap();
+        assert_close!(best.log_mstar.unwrap(), 7.0e10_f64.log10());
+        assert_eq!(best.log_mstar_method.as_deref(), Some(NED));
+
         host.insert("SFR_hybrid", Bson::Null);
-        let best = derive(&host).best_host.unwrap();
+        let best = derive(&host, &legacy).best_host.unwrap();
         assert_close!(best.log_sfr.unwrap(), 2.0_f64.log10());
         assert_eq!(best.log_sfr_method.as_deref(), Some("NED:SFR_W4"));
 
         host.insert("SFR_W4", 0.0);
-        let best = derive(&host).best_host.unwrap();
+        let best = derive(&host, &legacy).best_host.unwrap();
         assert_eq!(best.log_sfr_method.as_deref(), Some("cluver2017_w3"));
     }
 
