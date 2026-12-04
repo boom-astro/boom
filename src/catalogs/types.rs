@@ -2310,9 +2310,9 @@ impl super::arrow::FromRecordBatch for Scope {
             };
             rows.push(Scope {
                 id,
-                gaia_edr3_id: gaia_edr3_id[row],
-                allwise_id: allwise_id[row],
-                ps1_dr1_id: ps1_dr1_id[row],
+                gaia_edr3_id: gaia_edr3_id[row].filter(|&v| v != 0),
+                allwise_id: allwise_id[row].filter(|&v| v != 0),
+                ps1_dr1_id: ps1_dr1_id[row].filter(|&v| v != 0),
                 ra,
                 dec,
                 period: period[row],
@@ -3192,20 +3192,20 @@ mod tests {
     }
 
     #[test]
-    fn scope_serializes_all_99_published_fields_verbatim() {
+    fn scope_serializes_the_published_fields_and_drops_zero_ids() {
         use crate::catalogs::arrow::FromRecordBatch;
 
         for int_meta in [false, true] {
             let rows = Scope::from_batch(&scope_batch(int_meta, &[])).expect("parses");
             assert_eq!(rows.len(), 1);
             let doc = mongodb::bson::to_document(&rows[0]).expect("serializes");
-            assert_eq!(doc.len(), 99);
+            assert_eq!(doc.len(), 98);
             assert_eq!(doc.get_i64("_id").ok(), Some(10245001000003));
             assert_eq!(
                 doc.get_i64("Gaia_EDR3___id").ok(),
                 Some(5023215495374808192)
             );
-            assert_eq!(doc.get_i64("PS1_DR1___id").ok(), Some(0));
+            assert!(!doc.contains_key("PS1_DR1___id"));
             assert_eq!(doc.get_i32("field").ok(), Some(245));
             assert_eq!(doc.get_i32("filter").ok(), Some(2));
             assert_eq!(doc.get_f64("vnv_dnn").ok(), Some(0.93));
