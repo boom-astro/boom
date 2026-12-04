@@ -2460,11 +2460,9 @@ mod tests {
     #[test]
     fn twomass_rejects_a_truncated_line() {
         let short = "12.3|4.5|not|enough|fields";
-        assert!(
-            TwoMass::from_line(short)
-                .unwrap_err()
-                .contains("expected 60 fields")
-        );
+        assert!(TwoMass::from_line(short)
+            .unwrap_err()
+            .contains("expected 60 fields"));
     }
 
     #[test]

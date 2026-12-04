@@ -24,8 +24,8 @@ pub mod types;
 use crate::tasks::TaskContext;
 use download::{Boompy, Chunk, DownloadError};
 use ingest::{IngestError, IngestReport, Inserter};
+use mongodb::bson::{doc, Document};
 use mongodb::Database;
-use mongodb::bson::{Document, doc};
 use std::path::{Path, PathBuf};
 use tracing::instrument;
 
@@ -260,7 +260,8 @@ pub const CATALOGS: &[CatalogDef] = &[
         id: "panstarrs-hosts",
         collection: PS1_HOSTS_COLLECTION,
         title: "Pan-STARRS DR2 Host Galaxies",
-        description: "Staged DR2 stack sizes and PS1-STRM classifications and photo-zs, joined by objID.",
+        description:
+            "Staged DR2 stack sizes and PS1-STRM classifications and photo-zs, joined by objID.",
         reader: Reader::Ps1Hosts,
         source: Source::Staged,
         aliases: &[],
@@ -294,7 +295,8 @@ pub const CATALOGS: &[CatalogDef] = &[
         id: "archival-repeat-rv",
         collection: ARCHIVAL_REPEAT_RV_COLLECTION,
         title: "Archival repeat radial velocity candidates",
-        description: "Ranked repeat-RV candidates from public LAMOST, SDSS, DESI and 4MOST visit metadata.",
+        description:
+            "Ranked repeat-RV candidates from public LAMOST, SDSS, DESI and 4MOST visit metadata.",
         reader: Reader::ArchivalRepeatRv,
         source: Source::Staged,
         aliases: &[],
@@ -303,7 +305,8 @@ pub const CATALOGS: &[CatalogDef] = &[
         id: "archival-spectrum-objects",
         collection: ARCHIVAL_SPECTRUM_OBJECTS,
         title: "Archival spectroscopy objects",
-        description: "Versioned source inventory and candidates awaiting spectra, with watchlist gains.",
+        description:
+            "Versioned source inventory and candidates awaiting spectra, with watchlist gains.",
         reader: Reader::ArchivalSpectrumObjects,
         source: Source::Staged,
         aliases: &[],
@@ -1724,11 +1727,9 @@ mod state_tests {
         assert!(doc.get_str("status").is_ok_and(|s| s == "ingesting"));
 
         // The claim that owns the run still works.
-        assert!(
-            record_chunk(&state, def.collection, "chunk-1", 5, second)
-                .await
-                .unwrap()
-        );
+        assert!(record_chunk(&state, def.collection, "chunk-1", 5, second)
+            .await
+            .unwrap());
         state.delete_many(doc! {}).await.unwrap();
     }
 
@@ -1745,11 +1746,9 @@ mod state_tests {
         // Nothing has dropped this collection, so the first attempt must.
         assert!(should_drop(true, "run-1", None));
         let claim = start_state(&state, &def, 3, Some("run-1")).await.unwrap();
-        assert!(
-            record_chunk(&state, def.collection, "chunk-1", 5, claim)
-                .await
-                .unwrap()
-        );
+        assert!(record_chunk(&state, def.collection, "chunk-1", 5, claim)
+            .await
+            .unwrap());
 
         // The same run, claimed again after its lease lapsed. It recognizes its
         // own drop and resumes.
