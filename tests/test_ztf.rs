@@ -359,8 +359,6 @@ async fn test_enrich_ztf_alert() {
         .get_document("gp_fit")
         .expect("gp_fit must be written");
     assert!(gp_fit.contains_key("reduced_chi2"));
-    // Null unless the alert is in the Galactic plane with enough points.
-    assert!(alert.contains_key("microlensing_fit"));
 
     // only the first epoch of each band has a positive flux
     let photstats = properties.get_document("photstats").unwrap();

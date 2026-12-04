@@ -25,7 +25,6 @@ use crate::utils::lightcurves::{
     STATIONARY_MIN_FORCED_SNR, ZTF_ZP,
 };
 use crate::utils::linking::{angular_separation_deg, night_at};
-use crate::utils::microlensing::{self, MicrolensingInput, Observer};
 use crate::utils::mpcorb::{
     elements_from_document, is_comet_designation, normalize_ztf_ssnamenr, ORBITS_COLLECTION,
 };
@@ -929,20 +928,6 @@ fn gp_observations(alert: &ZtfAlertForEnrichment, config: &rust_gp::GpConfig) ->
     gp_fit::observations(points, config)
 }
 
-/// Alert then forced difference fluxes up to this alert, for the microlensing fit.
-pub fn microlensing_input(alert: &ZtfAlertForEnrichment) -> MicrolensingInput {
-    let photometry = alert.prv_candidates.iter().chain(&alert.fp_hists);
-    MicrolensingInput {
-        ra: alert.candidate.candidate.ra,
-        dec: alert.candidate.candidate.dec,
-        observer: Observer::Earth,
-        points: microlensing::flux_points(
-            photometry.map(|p| (p.jd, p.flux, p.flux_err, Some(&p.band))),
-            alert.candidate.candidate.jd,
-        ),
-    }
-}
-
 #[cfg(feature = "gpu")]
 fn to_villar_photometry(p: &PhotometryMag) -> Option<villar_pso::PhotometryMag> {
     let band = match p.band {
@@ -970,7 +955,6 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         let client = db.client().clone();
         let alert_collection = db.collection("ZTF_alerts");
         let mpc_orbits = db.collection(ORBITS_COLLECTION);
-        microlensing::load_ephemeris().await;
         let sso_baselines = db.collection(BASELINES_COLLECTION);
         let alert_cutout_storage = config.build_cutout_storage(&Survey::Ztf).await?;
 
@@ -1128,7 +1112,6 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         // One per work item, in the same order.
         let mut gp_inputs: Vec<(i64, Vec<rust_gp::Obs>)> = Vec::with_capacity(alerts.len());
         let mut fit_inputs: Vec<Vec<PhotometryMag>> = Vec::with_capacity(alerts.len());
-        let mut microlensing_inputs: Vec<MicrolensingInput> = Vec::with_capacity(alerts.len());
         #[cfg(feature = "gpu")]
         let mut villar_inputs: Vec<(i64, Vec<PhotometryMag>)> = Vec::new();
         for alert in alerts {
@@ -1152,7 +1135,6 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
                 villar_inputs.push((candid, fit_lightcurve.clone()));
             }
             fit_inputs.push(fit_lightcurve);
-            microlensing_inputs.push(microlensing_input(&alert));
 
             gp_inputs.push((candid, gp_observations(&alert, &gp_config)));
             work_items.push(AlertWork {
@@ -1191,12 +1173,8 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         let gp_task = tokio::task::spawn_blocking(move || {
             gp_span.in_scope(|| gp_fit::fit_many(&gp_inputs, &gp_config))
         });
-        let microlensing_span = span.clone();
         let fits_task = tokio::task::spawn_blocking(move || {
             span.in_scope(|| lightcurve_fits::fit_many(&fit_inputs))
-        });
-        let microlensing_task = tokio::task::spawn_blocking(move || {
-            microlensing_span.in_scope(|| microlensing::fit_many(&microlensing_inputs))
         });
 
         let classifications_list = self.classify(&self.models, &work_items)?;
@@ -1213,11 +1191,6 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
                 Vec::new()
             })
             .into_iter();
-        let mut microlensing_fits = microlensing_task
-            .await
-            .inspect_err(|e| warn!("microlensing fitting failed for the whole batch: {}", e))
-            .ok()
-            .map(Vec::into_iter);
 
         for (item, mut classifications) in work_items.into_iter().zip(classifications_list) {
             // Extracting the fusion embedding from the classifications
@@ -1242,9 +1215,6 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
             if let Some(Some(fit)) = fits.next() {
                 set_doc.insert("arnett_fit", mongify(&fit.arnett));
                 set_doc.insert("thermal_fit", mongify(&fit.thermal));
-            }
-            if let Some(fit) = microlensing_fits.as_mut().and_then(Iterator::next) {
-                set_doc.insert("microlensing_fit", microlensing::to_bson(fit.as_ref()));
             }
 
             updates.push(WriteModel::UpdateOne(

@@ -1,11 +1,10 @@
 # Microlensing fits
 
-ZTF, LSST and Roman alerts in the Galactic plane get a point-source point-lens
-microlensing fit under `microlensing_fit`, computed on the CPU with
+Roman alerts in the Galactic plane get a point-source point-lens microlensing
+fit under `microlensing_fit`, computed on the CPU with
 [`lightcurve-fitting`](https://github.com/boom-astro/lightcurve-fitting)'s
-`fit_pspl`. Like the [Arnett and temperature fits](lightcurve-fits.md), it is
-stored per alert, from the light curve as it stood at that alert's epoch, and
-filters can use it.
+`fit_pspl`. It is stored per alert, from the light curve as it stood at that
+alert's epoch, and filters can use it. ZTF and LSST alerts are not fit.
 
 The parameters follow [BAGLE](https://github.com/MovingUniverseLab/BAGLE_Microlensing)'s
 `PSPL_Phot_Par_Param1` ([Lu et al. 2025](https://arxiv.org/abs/2512.03364)),
@@ -14,9 +13,8 @@ so a fit can seed BAGLE or another sampler with the same model.
 
 ## What is fitted
 
-The alert's own survey's signed difference fluxes (`psfFlux`, nJy): its
-detections, then its forced photometry, up to its epoch, one point per
-exposure. Each band is a separate data set with its own source and blend
+The alert's signed difference fluxes (`psfFlux`, nJy): its detections, then
+its forced photometry, up to its epoch, one point per exposure. Each band is a separate data set with its own source and blend
 flux:
 
 ```
@@ -26,9 +24,9 @@ F(t) = source_flux · A(t) + blend_flux
 ```
 
 `P(t)` is the observer's barycentric position from JPL DE440s, negated and
-projected onto East and North at the alert, in AU. The observer is Earth for
-ZTF and LSST, and the Sun–Earth L2 point for Roman (Earth plus 0.01 AU away
-from the Sun, ignoring Roman's halo orbit). The kernel is the one the
+projected onto East and North at the alert, in AU. The observer is the
+Sun–Earth L2 point, taken as Earth plus 0.01 AU away from the Sun; Roman's
+halo orbit about L2 is ignored. The kernel is the one the
 orbit tasks use (`utils::nbody::load_planets`): workers download it on first
 start, and fit without parallax if it is unavailable.
 
@@ -50,7 +48,7 @@ beats a flat light curve by Δχ² ≥ 25.
 | `tE` / `tE_err` | Einstein crossing time | days |
 | `piE_E`, `piE_N` / `_err` | Microlensing parallax, East and North; 0 without parallax | |
 | `parallax` | Whether πE was fit | |
-| `observer` | `earth` or `L2`, BAGLE's `obsLocation` | |
+| `observer` | `L2`, BAGLE's `obsLocation` | |
 | `peak_magnification` | A(\|u0\|) | |
 | `chi2`, `reduced_chi2` | Of the fit | |
 | `chi2_no_parallax` | Of the fit without parallax | |
@@ -70,10 +68,6 @@ Errors come from the Fisher matrix, scaled up by the reduced χ² when it exceed
 `u0_amp` and of the parallax component perpendicular to the ecliptic fits
 about as well. The fit keeps whichever is lower in χ², so sample both before
 reading the sign.
-
-A band whose difference fluxes come from more than one reference image (a ZTF
-source on two fields) breaks the single blend flux per band. The fit then
-shows a poor `reduced_chi2`.
 
 ## In a filter
 

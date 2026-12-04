@@ -18,13 +18,12 @@ pub use decam::{
     DecamAlertForEnrichment, DecamAlertProperties, DecamEnrichmentWorker, DecamSsoAssociation,
 };
 pub use lsst::{
-    create_lsst_alert_pipeline, lsst_alert_properties,
-    microlensing_input as lsst_microlensing_input, LsstAlertForEnrichment, LsstAlertProperties,
+    create_lsst_alert_pipeline, lsst_alert_properties, LsstAlertForEnrichment, LsstAlertProperties,
     LsstEnrichmentWorker, LsstMatch, LsstPhotometry, LsstSurveyMatches,
 };
 pub use roman::{
-    create_roman_alert_pipeline, microlensing_input as roman_microlensing_input,
-    RomanAlertForEnrichment, RomanAlertProperties, RomanEnrichmentWorker, RomanPhotometry,
+    create_roman_alert_pipeline, RomanAlertForEnrichment, RomanAlertProperties,
+    RomanEnrichmentWorker, RomanPhotometry,
 };
 pub use spectra::{
     create_spectra_alert_pipeline, spectra_properties, SpectraAlertProperties,
@@ -36,8 +35,7 @@ pub use winter::{
 };
 pub use ztf::{
     create_ztf_alert_pipeline, deserialize_ztf_alert_lightcurve, deserialize_ztf_forced_lightcurve,
-    microlensing_input as ztf_microlensing_input, ztf_alert_properties_without_sso,
-    ZtfAlertClassifications, ZtfAlertForEnrichment, ZtfAlertProperties, ZtfEnrichmentWorker,
-    ZtfForcedPhotometry, ZtfMatch, ZtfPhotometry, ZtfSsoAssociation, ZtfSubsetWorker,
-    ZtfSurveyMatches,
+    ztf_alert_properties_without_sso, ZtfAlertClassifications, ZtfAlertForEnrichment,
+    ZtfAlertProperties, ZtfEnrichmentWorker, ZtfForcedPhotometry, ZtfMatch, ZtfPhotometry,
+    ZtfSsoAssociation, ZtfSubsetWorker, ZtfSurveyMatches,
 };

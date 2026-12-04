@@ -6,11 +6,10 @@ use crate::{
     enrichment::{
         add_decam_match, create_decam_alert_pipeline, create_lsst_alert_pipeline,
         create_ztf_alert_pipeline, decam_alert_properties_without_sso, lsst_alert_properties,
-        lsst_microlensing_input, ztf_alert_properties_without_sso, ztf_microlensing_input,
-        DecamAlertForEnrichment, EnrichmentWorkerError, LsstAlertForEnrichment,
-        ZtfAlertForEnrichment,
+        ztf_alert_properties_without_sso, DecamAlertForEnrichment, EnrichmentWorkerError,
+        LsstAlertForEnrichment, ZtfAlertForEnrichment,
     },
-    utils::{db::mongify, enums::Survey, lightcurve_fits, lightcurves::Band, microlensing},
+    utils::{db::mongify, enums::Survey, lightcurve_fits, lightcurves::Band},
 };
 use futures::TryStreamExt;
 use mongodb::bson::{doc, from_document, Bson, Document};
@@ -116,11 +115,9 @@ fn enrich(survey: &Survey, document: Document) -> Result<Option<Document>, Simul
     match survey {
         Survey::Lsst => {
             let alert: LsstAlertForEnrichment = from_document(document)?;
-            let fit = microlensing::fit(&lsst_microlensing_input(&alert));
-            Ok(Some(doc! {
-                "properties": mongify(&lsst_alert_properties(&alert)),
-                "microlensing_fit": microlensing::to_bson(fit.as_ref()),
-            }))
+            Ok(Some(
+                doc! { "properties": mongify(&lsst_alert_properties(&alert)) },
+            ))
         }
         Survey::Ztf => {
             let alert: ZtfAlertForEnrichment = from_document(document)?;
@@ -131,8 +128,6 @@ fn enrich(survey: &Survey, document: Document) -> Result<Option<Document>, Simul
                         fields.insert("arnett_fit", mongify(&fits.arnett));
                         fields.insert("thermal_fit", mongify(&fits.thermal));
                     }
-                    let fit = microlensing::fit(&ztf_microlensing_input(&alert));
-                    fields.insert("microlensing_fit", microlensing::to_bson(fit.as_ref()));
                     Ok(Some(fields))
                 }
                 Err(EnrichmentWorkerError::EmptyLightcurve(_)) => Ok(None),
