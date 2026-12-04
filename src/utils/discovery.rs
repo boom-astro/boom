@@ -202,6 +202,7 @@ pub async fn load_unknown(
             "candidate.snr": { "$gte": 5.0 },
             "properties.stationary": false,
             "properties.detection_history.n_det": { "$lte": 1 },
+            "properties.sso.is_sso": { "$ne": true },
         },
         Survey::Winter => doc! {
             "candidate.jd": jd,
