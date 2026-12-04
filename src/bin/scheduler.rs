@@ -127,14 +127,16 @@ async fn refresh_mpc_orbits_if_due(db: &Database) {
     }
 
     // No progress bar: this output is a log, not a terminal.
-    match mpcorb::refresh_orbits(Some(db), mpcorb::DEFAULT_MPCORB_URL, 10_000, now, false).await {
+    match mpcorb::refresh_orbits(db, None, 10_000, now, false, false).await {
         Ok(report) => {
             for sample in &report.rejected_samples {
                 warn!("rejected record-shaped line: {}", sample);
             }
             info!(
                 orbits = report.parsed,
+                comets = report.comets,
                 skipped = report.skipped,
+                source = report.source.as_str(),
                 "MPC_orbits refreshed"
             );
             record_mpc_orbits_state(Some(0.0), Some(report.parsed));

@@ -347,8 +347,9 @@ pub const TASKS: &[TaskSpec] = &[
     TaskSpec {
         id: mpcorb_ingest::TASK_TYPE,
         title: "Refresh MPC orbital elements",
-        description: "Re-download MPCORB and swap it into MPC_orbits. The scheduler does \
-                      this on its own; use this to force a refresh or validate a parse.",
+        description: "Rebuild MPC_orbits from the replicated MPC orbit table, or from MPCORB \
+                      where there is none. The scheduler does this on its own; use this to \
+                      force a refresh or validate a parse.",
         // Staged and swapped atomically, so a rerun replaces wholesale.
         idempotent: true,
         destructive: false,
