@@ -21,6 +21,7 @@ use crate::utils::linking::{
     angular_separation_deg, circular_mean_deg, find_tracklets, night_of, night_start, Detection,
     Tracklet, TrackletConfig,
 };
+use crate::utils::mpcorb::is_comet_designation;
 use crate::utils::orbit_fit::{
     fit_within, observed_minus_computed, within_precision, Observation, OrbitFit,
 };
@@ -35,7 +36,7 @@ use crate::utils::tracks::{
 use futures::StreamExt;
 use mongodb::bson::{doc, Document};
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tracing::{error, info};
 
@@ -748,6 +749,38 @@ pub fn designations(
         .collect()
 }
 
+const COMET_MATCH_ARCSEC: f64 = 15.0;
+
+/// The detections of each cataloged comet, by designation.
+pub fn known_comets(detections: &[Detection], orbits: &[OrbitEntry]) -> Vec<(String, Vec<i64>)> {
+    let comets: Vec<OrbitEntry> = orbits
+        .iter()
+        .filter(|o| is_comet_designation(&o.designation))
+        .cloned()
+        .collect();
+    if comets.is_empty() || detections.is_empty() {
+        return Vec::new();
+    }
+    let cfg = IdentifyConfig {
+        match_radius_arcsec: COMET_MATCH_ARCSEC,
+        ..IdentifyConfig::default()
+    };
+    let mut by_comet: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for m in identify(detections, &comets, &cfg) {
+        by_comet
+            .entry(m.designation)
+            .or_default()
+            .push(m.detection_id);
+    }
+    by_comet
+        .into_iter()
+        .map(|(designation, mut ids)| {
+            ids.sort_unstable();
+            (designation, ids)
+        })
+        .collect()
+}
+
 pub fn satellites(groups: &[Vec<i64>], detections: &[Detection]) -> Vec<Option<&'static str>> {
     let by_id: HashMap<i64, &Detection> = detections.iter().map(|d| (d.id, d)).collect();
     groups
@@ -1274,6 +1307,36 @@ pub async fn persist_fast_tracklets(
         dry_run,
         &HashMap::new(),
         (2, 1),
+        stop,
+    )
+    .await
+}
+
+pub async fn persist_comets(
+    db: &mongodb::Database,
+    comets: &[(String, Vec<i64>)],
+    detections: &[Detection],
+    dry_run: bool,
+    stop: &Stop,
+) -> PersistReport {
+    let candidates = comets.iter().map(|(_, ids)| Candidate {
+        members: ids.clone(),
+        fit: (BoundFit::Ungated, None),
+        orbit: None,
+    });
+    let known: Vec<Option<String>> = comets.iter().map(|(d, _)| Some(d.clone())).collect();
+    persist(
+        db,
+        "known comets",
+        None,
+        candidates,
+        detections,
+        &HashMap::new(),
+        &known,
+        &[],
+        dry_run,
+        &HashMap::new(),
+        (1, 1),
         stop,
     )
     .await
