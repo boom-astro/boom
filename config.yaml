@@ -764,6 +764,8 @@ crossmatch:
         nobs_i: 1
         nobs_z: 1
         flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
         fracflux_w1: 1
     LSDR9:
       radius: 30.0
@@ -1262,6 +1264,8 @@ crossmatch:
         nobs_i: 1
         nobs_z: 1
         flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
         fracflux_w1: 1
     LSDR9:
       radius: 30.0
@@ -1760,6 +1764,8 @@ crossmatch:
         nobs_i: 1
         nobs_z: 1
         flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
         fracflux_w1: 1
     LSDR9:
       radius: 30.0
@@ -2250,6 +2256,8 @@ crossmatch:
         nobs_i: 1
         nobs_z: 1
         flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
         fracflux_w1: 1
     LSDR9:
       radius: 30.0
@@ -2762,6 +2770,8 @@ crossmatch:
         nobs_i: 1
         nobs_z: 1
         flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
         fracflux_w1: 1
     LSDR9:
       radius: 30.0

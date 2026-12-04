@@ -37,6 +37,7 @@ mod error;
 mod likelihood;
 mod photometry;
 mod prior;
+mod properties;
 mod ps1;
 mod rband;
 mod sersic;
@@ -120,7 +121,63 @@ pub async fn associate_with_photometry(
         db,
     )
     .await;
+    add_derived_properties(&mut association, xmatches, config);
     Some(association)
+}
+
+/// NED-LVS's W1 stellar mass for its own galaxies, then scaling relations on the
+/// host's Legacy row, fill in what the stellar-mass catalog did not.
+fn add_derived_properties(
+    association: &mut HostGalaxyAssociation,
+    xmatches: &HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+) {
+    let Some(best) = association.best_host.as_ref() else {
+        return;
+    };
+    let ned_mass = ned_stellar_mass(best, xmatches, config);
+    let legacy = photometry::legacy_row(best, xmatches, config).map(|(_, row, _)| row);
+    let fitted_mass =
+        || legacy.and_then(|row| properties::stellar_mass(row, best.z, best.dist_mpc));
+    let mass = match (best.log_mstar, ned_mass) {
+        (Some(_), _) => None,
+        (None, Some(found)) => Some((found, config.ned_catalog.clone())),
+        (None, None) => fitted_mass().map(|e| (e.log_value, e.method.to_string())),
+    };
+    let sfr = legacy.and_then(|row| properties::star_formation_rate(row, best.z, best.dist_mpc));
+    for host in association
+        .best_host
+        .iter_mut()
+        .chain(association.candidates.first_mut())
+    {
+        if let Some((value, method)) = &mass {
+            host.log_mstar = Some(*value);
+            host.log_mstar_method = Some(method.clone());
+        }
+        if let Some(sfr) = sfr {
+            host.log_sfr = Some(sfr.log_value);
+            host.log_sfr_method = Some(sfr.method.to_string());
+        }
+    }
+}
+
+/// NED-LVS `Mstar` is linear, in solar masses.
+fn ned_stellar_mass(
+    best: &StoredHostCandidate,
+    xmatches: &HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+) -> Option<f64> {
+    if best.catalog.as_deref() != Some(config.ned_catalog.as_str()) {
+        return None;
+    }
+    let id = best.objname.as_deref()?;
+    xmatches
+        .get(&config.ned_catalog)?
+        .iter()
+        .find(|doc| catalog::opt_objname(doc, "_id").as_deref() == Some(id))
+        .and_then(|doc| crate::utils::spatial::get_opt_f64_from_doc(doc, "Mstar"))
+        .filter(|m| *m > 0.0)
+        .map(f64::log10)
 }
 
 /// The alert's DESI cross-match is cut at a projected distance from the transient.
@@ -218,6 +275,7 @@ async fn add_stellar_mass(
         .chain(association.candidates.first_mut())
     {
         host.log_mstar = found;
+        host.log_mstar_method = found.map(|_| catalog.clone());
     }
 }
 
@@ -308,6 +366,66 @@ mod tests {
         assert_eq!(off, None);
         assert_eq!(on, Some(10.9), "both duplicates are compared");
         Ok(())
+    }
+
+    #[test]
+    fn a_ned_host_takes_the_ned_lvs_mass_and_the_legacy_sfr() {
+        let config = enabled_config();
+        let mut host = ngc4321();
+        host.insert("Mstar", 7.0e10);
+        let nmgy = |mag: f64| 10f64.powf(-0.4 * (mag - 22.5));
+        let legacy = doc! {
+            "_id": 1_i64, "ra": 185.728_75, "dec": 15.822_3, "ebv": 0.02,
+            "flux_g": nmgy(10.5), "flux_ivar_g": 1.0,
+            "flux_r": nmgy(9.9), "flux_ivar_r": 1.0,
+            "flux_w1": nmgy(9.8), "flux_ivar_w1": 1.0,
+            "flux_w3": nmgy(8.9), "flux_ivar_w3": 1.0,
+        };
+        let xmatches = HashMap::from([
+            (NED.to_string(), vec![host]),
+            (config.ls_dr10_catalog.clone(), vec![legacy]),
+        ]);
+        let mut association =
+            associate_from_xmatches(185.728_75, 15.822_3 + 30.0 / 3600.0, &xmatches, &config)
+                .unwrap();
+        add_derived_properties(&mut association, &xmatches, &config);
+
+        let best = HostSummary::from(association.best_host.as_ref().unwrap());
+        assert_close!(best.log_mstar.unwrap(), 7.0e10_f64.log10());
+        assert_eq!(best.log_mstar_method.as_deref(), Some(NED));
+        assert_eq!(best.log_sfr_method.as_deref(), Some("cluver2017_w3"));
+        assert_eq!(association.candidates[0].log_sfr, best.log_sfr);
+    }
+
+    #[test]
+    fn without_a_catalog_mass_the_legacy_photometry_gives_one() {
+        let config = enabled_config();
+        let nmgy = |mag: f64| 10f64.powf(-0.4 * (mag - 22.5));
+        let mut legacy = doc! {
+            "_id": 1_i64, "ra": 185.728_75, "dec": 15.822_3, "ebv": 0.02,
+            "objtype": "SER", "shape_r": 5.0, "shape_e1": 0.0, "shape_e2": 0.0,
+            "sersic": 1.0, "z_phot_median": 0.05, "z_phot_std": 0.01,
+            "flux_g": nmgy(17.0), "flux_ivar_g": 100.0,
+            "flux_r": nmgy(16.4), "flux_ivar_r": 100.0,
+        };
+        let xmatches = HashMap::from([(config.ls_dr10_catalog.clone(), vec![legacy.clone()])]);
+        let mut association =
+            associate_from_xmatches(185.728_75, 15.822_3 + 1.0 / 3600.0, &xmatches, &config)
+                .unwrap();
+        add_derived_properties(&mut association, &xmatches, &config);
+        let best = association.best_host.as_ref().unwrap();
+        assert!(best.z.is_some(), "the Legacy photo-z is the host redshift");
+        assert_eq!(best.log_mstar_method.as_deref(), Some("bell2003_gr"));
+
+        legacy.insert("flux_g", -1.0);
+        let xmatches = HashMap::from([(config.ls_dr10_catalog.clone(), vec![legacy])]);
+        let mut association =
+            associate_from_xmatches(185.728_75, 15.822_3 + 1.0 / 3600.0, &xmatches, &config)
+                .unwrap();
+        add_derived_properties(&mut association, &xmatches, &config);
+        let best = association.best_host.as_ref().unwrap();
+        assert_eq!(best.log_mstar, None);
+        assert_eq!(best.log_mstar_method, None);
     }
 
     #[test]
