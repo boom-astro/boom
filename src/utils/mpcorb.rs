@@ -213,6 +213,7 @@ fn is_record_shaped(line: &str) -> bool {
 /// Collection `mpcorb_ingest` writes and enrichment reads.
 pub const ORBITS_COLLECTION: &str = "MPC_orbits";
 pub const REPLICATED_ORBITS_COLLECTION: &str = "mpc_orbits_sbn";
+pub const REPLICATED_NUMBERS_COLLECTION: &str = "mpc_numbered_identifications_sbn";
 /// Built here, then renamed over the target so readers never see a partial catalogue.
 const STAGING_COLLECTION: &str = "MPC_orbits_staging";
 pub const DEFAULT_MPCORB_URL: &str = "https://www.minorplanetcenter.net/iau/MPCORB/MPCORB.DAT";
@@ -505,7 +506,10 @@ const NATURAL_SATELLITE: i32 = 30;
 const COMETARY_TYPES: [i32; 4] = [10, 11, 14, 50];
 const MJD_TO_JD: f64 = 2_400_000.5;
 
-fn replicated_entry(row: &Document) -> Option<(MpcorbEntry, bool)> {
+fn replicated_entry(
+    row: &Document,
+    numbers: &HashMap<String, String>,
+) -> Option<(MpcorbEntry, bool)> {
     let json = row.get_document("mpc_orb_jsonb").ok();
     let object_type = json
         .and_then(|j| j.get_document("categorization").ok())
@@ -516,27 +520,22 @@ fn replicated_entry(row: &Document) -> Option<(MpcorbEntry, bool)> {
         return None;
     }
     let comet = object_type.is_some_and(|t| COMETARY_TYPES.contains(&t));
+    let provisional = row
+        .get_str("unpacked_primary_provisional_designation")
+        .ok()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
     let permid = json
         .and_then(|j| j.get_document("designation_data").ok())
         .and_then(|d| d.get_str("permid").ok())
         .map(str::trim)
-        .filter(|p| !p.is_empty());
-    let designation = match permid {
-        Some(p) => p.to_string(),
-        None => {
-            let provisional = row
-                .get_str("unpacked_primary_provisional_designation")
-                .ok()?
-                .trim();
-            if provisional.is_empty() {
-                return None;
-            }
-            if comet {
-                provisional.replace(' ', "")
-            } else {
-                provisional.to_string()
-            }
-        }
+        .filter(|p| !p.is_empty())
+        .or_else(|| provisional.and_then(|p| numbers.get(p)).map(String::as_str));
+    let designation = match (permid, provisional) {
+        (Some(p), _) => p.to_string(),
+        (None, Some(p)) if comet => p.replace(' ', ""),
+        (None, Some(p)) => p.to_string(),
+        (None, None) => return None,
     };
 
     let number = |key: &str| {
@@ -596,6 +595,26 @@ fn replicated_entry(row: &Document) -> Option<(MpcorbEntry, bool)> {
     ))
 }
 
+async fn replicated_numbers(
+    db: &mongodb::Database,
+) -> Result<HashMap<String, String>, mongodb::error::Error> {
+    let mut cursor = db
+        .collection::<Document>(REPLICATED_NUMBERS_COLLECTION)
+        .find(doc! {})
+        .projection(doc! { "unpacked_primary_provisional_designation": 1, "permid": 1 })
+        .await?;
+    let mut numbers = HashMap::new();
+    while let Some(d) = cursor.try_next().await? {
+        if let (Ok(provisional), Ok(permid)) = (
+            d.get_str("unpacked_primary_provisional_designation"),
+            d.get_str("permid"),
+        ) {
+            numbers.insert(provisional.trim().to_string(), permid.trim().to_string());
+        }
+    }
+    Ok(numbers)
+}
+
 async fn replicated_into_staging(
     db: &mongodb::Database,
     staging: Option<&mongodb::Collection<Document>>,
@@ -603,6 +622,7 @@ async fn replicated_into_staging(
     now: f64,
 ) -> Result<RefreshReport, RefreshError> {
     tracing::info!("reading MPC orbits from {}", REPLICATED_ORBITS_COLLECTION);
+    let numbers = replicated_numbers(db).await?;
     let projection = doc! {
         "unpacked_primary_provisional_designation": 1,
         "epoch_mjd": 1, "a": 1, "e": 1, "q": 1, "i": 1, "node": 1, "argperi": 1,
@@ -627,7 +647,7 @@ async fn replicated_into_staging(
     let mut entries: HashMap<String, (i64, MpcorbEntry, bool)> = HashMap::new();
     while let Some(row) = cursor.try_next().await? {
         report.lines += 1;
-        let Some((entry, comet)) = replicated_entry(&row) else {
+        let Some((entry, comet)) = replicated_entry(&row, &numbers) else {
             report.skipped += 1;
             continue;
         };
