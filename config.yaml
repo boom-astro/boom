@@ -555,6 +555,9 @@ crossmatch:
         tMASSphot: 1
         Mstar: 1
         Mstar_unc: 1
+        SFR_W4: 1
+        SFR_hybrid: 1
+        ET_flag: 1
         Diam: 1
         Diam_ba: 1
         Diam_pa: 1
@@ -1055,6 +1058,9 @@ crossmatch:
         tMASSphot: 1
         Mstar: 1
         Mstar_unc: 1
+        SFR_W4: 1
+        SFR_hybrid: 1
+        ET_flag: 1
         Diam: 1
         Diam_ba: 1
         Diam_pa: 1
@@ -1555,6 +1561,9 @@ crossmatch:
         tMASSphot: 1
         Mstar: 1
         Mstar_unc: 1
+        SFR_W4: 1
+        SFR_hybrid: 1
+        ET_flag: 1
         Diam: 1
         Diam_ba: 1
         Diam_pa: 1
@@ -2047,6 +2056,9 @@ crossmatch:
         tMASSphot: 1
         Mstar: 1
         Mstar_unc: 1
+        SFR_W4: 1
+        SFR_hybrid: 1
+        ET_flag: 1
         Diam: 1
         Diam_ba: 1
         Diam_pa: 1
@@ -2561,6 +2573,9 @@ crossmatch:
         tMASSphot: 1
         Mstar: 1
         Mstar_unc: 1
+        SFR_W4: 1
+        SFR_hybrid: 1
+        ET_flag: 1
         Diam: 1
         Diam_ba: 1
         Diam_pa: 1

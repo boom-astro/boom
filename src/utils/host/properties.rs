@@ -39,7 +39,7 @@ const W2_AB_TO_VEGA: f64 = 3.339;
 const DIET_SALPETER_TO_CHABRIER_DEX: f64 = -0.093;
 
 /// Even on Chabrier, Bell's g-r masses sit 0.25 dex above Taylor's g-i ones
-/// (median over 203 supernova hosts with both colours), so a host's mass does
+/// (median over 203 supernova hosts with both colors), so a host's mass does
 /// not depend on whether it was imaged in i.
 const BELL_ONTO_TAYLOR_DEX: f64 = -0.25;
 
@@ -101,9 +101,9 @@ fn distance_modulus(dist_mpc: f64) -> f64 {
     5.0 * dist_mpc.log10() + 25.0
 }
 
-/// K-correction polynomials in redshift and observed colour, for SDSS bands
+/// K-correction polynomials in redshift and observed color, for SDSS bands
 /// (Chilingarian, Melchior & Zolotukhin 2010; Chilingarian & Zolotukhin 2012),
-/// `coeffs[x][y]` multiplying `z^x colour^y`.
+/// `coeffs[x][y]` multiplying `z^x color^y`.
 ///
 /// Copyright 2009-2013 Chilingarian, I., Melchior. A.-L., and Zolotukhin, I.
 /// All rights reserved. Redistributed under the simplified BSD license,
@@ -144,21 +144,21 @@ mod kcor {
         &[-295.39, 0.0, 0.0, 0.0],
     ];
 
-    pub fn evaluate(coeffs: &[&[f64]], z: f64, colour: f64) -> f64 {
+    pub fn evaluate(coeffs: &[&[f64]], z: f64, color: f64) -> f64 {
         coeffs
             .iter()
             .enumerate()
             .map(|(x, row)| {
                 row.iter()
                     .enumerate()
-                    .map(|(y, c)| c * z.powi(x as i32) * colour.powi(y as i32))
+                    .map(|(y, c)| c * z.powi(x as i32) * color.powi(y as i32))
                     .sum::<f64>()
             })
             .sum()
     }
 }
 
-/// Rest-frame colour and K-correction of the second band, from observed
+/// Rest-frame color and K-correction of the second band, from observed
 /// magnitudes in two bands.
 fn rest_frame(blue: f64, red: f64, z: f64, k_blue: &[&[f64]], k_red: &[&[f64]]) -> (f64, f64) {
     let observed = blue - red;
@@ -198,9 +198,9 @@ fn bell_2003(doc: &Document, z: f64, dm: f64, ebv: f64) -> Option<Estimate> {
 fn cluver_2014(doc: &Document, dm: f64, ebv: f64) -> Option<Estimate> {
     let w1 = magnitude(doc, "w1", ebv)? - W1_AB_TO_VEGA;
     let w2 = magnitude(doc, "w2", ebv)? - W2_AB_TO_VEGA;
-    let colour = (w1 - w2).clamp(W1_W2_RANGE.0, W1_W2_RANGE.1);
+    let color = (w1 - w2).clamp(W1_W2_RANGE.0, W1_W2_RANGE.1);
     Some(Estimate {
-        log_value: -2.54 * colour - 0.17 - 0.4 * (w1 - dm - SUN_ABS_MAG_W1_VEGA),
+        log_value: -2.54 * color - 0.17 - 0.4 * (w1 - dm - SUN_ABS_MAG_W1_VEGA),
         method: CLUVER_2014_W1,
     })
 }
@@ -347,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn w1_mass_clamps_the_colour_to_the_calibrated_range() {
+    fn w1_mass_clamps_the_color_to_the_calibrated_range() {
         let dm = distance_modulus(100.0);
         let estimate = cluver_2014(&red_galaxy(), dm, 0.0).unwrap();
         // W1-W2 (Vega) = (16.5 - 2.699) - (17.1 - 3.339) = 0.04, inside the range.

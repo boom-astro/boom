@@ -56,7 +56,8 @@ pub struct StoredHostCandidate {
     /// The catalog `log_mstar` came from, or the relation that produced it.
     #[serde(default)]
     pub log_mstar_method: Option<String>,
-    /// log10 of the star formation rate in solar masses per year.
+    /// log10 of the star formation rate in solar masses per year: NED-LVS's,
+    /// else one from the Legacy W3 flux.
     #[serde(default)]
     pub log_sfr: Option<f64>,
     #[serde(default)]

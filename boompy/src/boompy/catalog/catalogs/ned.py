@@ -26,7 +26,7 @@ URL = "https://ned.ipac.caltech.edu/NED::LVS/fits/Current/"
 FITS_FILENAME = "ned_lvs.fits"
 FILENAME = "ned_lvs.parquet"
 
-#: Columns BOOM stores, out of the ~30 NED-LVS publishes. Named here because
+#: Columns BOOM stores, out of the 84 NED-LVS publishes. Named here because
 #: this is where the projection belongs -- the reader asks for these by name and
 #: fails loudly, naming the column, if one stops being emitted.
 COLUMNS = [
@@ -55,6 +55,11 @@ COLUMNS = [
     "m_Ks",
     "m_Ks_unc",
     "tMASSphot",
+    "SFR_W4",
+    "SFR_W4_unc",
+    "SFR_hybrid",
+    "SFR_hybrid_unc",
+    "ET_flag",
     "Mstar",
     "Mstar_unc",
     "MLratio",
