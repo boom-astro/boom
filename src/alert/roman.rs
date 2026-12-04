@@ -13,6 +13,7 @@ use crate::{
         cutouts::CutoutStorage,
         db::{mongify_vec, update_timeseries_op},
         enums::Survey,
+        host::{self, HostGalaxyAssociation, HostGalaxyConfig},
         lightcurves::{flux2mag, fluxerr2diffmaglim, Band, ROMAN_ZP_AB_NJY, SNT},
         o11y::logging::as_error,
         spatial::{xmatch, Coordinates},
@@ -597,6 +598,8 @@ pub struct RomanObject {
     pub fp_hists: Vec<RomanForcedPhot>,
     pub is_sso: bool,
     pub cross_matches: Option<HashMap<String, Vec<Document>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_galaxy: Option<HostGalaxyAssociation>,
     pub aliases: Option<RomanAliases>,
     pub coordinates: Coordinates,
     pub created_at: f64,
@@ -627,6 +630,7 @@ struct AlertAuxForUpdate {
 
 pub struct RomanAlertWorker {
     xmatch_configs: Vec<conf::CatalogXmatchConfig>,
+    host_galaxy_config: HostGalaxyConfig,
     db: mongodb::Database,
     alert_collection: mongodb::Collection<RomanAlert>,
     alert_aux_collection: mongodb::Collection<RomanObject>,
@@ -812,6 +816,7 @@ impl AlertWorker for RomanAlertWorker {
 
         let worker = RomanAlertWorker {
             xmatch_configs,
+            host_galaxy_config: config.host_galaxy.clone(),
             db,
             alert_collection,
             alert_aux_collection,
@@ -903,12 +908,24 @@ impl AlertWorker for RomanAlertWorker {
                 &self.db,
             )
             .await?;
+            let host_galaxy = host::associate_with_photometry(
+                ra,
+                dec,
+                &xmatches,
+                &self.host_galaxy_config,
+                &self.xmatch_configs,
+                &Survey::Roman,
+                &object_id,
+                &self.db,
+            )
+            .await;
             let obj = RomanObject {
                 object_id: object_id.clone(),
                 prv_candidates,
                 fp_hists,
                 is_sso,
                 cross_matches: Some(xmatches),
+                host_galaxy,
                 aliases: survey_matches,
                 coordinates: Coordinates::new(ra, dec),
                 created_at: now,
