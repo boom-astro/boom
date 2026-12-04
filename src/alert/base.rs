@@ -27,7 +27,7 @@ use std::{collections::HashMap, fmt::Debug, future::Future, io::Read, sync::Lazy
 use apache_avro::{from_avro_datum, from_value, Schema};
 use futures::future::join_all;
 use mongodb::{
-    bson::{doc, Document},
+    bson::{doc, Bson, Document},
     Collection,
 };
 use opentelemetry::{
@@ -645,6 +645,15 @@ fn to_bits_normalized(jd: f64) -> u64 {
     bits
 }
 
+pub const XMATCH_SURVEYS: [Survey; 6] = [
+    Survey::Ztf,
+    Survey::Lsst,
+    Survey::Decam,
+    Survey::Winter,
+    Survey::Askap,
+    Survey::Roman,
+];
+
 pub async fn nearest_match(
     ra: f64,
     dec: f64,
@@ -1179,27 +1188,37 @@ pub trait AlertWorker {
         nearest_match(ra, dec, dec_range, radius_rad, collection).await
     }
 
-    #[instrument(skip(self, collection), fields(xmatch_survey = collection.name()), err)]
-    async fn link_counterpart(
+    #[instrument(skip_all, err)]
+    async fn link_counterparts(
         &self,
-        collection: &Collection<Document>,
-        id: &str,
         object_id: &str,
-        survey: &str,
-        other_survey: &str,
+        survey: &Survey,
+        counterparts: [(&[String], &Collection<Document>, Survey); 5],
     ) -> Result<(), AlertError> {
+        let key = survey.as_str();
         let alias = doc! { "$literal": [object_id] };
-        let unlinked = format!("aliases.{}.0", survey);
-        collection
-            .update_one(
-                doc! { "_id": id, unlinked: { "$exists": false } },
-                vec![doc! { "$set": { "aliases": { "$cond": [
-                    { "$eq": [{ "$type": "$aliases" }, "object"] },
-                    { "$mergeObjects": ["$aliases", { survey: &alias }] },
-                    { other_survey: [], survey: &alias },
-                ] } } }],
-            )
-            .await?;
+        let unlinked = format!("aliases.{}.0", key);
+        for (ids, collection, target) in counterparts {
+            let Some(id) = ids.first() else {
+                continue;
+            };
+            let mut new_aliases: Document = XMATCH_SURVEYS
+                .iter()
+                .filter(|s| **s != target)
+                .map(|s| (s.to_string(), Bson::Array(Vec::new())))
+                .collect();
+            new_aliases.insert(key, &alias);
+            collection
+                .update_one(
+                    doc! { "_id": id, &unlinked: { "$exists": false } },
+                    vec![doc! { "$set": { "aliases": { "$cond": [
+                        { "$eq": [{ "$type": "$aliases" }, "object"] },
+                        { "$mergeObjects": ["$aliases", { key: &alias }] },
+                        new_aliases,
+                    ] } } }],
+                )
+                .await?;
+        }
         Ok(())
     }
 

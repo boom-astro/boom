@@ -428,6 +428,7 @@ fn simulated_lsst_object(
         aliases: Some(LsstAliases {
             ztf: surroundings.ztf.clone(),
             decam: surroundings.decam.clone(),
+            ..Default::default()
         }),
         coordinates,
         created_at: now,
@@ -598,6 +599,7 @@ fn simulated_ztf_object(
         aliases: Some(ZtfAliases {
             lsst: surroundings.lsst.clone(),
             decam: surroundings.decam.clone(),
+            ..Default::default()
         }),
         coordinates,
         created_at: now,
@@ -691,6 +693,7 @@ fn simulated_decam_object(
         aliases: Some(DecamAliases {
             ztf: surroundings.ztf.clone(),
             lsst: surroundings.lsst.clone(),
+            ..Default::default()
         }),
         coordinates,
         created_at: now,
