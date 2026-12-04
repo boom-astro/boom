@@ -8,9 +8,11 @@ RA-hour chunk.
 
 from __future__ import annotations
 
+import io
 import re
 import zipfile
 from pathlib import Path, PurePosixPath
+from typing import IO
 
 import pyarrow as pa
 import pyarrow.csv as pacsv
@@ -149,13 +151,53 @@ def _field_members(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
     return members
 
 
+class _WholeRows(io.RawIOBase):
+    """Drops a last row cut off mid-way, as in `field_376.csv` of `15_14`."""
+
+    def __init__(self, raw: IO[bytes]) -> None:
+        self.raw = raw
+        self.ready = memoryview(b"")
+        self.tail = b""
+        self.header_commas: int | None = None
+        self.dropped = b""
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b) -> int:
+        while not self.ready:
+            data = self.raw.read(CSV_BLOCK_SIZE)
+            if not data:
+                tail, self.tail = self.tail, b""
+                if not tail:
+                    return 0
+                if (
+                    self.header_commas is None
+                    or tail.count(b",") == self.header_commas
+                ):
+                    self.ready = memoryview(tail + b"\n")
+                    continue
+                self.dropped = tail
+                return 0
+            data = self.tail + data
+            cut = data.rfind(b"\n") + 1
+            if self.header_commas is None and cut:
+                self.header_commas = data[: data.find(b"\n")].count(b",")
+            self.ready, self.tail = memoryview(data)[:cut], data[cut:]
+        n = min(len(b), len(self.ready))
+        b[:n] = self.ready[:n]
+        self.ready = self.ready[n:]
+        return n
+
+
 def _csv_member_to_parquet(
     archive: zipfile.ZipFile, info: zipfile.ZipInfo, dest_path: Path
 ) -> int:
     partial = dest_path.with_suffix(dest_path.suffix + ".part")
     rows = 0
     try:
-        with archive.open(info, "r") as raw:
+        with archive.open(info, "r") as member:
+            raw = _WholeRows(member)
             reader = pacsv.open_csv(
                 raw,
                 read_options=pacsv.ReadOptions(block_size=CSV_BLOCK_SIZE),
@@ -170,6 +212,11 @@ def _csv_member_to_parquet(
                 for batch in reader:
                     writer.write_batch(batch)
                     rows += batch.num_rows
+            if raw.dropped:
+                log(
+                    f"SCoPe: {info.filename} ends mid-row, dropped its last "
+                    f"{len(raw.dropped):,} bytes"
+                )
         partial.replace(dest_path)
     except Exception:
         partial.unlink(missing_ok=True)
