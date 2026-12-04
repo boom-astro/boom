@@ -39,6 +39,7 @@ pub const ROMAN_ZTF_XMATCH_RADIUS: f64 =
     (ROMAN_POSITION_UNCERTAINTY.max(ztf::ZTF_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
 pub const ROMAN_LSST_XMATCH_RADIUS: f64 =
     (ROMAN_POSITION_UNCERTAINTY.max(lsst::LSST_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
+const OBJECT_ID_PREFIX: &str = concat!(STREAM_NAME, "-");
 
 /// A single-epoch detection on a Roman difference image.
 #[serde_as]
@@ -225,10 +226,10 @@ pub struct RomanDiaSource {
 }
 
 impl RomanDiaSource {
-    /// `objectId` used throughout the pipeline: the stringified diaObjectId.
+    /// `objectId` used throughout the pipeline: `ROMAN-` + diaObjectId, since bare integers read as LSST ids.
     fn object_id(&self) -> Result<String, AlertError> {
         match self.dia_object_id {
-            Some(id) => Ok(id.to_string()),
+            Some(id) => Ok(format!("{OBJECT_ID_PREFIX}{id}")),
             None => Err(AlertError::MissingObjectId),
         }
     }
@@ -992,7 +993,7 @@ mod tests {
             AlertRandomizer::new_randomized(Survey::Roman).get().await;
         let status = worker.process_alert(&bytes_content).await.unwrap();
         assert_eq!(status, ProcessAlertStatus::Added(candid));
-        (candid, object_id, bytes_content)
+        (candid, format!("ROMAN-{object_id}"), bytes_content)
     }
 
     async fn load_aux(worker: &RomanAlertWorker, object_id: &str) -> AlertAuxForUpdate {
@@ -1132,6 +1133,7 @@ mod tests {
 
         let (candid, object_id, ra, dec, bytes_content) =
             AlertRandomizer::new_randomized(Survey::Roman).get().await;
+        let object_id = format!("ROMAN-{object_id}");
         let alert: Result<RomanRawAvroAlert, _> =
             schema_cache.alert_from_avro_bytes(&bytes_content);
         assert!(alert.is_ok(), "{:?}", alert.err());
