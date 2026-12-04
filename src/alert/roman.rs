@@ -6,7 +6,7 @@ use crate::{
             AlertError, AlertWorker, AlertWorkerError, LightcurveJdOnly, ProcessAlertStatus,
             SchemaCache,
         },
-        lsst, ztf, TimeSeries,
+        decam, lsst, ztf, TimeSeries,
     },
     conf::{self, AppConfig},
     utils::{
@@ -40,6 +40,8 @@ pub const ROMAN_ZTF_XMATCH_RADIUS: f64 =
     (ROMAN_POSITION_UNCERTAINTY.max(ztf::ZTF_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
 pub const ROMAN_LSST_XMATCH_RADIUS: f64 =
     (ROMAN_POSITION_UNCERTAINTY.max(lsst::LSST_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
+pub const ROMAN_DECAM_XMATCH_RADIUS: f64 =
+    (ROMAN_POSITION_UNCERTAINTY.max(decam::DECAM_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
 const OBJECT_ID_PREFIX: &str = concat!(STREAM_NAME, "-");
 
 /// A single-epoch detection on a Roman difference image.
@@ -588,6 +590,8 @@ pub struct RomanAliases {
     pub ztf: Vec<String>,
     #[serde(rename = "LSST")]
     pub lsst: Vec<String>,
+    #[serde(rename = "DECAM", default)]
+    pub decam: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -638,6 +642,7 @@ pub struct RomanAlertWorker {
     alert_aux_collection_update: mongodb::Collection<AlertAuxForUpdate>,
     ztf_alert_aux_collection: mongodb::Collection<Document>,
     lsst_alert_aux_collection: mongodb::Collection<Document>,
+    decam_alert_aux_collection: mongodb::Collection<Document>,
     schema_cache: SchemaCache,
 }
 
@@ -664,9 +669,20 @@ impl RomanAlertWorker {
             )
             .await?;
 
+        let decam_matches = self
+            .get_matches(
+                ra,
+                dec,
+                decam::DECAM_DEC_RANGE,
+                ROMAN_DECAM_XMATCH_RADIUS,
+                &self.decam_alert_aux_collection,
+            )
+            .await?;
+
         Ok(RomanAliases {
             ztf: ztf_matches,
             lsst: lsst_matches,
+            decam: decam_matches,
         })
     }
 
@@ -814,6 +830,9 @@ impl AlertWorker for RomanAlertWorker {
         let lsst_alert_aux_collection: mongodb::Collection<Document> =
             db.collection(&lsst::ALERT_AUX_COLLECTION);
 
+        let decam_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&decam::ALERT_AUX_COLLECTION);
+
         let worker = RomanAlertWorker {
             xmatch_configs,
             host_galaxy_config: config.host_galaxy.clone(),
@@ -824,6 +843,7 @@ impl AlertWorker for RomanAlertWorker {
             alert_aux_collection_update,
             ztf_alert_aux_collection,
             lsst_alert_aux_collection,
+            decam_alert_aux_collection,
             schema_cache: SchemaCache::default(),
         };
         Ok(worker)

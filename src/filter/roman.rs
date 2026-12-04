@@ -6,10 +6,11 @@ use crate::alert::RomanCandidate;
 use crate::conf::AppConfig;
 use crate::enrichment::{fetch_alerts, LsstMatch, RomanPhotometry, ZtfMatch};
 use crate::filter::{
-    aux_lookup, build_loaded_filters, lsst_survey_match, record_filter_result, run_filters,
-    survey_match_projection, uses_field_in_filter, validate_filter_pipeline, watchlist_projections,
-    ztf_survey_match, Alert, AlertHostGalaxy, Classification, Filter, FilterError, FilterResults,
-    FilterWorker, FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatches,
+    add_decam_survey_match, aux_lookup, build_loaded_filters, decam_survey_match,
+    lsst_survey_match, record_filter_result, run_filters, survey_match_projection,
+    uses_field_in_filter, validate_filter_pipeline, watchlist_projections, ztf_survey_match, Alert,
+    AlertHostGalaxy, Classification, DecamMatch, Filter, FilterError, FilterResults, FilterWorker,
+    FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatches,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
@@ -20,6 +21,7 @@ use crate::utils::host::HostGalaxyAssociation;
 pub struct RomanSurveyMatches {
     pub ztf: Option<ZtfMatch>,
     pub lsst: Option<LsstMatch>,
+    pub decam: Option<DecamMatch>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -40,7 +42,7 @@ pub struct RomanAlertForFilter {
 }
 
 fn create_roman_filter_alert_pipeline() -> Vec<Document> {
-    vec![
+    let mut pipeline = vec![
         doc! {
             "$match": {
                 "_id": {"$in": []}
@@ -105,7 +107,9 @@ fn create_roman_filter_alert_pipeline() -> Vec<Document> {
                 ),
             }
         },
-    ]
+    ];
+    add_decam_survey_match(&mut pipeline);
+    pipeline
 }
 
 /// Builds Roman Alert packets from the provided filter results.
@@ -225,7 +229,7 @@ pub async fn build_roman_alerts(
             survey_matches: SurveyMatches {
                 ztf: survey_matches.ztf.as_ref().map(ztf_survey_match),
                 lsst: survey_matches.lsst.as_ref().map(lsst_survey_match),
-                decam: None,
+                decam: survey_matches.decam.as_ref().map(decam_survey_match),
             },
             host_galaxy: alert
                 .host_galaxy
