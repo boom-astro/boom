@@ -6,7 +6,7 @@ use crate::utils::discovery::{
 };
 use crate::utils::enums::Survey;
 use crate::utils::heliolinc::LinkConfig;
-use crate::utils::identify::predict_radec_from;
+use crate::utils::identify::{predict_radec_from, KnownRule};
 use crate::utils::linking::{angular_separation_deg, Detection, TrackletConfig};
 use crate::utils::mpcorb::{elements_from_document, ORBITS_COLLECTION};
 use crate::utils::nbody::{load_planets, propagate_all};
@@ -20,7 +20,7 @@ use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
 use mongodb::Database;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 use utoipa::ToSchema;
 
@@ -66,6 +66,8 @@ struct Counts {
     detections_dropped: u64,
     #[serde(default)]
     known_objects_dropped: u64,
+    #[serde(default)]
+    renamed: u64,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -152,19 +154,48 @@ async fn known_objects(
     Ok(known)
 }
 
-fn known_members<'a>(
+struct Identity<'a> {
+    renamed: Option<&'a str>,
+    others: Vec<(Member, &'a str)>,
+}
+
+fn known_identity<'a>(
     track: &StoredTrack,
     known: &'a HashMap<i64, String>,
-) -> Vec<(Member, &'a str)> {
-    track
+    positions: &HashMap<i64, Detection>,
+) -> Identity<'a> {
+    let matched: Vec<(Member, &'a str)> = track
         .member_keys()
         .into_iter()
         .filter_map(|member| {
             let designation = known.get(&detection_id(&member.0, member.1))?;
-            (track.designation.as_deref() != Some(designation.as_str()))
-                .then_some((member, designation.as_str()))
+            Some((member, designation.as_str()))
         })
-        .collect()
+        .collect();
+    let mut by_object: HashMap<&'a str, (usize, HashSet<i64>)> = HashMap::new();
+    for ((survey, id), designation) in &matched {
+        let (count, nights) = by_object.entry(*designation).or_default();
+        *count += 1;
+        if let Some(d) = positions.get(&detection_id(survey, *id)) {
+            nights.insert(d.night());
+        }
+    }
+    let rule = KnownRule::default();
+    let majority = by_object
+        .into_iter()
+        .find(|(_, (count, nights))| {
+            *count as f64 >= rule.min_fraction * track.n_detections as f64
+                && nights.len() >= rule.min_nights
+        })
+        .map(|(designation, _)| designation);
+    let own = majority.or(track.designation.as_deref());
+    Identity {
+        renamed: majority.filter(|d| track.designation.as_deref() != Some(*d)),
+        others: matched
+            .into_iter()
+            .filter(|(_, d)| Some(*d) != own)
+            .collect(),
+    }
 }
 
 fn without(plan: UpsertPlan, gone: &[Member]) -> UpsertPlan {
@@ -216,7 +247,7 @@ async fn vet(
     db: &Database,
     track: &StoredTrack,
     positions: &HashMap<i64, Detection>,
-    known: &[(Member, &str)],
+    identity: &Identity<'_>,
 ) -> Result<Outcome, mongodb::error::Error> {
     let mut plan = UpsertPlan::from(track.clone());
     let Some(epochs) = plan
@@ -230,15 +261,38 @@ async fn vet(
     if plan.epochs.len() != plan.members.len() {
         plan.epochs = epochs;
     }
-    if !known.is_empty() {
-        let gone: Vec<Member> = known.iter().map(|(member, _)| member.clone()).collect();
-        plan = without(plan, &gone);
+    if let Some(designation) = identity.renamed {
+        plan.designation = Some(designation.to_string());
     }
-    if !held_to_precision(&plan) {
-        if known.is_empty() {
-            return Ok(Outcome::NotChecked);
+    if !identity.others.is_empty() {
+        let gone: Vec<Member> = identity.others.iter().map(|(m, _)| m.clone()).collect();
+        plan = without(plan, &gone);
+        if !plan.meets(
+            TrackletConfig::default().min_detections,
+            LinkConfig::default().min_nights,
+        ) {
+            return Ok(Outcome::Deleted("too few detections or nights left"));
         }
-        return settle(db, plan, positions, Against::KnownObjects).await;
+    }
+    let changed = identity.renamed.is_some() || !identity.others.is_empty();
+    Ok(
+        match check(db, plan.clone(), positions, identity.others.len()).await? {
+            Outcome::Unchanged | Outcome::NotChecked if changed => {
+                settle(db, plan, positions, Against::KnownObjects).await?
+            }
+            outcome => outcome,
+        },
+    )
+}
+
+async fn check(
+    db: &Database,
+    plan: UpsertPlan,
+    positions: &HashMap<i64, Detection>,
+    others: usize,
+) -> Result<Outcome, mongodb::error::Error> {
+    if !held_to_precision(&plan) {
+        return Ok(Outcome::NotChecked);
     }
     let run = HashMap::new();
     if let Some(designation) = plan.designation.as_deref() {
@@ -258,7 +312,7 @@ async fn vet(
     if plan.dropped.is_empty() {
         return Ok(Outcome::Unchanged);
     }
-    let against = if plan.dropped.len() == known.len() {
+    let against = if plan.dropped.len() == others {
         Against::KnownObjects
     } else {
         Against::Fit
@@ -314,7 +368,7 @@ async fn keep_on_known_orbit(
     positions: &HashMap<i64, Detection>,
 ) -> Result<Option<Outcome>, mongodb::error::Error> {
     let kept = on.iter().filter(|&&on| on).count();
-    if kept == on.len() && plan.dropped.is_empty() {
+    if kept == on.len() {
         return Ok(Some(Outcome::Unchanged));
     }
     if 2 * kept <= on.len() {
@@ -334,12 +388,7 @@ async fn keep_on_known_orbit(
     ) {
         return Ok(None);
     }
-    let against = if gone.is_empty() {
-        Against::KnownObjects
-    } else {
-        Against::KnownOrbit
-    };
-    Ok(Some(Outcome::Cleaned(plan, against)))
+    Ok(Some(Outcome::Cleaned(plan, Against::KnownOrbit)))
 }
 
 async fn take_lock(ctx: &TaskContext, db: &Database) -> Result<TracksLock, TaskError> {
@@ -359,23 +408,25 @@ async fn apply(
     db: &Database,
     track: &StoredTrack,
     outcome: Outcome,
-    known: &[(Member, &str)],
+    identity: &Identity<'_>,
     dry_run: bool,
     pass: &mut Pass,
 ) {
     let name = track.designation.as_deref().unwrap_or("unidentified");
-    let known_note = if known.is_empty() {
-        String::new()
-    } else {
-        let mut designations: Vec<&str> = known.iter().map(|(_, d)| *d).collect();
+    let mut known_note = identity
+        .renamed
+        .map(|d| format!(", renamed {d}"))
+        .unwrap_or_default();
+    if !identity.others.is_empty() {
+        let mut designations: Vec<&str> = identity.others.iter().map(|(_, d)| *d).collect();
         designations.sort_unstable();
         designations.dedup();
-        format!(
+        known_note.push_str(&format!(
             ", {} matched to known {}",
-            known.len(),
+            identity.others.len(),
             designations.join(", ")
-        )
-    };
+        ));
+    }
     let counts = pass
         .by_survey
         .entry(surveys_of(&track.member_keys()))
@@ -420,7 +471,8 @@ async fn apply(
                 counts.cleaned_on_known_orbit += 1;
             }
             counts.detections_dropped += dropped;
-            counts.known_objects_dropped += known.len() as u64;
+            counts.known_objects_dropped += identity.others.len() as u64;
+            counts.renamed += u64::from(identity.renamed.is_some());
         }
         Outcome::Deleted(reason) => {
             ctx.info(format!(
@@ -438,7 +490,7 @@ async fn apply(
                 }
             }
             counts.deleted += 1;
-            counts.known_objects_dropped += known.len() as u64;
+            counts.known_objects_dropped += identity.others.len() as u64;
         }
     }
 }
@@ -488,9 +540,11 @@ async fn check_batch(
         }
         let id = doc.get_str("_id").map_err(failed)?.to_string();
         if let Some(track) = tracks.iter().find(|t| t.id == id) {
-            let known = known_members(track, &known_by_id);
-            match vet(db, track, &positions, &known).await {
-                Ok(outcome) => apply(ctx, db, track, outcome, &known, params.dry_run, pass).await,
+            let identity = known_identity(track, &known_by_id, &positions);
+            match vet(db, track, &positions, &identity).await {
+                Ok(outcome) => {
+                    apply(ctx, db, track, outcome, &identity, params.dry_run, pass).await
+                }
                 Err(e) => {
                     ctx.error(format!("could not check {id}: {e}"));
                     pass.failed += 1;
