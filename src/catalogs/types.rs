@@ -952,6 +952,112 @@ pub struct Gaia {
 
 impl HasCoordinates for Gaia {}
 
+/// One source from Gaia DR4, as boompy reads it from ESA's `gaia_source`
+/// parquet files. DR4 has no `phot_bp_rp_excess_factor`.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GaiaDr4 {
+    #[serde(rename(serialize = "_id"))]
+    pub source_id: i64,
+    pub ra: f64,
+    pub dec: f64,
+    pub ra_error: Option<f64>,
+    pub dec_error: Option<f64>,
+    pub parallax: Option<f64>,
+    pub parallax_error: Option<f64>,
+    pub pm: Option<f64>,
+    pub pmra: Option<f64>,
+    pub pmra_error: Option<f64>,
+    pub pmdec: Option<f64>,
+    pub pmdec_error: Option<f64>,
+    pub phot_g_mean_mag: Option<f64>,
+    pub phot_bp_mean_mag: Option<f64>,
+    pub phot_rp_mean_mag: Option<f64>,
+    pub phot_g_n_obs: Option<i32>,
+    pub phot_bp_n_obs: Option<i32>,
+    pub phot_rp_n_obs: Option<i32>,
+    pub ruwe: Option<f64>,
+    pub bp_rp: Option<f64>,
+    /// `NON_VARIABLE`, `POSSIBLE` or `VARIABLE`; absent where Gaia has
+    /// `NOT_AVAILABLE`.
+    pub phot_variable_flag: Option<String>,
+    pub classprob_dsc_combmod_quasar: Option<f64>,
+    pub classprob_dsc_combmod_galaxy: Option<f64>,
+    pub classprob_dsc_combmod_star: Option<f64>,
+}
+
+impl super::arrow::FromRecordBatch for GaiaDr4 {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column, string_column};
+
+        let source_id = i64_column(batch, "source_id")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let ra_error = f64_column(batch, "ra_error")?;
+        let dec_error = f64_column(batch, "dec_error")?;
+        let parallax = f64_column(batch, "parallax")?;
+        let parallax_error = f64_column(batch, "parallax_error")?;
+        let pm = f64_column(batch, "pm")?;
+        let pmra = f64_column(batch, "pmra")?;
+        let pmra_error = f64_column(batch, "pmra_error")?;
+        let pmdec = f64_column(batch, "pmdec")?;
+        let pmdec_error = f64_column(batch, "pmdec_error")?;
+        let phot_g_mean_mag = f64_column(batch, "phot_g_mean_mag")?;
+        let phot_bp_mean_mag = f64_column(batch, "phot_bp_mean_mag")?;
+        let phot_rp_mean_mag = f64_column(batch, "phot_rp_mean_mag")?;
+        let phot_g_n_obs = i64_column(batch, "phot_g_n_obs")?;
+        let phot_bp_n_obs = i64_column(batch, "phot_bp_n_obs")?;
+        let phot_rp_n_obs = i64_column(batch, "phot_rp_n_obs")?;
+        let ruwe = f64_column(batch, "ruwe")?;
+        let bp_rp = f64_column(batch, "bp_rp")?;
+        let phot_variable_flag = string_column(batch, "phot_variable_flag")?;
+        let quasar = f64_column(batch, "classprob_dsc_combmod_quasar")?;
+        let galaxy = f64_column(batch, "classprob_dsc_combmod_galaxy")?;
+        let star = f64_column(batch, "classprob_dsc_combmod_star")?;
+
+        let count = |v: Option<i64>| v.and_then(|v| i32::try_from(v).ok());
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(source_id), Some(ra), Some(dec)) = (source_id[i], ra[i], dec[i]) else {
+                continue;
+            };
+            rows.push(GaiaDr4 {
+                source_id,
+                ra,
+                dec,
+                ra_error: ra_error[i],
+                dec_error: dec_error[i],
+                parallax: parallax[i],
+                parallax_error: parallax_error[i],
+                pm: pm[i],
+                pmra: pmra[i],
+                pmra_error: pmra_error[i],
+                pmdec: pmdec[i],
+                pmdec_error: pmdec_error[i],
+                phot_g_mean_mag: phot_g_mean_mag[i],
+                phot_bp_mean_mag: phot_bp_mean_mag[i],
+                phot_rp_mean_mag: phot_rp_mean_mag[i],
+                phot_g_n_obs: count(phot_g_n_obs[i]),
+                phot_bp_n_obs: count(phot_bp_n_obs[i]),
+                phot_rp_n_obs: count(phot_rp_n_obs[i]),
+                ruwe: ruwe[i],
+                bp_rp: bp_rp[i],
+                phot_variable_flag: phot_variable_flag[i]
+                    .clone()
+                    .filter(|flag| flag != "NOT_AVAILABLE"),
+                classprob_dsc_combmod_quasar: quasar[i],
+                classprob_dsc_combmod_galaxy: galaxy[i],
+                classprob_dsc_combmod_star: star[i],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for GaiaDr4 {}
+
 // ---------------------------------------------------------------------------
 // GALEX -- csv, read directly from the published GUVcat AIS files
 // ---------------------------------------------------------------------------
@@ -3270,6 +3376,79 @@ mod tests {
         assert_eq!(doc.get_i64("ref_z_in").unwrap(), 4);
         assert!(!doc.contains_key("logM"));
         assert!(!doc.contains_key("row") && !doc.contains_key("gal_ra"));
+    }
+
+    #[test]
+    fn gaia_dr4_reads_esa_types_and_drops_an_unavailable_variability_flag() {
+        use crate::catalogs::arrow::FromRecordBatch;
+        use ::arrow::array::{
+            ArrayRef, Float32Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray,
+        };
+        use ::arrow::datatypes::{DataType, Field, Schema};
+        use mongodb::bson::Bson;
+        use std::sync::Arc;
+
+        const DOUBLES: [&str; 5] = ["ra", "dec", "parallax", "pmra", "pmdec"];
+        const COUNTS: [&str; 3] = ["phot_g_n_obs", "phot_bp_n_obs", "phot_rp_n_obs"];
+        const FLOATS: [&str; 15] = [
+            "ra_error",
+            "dec_error",
+            "parallax_error",
+            "pm",
+            "pmra_error",
+            "pmdec_error",
+            "phot_g_mean_mag",
+            "phot_bp_mean_mag",
+            "phot_rp_mean_mag",
+            "ruwe",
+            "bp_rp",
+            "classprob_dsc_combmod_quasar",
+            "classprob_dsc_combmod_galaxy",
+            "classprob_dsc_combmod_star",
+            // Published, not stored.
+            "phot_variable_score",
+        ];
+
+        let mut fields = vec![
+            Field::new("source_id", DataType::Int64, false),
+            Field::new("phot_variable_flag", DataType::Utf8, true),
+        ];
+        let mut columns: Vec<ArrayRef> = vec![
+            Arc::new(Int64Array::from(vec![4295806720, 38655544960])),
+            Arc::new(StringArray::from(vec!["VARIABLE", "NOT_AVAILABLE"])),
+        ];
+        for name in DOUBLES {
+            fields.push(Field::new(name, DataType::Float64, true));
+            columns.push(Arc::new(Float64Array::from(vec![Some(45.0), Some(45.0)])));
+        }
+        for name in COUNTS {
+            fields.push(Field::new(name, DataType::Int32, true));
+            columns.push(Arc::new(Int32Array::from(vec![Some(538), None])));
+        }
+        for name in FLOATS {
+            fields.push(Field::new(name, DataType::Float32, true));
+            columns.push(Arc::new(Float32Array::from(vec![Some(0.5), None])));
+        }
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).expect("valid");
+        let rows = GaiaDr4::from_batch(&batch).expect("every column is present");
+
+        let doc = mongodb::bson::to_document(&rows[0]).expect("serializes");
+        assert_eq!(doc.get("_id"), Some(&Bson::Int64(4295806720)));
+        assert_eq!(doc.get("phot_g_n_obs"), Some(&Bson::Int32(538)));
+        assert_eq!(
+            doc.get("phot_variable_flag"),
+            Some(&Bson::String("VARIABLE".into()))
+        );
+        assert_eq!(
+            doc.get("classprob_dsc_combmod_star"),
+            Some(&Bson::Double(0.5))
+        );
+        assert!(!doc.contains_key("phot_variable_score"));
+
+        let doc = mongodb::bson::to_document(&rows[1]).expect("serializes");
+        for absent in ["phot_variable_flag", "parallax_error", "phot_g_n_obs"] {
+            assert!(!doc.contains_key(absent), "{absent} should be left out");
+        }
     }
 
     const SCOPE_CLASSES: &[&str] = &[
