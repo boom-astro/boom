@@ -438,6 +438,7 @@ pub async fn build_lsst_filter_pipeline(
                 "candidate": 1,
                 "ss_source": 1,
                 "properties": 1,
+                "microlensing_fit": 1,
                 "coordinates": 1,
                 "track": 1,
                 // The threshold a forced epoch had to clear for `isdiffpos` and

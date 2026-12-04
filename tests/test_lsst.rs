@@ -165,6 +165,8 @@ async fn test_enrich_lsst_alert() {
         .unwrap();
     assert!(alert.is_some());
     let alert = alert.unwrap();
+    // Null unless the alert is in the Galactic plane with enough points.
+    assert!(alert.contains_key("microlensing_fit"));
 
     // the enrichment worker also adds "properties" to the alert
     let properties = alert.get_document("properties").unwrap();

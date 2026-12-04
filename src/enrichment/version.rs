@@ -94,6 +94,7 @@ pub const DERIVATIONS: &[(&str, u32)] = &[
     // arnett_fit and thermal_fit.
     ("lightcurve_fits", 2),
     ("gp_fit", 1),
+    ("microlensing_fit", 1),
 ];
 
 /// Only GPU builds compute `villar_fit`; bump it when the PSO fit or its `PsoConfig` changes.

@@ -16,6 +16,7 @@ use crate::utils::lightcurves::{
     MultisurveyDetectionHistory, PerBandProperties, PhotometryMag, EPISODE_GAP_DAYS,
     STATIONARY_MIN_FORCED_SNR,
 };
+use crate::utils::microlensing::{self, MicrolensingInput, Observer};
 use crate::utils::sso_geometry::RUBIN;
 use crate::utils::variability::PerBandVariability;
 use apache_avro_derive::AvroSchema;
@@ -326,6 +327,20 @@ pub struct LsstAlertProperties {
     pub variability: Option<PerBandVariability>,
 }
 
+/// Alert then forced difference fluxes up to this alert, for the microlensing fit.
+pub fn microlensing_input(alert: &LsstAlertForEnrichment) -> MicrolensingInput {
+    let photometry = alert.prv_candidates.iter().chain(&alert.fp_hists);
+    MicrolensingInput {
+        ra: alert.candidate.dia_source.ra,
+        dec: alert.candidate.dia_source.dec,
+        observer: Observer::Earth,
+        points: microlensing::flux_points(
+            photometry.map(|p| (p.jd, p.flux, p.flux_err, Some(&p.band))),
+            alert.candidate.jd,
+        ),
+    }
+}
+
 pub struct LsstEnrichmentWorker {
     input_queue: String,
     output_queue: String,
@@ -346,6 +361,7 @@ impl EnrichmentWorker for LsstEnrichmentWorker {
         let db = config.build_db().await?;
         let client = db.client().clone();
         let alert_collection = db.collection("LSST_alerts");
+        microlensing::load_ephemeris().await;
 
         let input_queue = "LSST_alerts_enrichment_queue".to_string();
         let output_queue = "LSST_alerts_filter_queue".to_string();
@@ -434,9 +450,15 @@ impl EnrichmentWorker for LsstEnrichmentWorker {
 
         let now = flare::Time::now().to_jd();
 
+        // CPU-only, so the fits run on the Rayon pool while properties are computed.
+        let microlensing_inputs: Vec<MicrolensingInput> =
+            alerts.iter().map(microlensing_input).collect();
+        let microlensing_task =
+            tokio::task::spawn_blocking(move || microlensing::fit_many(&microlensing_inputs));
+
         // we keep it very simple for now, let's run on 1 alert at a time
         // we will move to batch processing later
-        let mut updates = Vec::new();
+        let mut set_docs = Vec::new();
         let mut processed_alerts = Vec::new();
         let mut enriched_alerts: Vec<(
             BabamulLsstAlert,
@@ -448,22 +470,13 @@ impl EnrichmentWorker for LsstEnrichmentWorker {
             // Compute numerical and boolean features from lightcurve and candidate analysis
             let properties = self.get_alert_properties(&alert).await?;
 
-            let update_alert_document = doc! {
-                "$set": {
+            set_docs.push((
+                candid,
+                doc! {
                     "properties": mongify(&properties),
                     "updated_at": now,
-                }
-            };
-
-            let update = WriteModel::UpdateOne(
-                UpdateOneModel::builder()
-                    .namespace(self.alert_collection.namespace())
-                    .filter(doc! {"_id": candid})
-                    .update(update_alert_document)
-                    .build(),
-            );
-
-            updates.push(update);
+                },
+            ));
             processed_alerts.push(format!("{}", candid));
 
             // If Babamul is enabled, add the enriched alert to the batch
@@ -473,6 +486,27 @@ impl EnrichmentWorker for LsstEnrichmentWorker {
                 enriched_alerts.push((enriched_alert, cross_matches));
             }
         }
+
+        let mut microlensing_fits = microlensing_task
+            .await
+            .inspect_err(|e| warn!("microlensing fitting failed for the whole batch: {}", e))
+            .ok()
+            .map(Vec::into_iter);
+        let updates: Vec<WriteModel> = set_docs
+            .into_iter()
+            .map(|(candid, mut set_doc)| {
+                if let Some(fit) = microlensing_fits.as_mut().and_then(Iterator::next) {
+                    set_doc.insert("microlensing_fit", microlensing::to_bson(fit.as_ref()));
+                }
+                WriteModel::UpdateOne(
+                    UpdateOneModel::builder()
+                        .namespace(self.alert_collection.namespace())
+                        .filter(doc! {"_id": candid})
+                        .update(doc! { "$set": set_doc })
+                        .build(),
+                )
+            })
+            .collect();
 
         let _ = self.client.bulk_write(updates).await?.modified_count;
 
