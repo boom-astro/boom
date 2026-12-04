@@ -212,6 +212,7 @@ fn is_record_shaped(line: &str) -> bool {
 
 /// Collection `mpcorb_ingest` writes and enrichment reads.
 pub const ORBITS_COLLECTION: &str = "MPC_orbits";
+pub const REPLICATED_ORBITS_COLLECTION: &str = "mpc_orbits_sbn";
 /// Built here, then renamed over the target so readers never see a partial catalogue.
 const STAGING_COLLECTION: &str = "MPC_orbits_staging";
 pub const DEFAULT_MPCORB_URL: &str = "https://www.minorplanetcenter.net/iau/MPCORB/MPCORB.DAT";
@@ -243,6 +244,7 @@ pub struct RefreshReport {
     pub rejected_samples: Vec<String>,
     /// Comet orbits staged alongside the minor planets.
     pub comets: u64,
+    pub source: String,
 }
 
 /// Seconds since the catalogue was last written.
@@ -266,36 +268,43 @@ pub async fn orbits_age_seconds(
         .map(|written| now - written))
 }
 
-/// Download MPCORB and swap it into `MPC_orbits`.
-///
-/// Passing `db: None` parses and reports without touching the database.
-/// `show_progress` draws a progress bar, which suits a terminal but not a log.
 pub async fn refresh_orbits(
-    db: Option<&mongodb::Database>,
-    url: &str,
+    db: &mongodb::Database,
+    url: Option<&str>,
     batch_size: usize,
     now: f64,
     show_progress: bool,
+    dry_run: bool,
 ) -> Result<RefreshReport, RefreshError> {
-    let staging = match db {
-        Some(db) => {
-            let c = db.collection::<Document>(STAGING_COLLECTION);
-            // A previous run may have died between insert and rename.
-            let _ = c.drop().await;
-            Some(c)
-        }
-        None => None,
+    let staging = if dry_run {
+        None
+    } else {
+        let c = db.collection::<Document>(STAGING_COLLECTION);
+        // A previous run may have died between insert and rename.
+        let _ = c.drop().await;
+        Some(c)
     };
 
-    let result = refresh_into_staging(
-        staging.as_ref(),
-        url,
-        crate::utils::comets::DEFAULT_COMETELS_URL,
-        batch_size,
-        now,
-        show_progress,
-    )
-    .await;
+    let replicated = url.is_none()
+        && db
+            .collection::<Document>(REPLICATED_ORBITS_COLLECTION)
+            .estimated_document_count()
+            .await?
+            >= MIN_PLAUSIBLE_ORBITS;
+
+    let result = if replicated {
+        replicated_into_staging(db, staging.as_ref(), batch_size, now).await
+    } else {
+        refresh_into_staging(
+            staging.as_ref(),
+            url.unwrap_or(DEFAULT_MPCORB_URL),
+            crate::utils::comets::DEFAULT_COMETELS_URL,
+            batch_size,
+            now,
+            show_progress,
+        )
+        .await
+    };
 
     // Staging holds a partial catalogue on failure, and nothing else reads it.
     if result.is_err() {
@@ -305,7 +314,7 @@ pub async fn refresh_orbits(
     }
     let report = result?;
 
-    if let Some(db) = db {
+    if staging.is_some() {
         let from = format!("{}.{}", db.name(), STAGING_COLLECTION);
         let to = format!("{}.{}", db.name(), ORBITS_COLLECTION);
         db.client()
@@ -349,6 +358,7 @@ async fn refresh_into_staging(
         parsed: 0,
         skipped: 0,
         rejected_samples: Vec::new(),
+        source: url.to_string(),
     };
     let mut last_progress = 0u64;
 
@@ -489,6 +499,182 @@ async fn refresh_comets_into_staging(
     }
     tracing::info!("parsed {} comet orbits", parsed);
     Ok(parsed)
+}
+
+const NATURAL_SATELLITE: i32 = 30;
+const COMETARY_TYPES: [i32; 4] = [10, 11, 14, 50];
+const MJD_TO_JD: f64 = 2_400_000.5;
+
+fn replicated_entry(row: &Document) -> Option<(MpcorbEntry, bool)> {
+    let json = row.get_document("mpc_orb_jsonb").ok();
+    let object_type = json
+        .and_then(|j| j.get_document("categorization").ok())
+        .and_then(|c| c.get("object_type_int"))
+        .and_then(crate::utils::bson_number)
+        .map(|t| t as i32);
+    if object_type == Some(NATURAL_SATELLITE) {
+        return None;
+    }
+    let comet = object_type.is_some_and(|t| COMETARY_TYPES.contains(&t));
+    let permid = json
+        .and_then(|j| j.get_document("designation_data").ok())
+        .and_then(|d| d.get_str("permid").ok())
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let designation = match permid {
+        Some(p) => p.to_string(),
+        None => {
+            let provisional = row
+                .get_str("unpacked_primary_provisional_designation")
+                .ok()?
+                .trim();
+            if provisional.is_empty() {
+                return None;
+            }
+            if comet {
+                provisional.replace(' ', "")
+            } else {
+                provisional.to_string()
+            }
+        }
+    };
+
+    let number = |key: &str| {
+        row.get(key)
+            .and_then(crate::utils::bson_number)
+            .filter(|v| v.is_finite())
+    };
+    let epoch_jd = number("epoch_mjd")? + MJD_TO_JD;
+    let e = number("e")?;
+    let incl = number("i")?;
+    let node = number("node")?;
+    let peri = number("argperi")?;
+    let elements = if comet {
+        let q = number("q")?;
+        if !(q > 0.0 && e >= 0.0) {
+            return None;
+        }
+        OrbitalElements {
+            epoch_jd,
+            a: if e < 1.0 { q / (1.0 - e) } else { 0.0 },
+            e,
+            incl,
+            node,
+            peri,
+            mean_anomaly: 0.0,
+            q,
+            tp: number("peri_time")? + MJD_TO_JD,
+        }
+    } else {
+        let elements = OrbitalElements {
+            epoch_jd,
+            a: number("a")?,
+            e,
+            incl,
+            node,
+            peri,
+            mean_anomaly: number("mean_anomaly")?,
+            q: 0.0,
+            tp: 0.0,
+        }
+        .with_perihelion();
+        let elliptical = elements.a > 0.0 && (0.0..1.0).contains(&elements.e);
+        if !elliptical {
+            return None;
+        }
+        elements
+    };
+
+    Some((
+        MpcorbEntry {
+            designation,
+            h: number("h"),
+            g: number("g"),
+            elements,
+        },
+        comet,
+    ))
+}
+
+async fn replicated_into_staging(
+    db: &mongodb::Database,
+    staging: Option<&mongodb::Collection<Document>>,
+    batch_size: usize,
+    now: f64,
+) -> Result<RefreshReport, RefreshError> {
+    tracing::info!("reading MPC orbits from {}", REPLICATED_ORBITS_COLLECTION);
+    let projection = doc! {
+        "unpacked_primary_provisional_designation": 1,
+        "epoch_mjd": 1, "a": 1, "e": 1, "q": 1, "i": 1, "node": 1, "argperi": 1,
+        "mean_anomaly": 1, "peri_time": 1, "h": 1, "g": 1, "fitting_datetime": 1,
+        "mpc_orb_jsonb.designation_data.permid": 1,
+        "mpc_orb_jsonb.categorization.object_type_int": 1,
+    };
+    let mut cursor = db
+        .collection::<Document>(REPLICATED_ORBITS_COLLECTION)
+        .find(doc! {})
+        .projection(projection)
+        .await?;
+
+    let mut report = RefreshReport {
+        comets: 0,
+        lines: 0,
+        parsed: 0,
+        skipped: 0,
+        rejected_samples: Vec::new(),
+        source: REPLICATED_ORBITS_COLLECTION.to_string(),
+    };
+    let mut entries: HashMap<String, (i64, MpcorbEntry, bool)> = HashMap::new();
+    while let Some(row) = cursor.try_next().await? {
+        report.lines += 1;
+        let Some((entry, comet)) = replicated_entry(&row) else {
+            report.skipped += 1;
+            continue;
+        };
+        // A stale fit can keep a number since given to another row.
+        let fitted = row
+            .get_datetime("fitting_datetime")
+            .map(|d| d.timestamp_millis())
+            .unwrap_or(i64::MIN);
+        match entries.get(&entry.designation) {
+            Some((kept, ..)) if *kept >= fitted => {
+                report.skipped += 1;
+                continue;
+            }
+            Some(_) => report.skipped += 1,
+            None => {}
+        }
+        entries.insert(entry.designation.clone(), (fitted, entry, comet));
+    }
+
+    report.comets = entries.values().filter(|(.., comet)| *comet).count() as u64;
+    report.parsed = entries.len() as u64 - report.comets;
+    if report.parsed < MIN_PLAUSIBLE_ORBITS {
+        return Err(RefreshError::ImplausiblyShort {
+            parsed: report.parsed,
+            collection: ORBITS_COLLECTION.to_string(),
+        });
+    }
+    if report.comets < MIN_PLAUSIBLE_COMETS {
+        return Err(RefreshError::ImplausiblyShort {
+            parsed: report.comets,
+            collection: "comets".to_string(),
+        });
+    }
+
+    if let Some(c) = staging {
+        let mut batch = Vec::with_capacity(batch_size);
+        for (_, entry, _) in entries.into_values() {
+            batch.push(to_document(&entry, now));
+            if batch.len() >= batch_size {
+                c.insert_many(std::mem::take(&mut batch)).await?;
+            }
+        }
+        if !batch.is_empty() {
+            c.insert_many(batch).await?;
+        }
+    }
+    Ok(report)
 }
 
 /// Render one entry as the stored document. Kept next to the reader below so

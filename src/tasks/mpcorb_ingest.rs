@@ -16,7 +16,7 @@
 
 use super::context::TaskContext;
 use super::ledger::{MutationTarget, Operation};
-use crate::utils::mpcorb::{refresh_orbits, DEFAULT_MPCORB_URL, ORBITS_COLLECTION};
+use crate::utils::mpcorb::{refresh_orbits, ORBITS_COLLECTION};
 use mongodb::bson::doc;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -27,9 +27,9 @@ pub const TASK_TYPE: &str = "mpcorb_ingest";
 /// What a client may ask for.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MpcorbIngestParams {
-    /// Where to fetch MPCORB from. Defaults to the Minor Planet Center.
-    #[serde(default = "default_url")]
-    pub url: String,
+    /// MPCORB address to download from, instead of the replicated table or the Minor Planet Center.
+    #[serde(default)]
+    pub url: Option<String>,
     /// Orbits per insert batch.
     #[serde(default = "default_batch_size")]
     pub batch_size: usize,
@@ -37,10 +37,6 @@ pub struct MpcorbIngestParams {
     /// mirror before letting it replace the catalogue.
     #[serde(default)]
     pub dry_run: bool,
-}
-
-fn default_url() -> String {
-    DEFAULT_MPCORB_URL.to_string()
 }
 
 fn default_batch_size() -> usize {
@@ -58,7 +54,11 @@ impl MpcorbIngestParams {
         // the whole solar system catalogue, and a bad mirror would silently
         // replace it. Restricting to https means a URL cannot be used to make
         // the worker fetch from an unencrypted or non-web location.
-        if !self.url.starts_with("https://") {
+        if self
+            .url
+            .as_ref()
+            .is_some_and(|url| !url.starts_with("https://"))
+        {
             return Err("url must be an https:// address".to_string());
         }
         Ok(())
@@ -77,24 +77,23 @@ pub async fn run(
         return Err(super::TaskError::Canceled);
     }
 
-    ctx.info(format!("downloading MPCORB from {}", params.url));
     let now = chrono::Utc::now().timestamp() as f64;
-    let db = (!params.dry_run).then(|| ctx.db().clone());
 
     let report = refresh_orbits(
-        db.as_ref(),
-        &params.url,
+        ctx.db(),
+        params.url.as_deref(),
         params.batch_size,
         now,
         // A progress bar suits a terminal; this run is watched through its log.
         false,
+        params.dry_run,
     )
     .await
     .map_err(|e| super::TaskError::Failed(e.to_string()))?;
 
     ctx.info(format!(
-        "read {} lines: {} orbits parsed ({} comets), {} skipped",
-        report.lines, report.parsed, report.comets, report.skipped
+        "read {} lines from {}: {} orbits parsed ({} comets), {} skipped",
+        report.lines, report.source, report.parsed, report.comets, report.skipped
     ));
     for sample in &report.rejected_samples {
         // Always empty in a healthy run, so anything here is data being dropped.
@@ -118,7 +117,7 @@ pub async fn run(
             // The collection is replaced wholesale from an upstream file.
             Operation::Ingest,
             doc! {
-                "source_url": &params.url,
+                "source": &report.source,
                 "orbits": report.parsed as i64,
                 "comets": report.comets as i64,
                 "lines_read": report.lines as i64,
@@ -146,17 +145,17 @@ mod tests {
 
     fn params() -> MpcorbIngestParams {
         MpcorbIngestParams {
-            url: default_url(),
+            url: None,
             batch_size: default_batch_size(),
             dry_run: false,
         }
     }
 
     #[test]
-    fn it_defaults_to_the_minor_planet_center() {
+    fn it_defaults_to_no_url() {
         let parsed: MpcorbIngestParams =
             serde_json::from_value(serde_json::json!({})).expect("defaults");
-        assert_eq!(parsed.url, DEFAULT_MPCORB_URL);
+        assert!(parsed.url.is_none());
         assert!(!parsed.dry_run);
         assert!(parsed.validate_params().is_ok());
     }
@@ -171,7 +170,7 @@ mod tests {
             "ftp://x/y",
         ] {
             let mut p = params();
-            p.url = url.to_string();
+            p.url = Some(url.to_string());
             assert!(p.validate_params().is_err(), "{url} should be refused");
         }
     }
