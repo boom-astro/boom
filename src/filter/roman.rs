@@ -13,7 +13,7 @@ use crate::filter::{
     FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatches,
 };
 use crate::utils::cutouts::CutoutStorage;
-use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
+use crate::utils::db::{fetch_timeseries_op, get_array_dict_element, get_array_element};
 use crate::utils::enums::Survey;
 use crate::utils::host::HostGalaxyAssociation;
 
@@ -93,18 +93,8 @@ fn create_roman_filter_alert_pipeline() -> Vec<Document> {
                     "lsst": survey_match_projection("lsst_aux", false),
                 },
                 "host_galaxy": { "$arrayElemAt": ["$aux.host_galaxy", 0] },
-                "prv_candidates": fetch_timeseries_op(
-                    "aux.prv_candidates",
-                    "candidate.jd",
-                    3650,
-                    None
-                ),
-                "fp_hists": fetch_timeseries_op(
-                    "aux.fp_hists",
-                    "candidate.jd",
-                    3650,
-                    None
-                ),
+                "prv_candidates": get_array_element("aux.prv_candidates"),
+                "fp_hists": get_array_element("aux.fp_hists"),
             }
         },
     ];
