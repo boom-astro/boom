@@ -2,17 +2,111 @@ use mongodb::bson::{doc, Document};
 use std::collections::HashMap;
 use tracing::{debug, info, instrument, warn};
 
+use crate::alert::RomanCandidate;
 use crate::conf::AppConfig;
-use crate::enrichment::{create_roman_alert_pipeline, fetch_alerts, RomanAlertForEnrichment};
+use crate::enrichment::{fetch_alerts, LsstMatch, RomanPhotometry, ZtfMatch};
 use crate::filter::{
-    aux_lookup, build_loaded_filters, record_filter_result, run_filters, uses_field_in_filter,
-    validate_filter_pipeline, watchlist_projections, Alert, Classification, Filter, FilterError,
-    FilterResults, FilterWorker, FilterWorkerError, LoadedFilter, Origin, Photometry,
-    SurveyMatches,
+    aux_lookup, build_loaded_filters, lsst_survey_match, record_filter_result, run_filters,
+    survey_match_projection, uses_field_in_filter, validate_filter_pipeline, watchlist_projections,
+    ztf_survey_match, Alert, AlertHostGalaxy, Classification, Filter, FilterError, FilterResults,
+    FilterWorker, FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatches,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
 use crate::utils::enums::Survey;
+use crate::utils::host::HostGalaxyAssociation;
+
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+pub struct RomanSurveyMatches {
+    pub ztf: Option<ZtfMatch>,
+    pub lsst: Option<LsstMatch>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct RomanAlertForFilter {
+    #[serde(rename = "_id")]
+    pub candid: i64,
+    #[serde(rename = "objectId")]
+    pub object_id: String,
+    pub candidate: RomanCandidate,
+    #[serde(default)]
+    pub prv_candidates: Vec<RomanPhotometry>,
+    #[serde(default)]
+    pub fp_hists: Vec<RomanPhotometry>,
+    #[serde(default)]
+    pub survey_matches: Option<RomanSurveyMatches>,
+    #[serde(default)]
+    pub host_galaxy: Option<HostGalaxyAssociation>,
+}
+
+fn create_roman_filter_alert_pipeline() -> Vec<Document> {
+    vec![
+        doc! {
+            "$match": {
+                "_id": {"$in": []}
+            }
+        },
+        doc! {
+            "$project": {
+                "objectId": 1,
+                "candidate": 1,
+            }
+        },
+        doc! {
+            "$lookup": {
+                "from": "ROMAN_alerts_aux",
+                "localField": "objectId",
+                "foreignField": "_id",
+                "as": "aux"
+            }
+        },
+        doc! {
+            "$addFields": {
+                "ztf_alias": { "$arrayElemAt": [{ "$arrayElemAt": [ "$aux.aliases.ZTF", 0 ] }, 0] },
+                "lsst_alias": { "$arrayElemAt": [{ "$arrayElemAt": [ "$aux.aliases.LSST", 0 ] }, 0] },
+            }
+        },
+        doc! {
+            "$lookup": {
+                "from": "ZTF_alerts_aux",
+                "localField": "ztf_alias",
+                "foreignField": "_id",
+                "as": "ztf_aux"
+            }
+        },
+        doc! {
+            "$lookup": {
+                "from": "LSST_alerts_aux",
+                "localField": "lsst_alias",
+                "foreignField": "_id",
+                "as": "lsst_aux"
+            }
+        },
+        doc! {
+            "$project": doc! {
+                "objectId": 1,
+                "candidate": 1,
+                "survey_matches": {
+                    "ztf": survey_match_projection("ztf_aux", true),
+                    "lsst": survey_match_projection("lsst_aux", false),
+                },
+                "host_galaxy": { "$arrayElemAt": ["$aux.host_galaxy", 0] },
+                "prv_candidates": fetch_timeseries_op(
+                    "aux.prv_candidates",
+                    "candidate.jd",
+                    3650,
+                    None
+                ),
+                "fp_hists": fetch_timeseries_op(
+                    "aux.fp_hists",
+                    "candidate.jd",
+                    3650,
+                    None
+                ),
+            }
+        },
+    ]
+}
 
 /// Builds Roman Alert packets from the provided filter results.
 #[instrument(skip_all, err)]
@@ -27,7 +121,7 @@ pub async fn build_roman_alerts(
         return Ok(Vec::new());
     }
 
-    let alerts: Vec<RomanAlertForEnrichment> =
+    let alerts: Vec<RomanAlertForFilter> =
         fetch_alerts(&candids, &alert_pipeline, alert_collection)
             .await
             .map_err(|e| FilterWorkerError::FetchAlertsError(e.to_string()))?;
@@ -110,6 +204,7 @@ pub async fn build_roman_alerts(
             .remove(&candid)
             .ok_or_else(|| FilterWorkerError::MissingCutouts(candid))?;
 
+        let survey_matches = alert.survey_matches.unwrap_or_default();
         let alert = Alert {
             spectrum: None,
             candid: alert.candid,
@@ -128,11 +223,14 @@ pub async fn build_roman_alerts(
             cutout_difference: cutouts.cutout_difference,
             survey: Survey::Roman,
             survey_matches: SurveyMatches {
-                ztf: None,
-                lsst: None,
+                ztf: survey_matches.ztf.as_ref().map(ztf_survey_match),
+                lsst: survey_matches.lsst.as_ref().map(lsst_survey_match),
                 decam: None,
             },
-            host_galaxy: None,
+            host_galaxy: alert
+                .host_galaxy
+                .as_ref()
+                .and_then(AlertHostGalaxy::from_association),
         };
 
         alerts_output.push(alert);
@@ -150,6 +248,7 @@ pub async fn build_roman_filter_pipeline(
     let use_prv_candidates_index = uses_field_in_filter(filter_pipeline, "prv_candidates");
     let use_fp_hists_index = uses_field_in_filter(filter_pipeline, "fp_hists");
     let use_cross_matches_index = uses_field_in_filter(filter_pipeline, "cross_matches");
+    let use_host_galaxy_index = uses_field_in_filter(filter_pipeline, "host_galaxy");
     let use_aliases_index = uses_field_in_filter(filter_pipeline, "aliases");
 
     let mut aux_add_fields = doc! {
@@ -174,6 +273,12 @@ pub async fn build_roman_filter_pipeline(
             get_array_dict_element("aux.cross_matches"),
         );
     }
+    if use_host_galaxy_index.is_some() {
+        aux_add_fields.insert(
+            "host_galaxy".to_string(),
+            get_array_dict_element("aux.host_galaxy"),
+        );
+    }
     if use_aliases_index.is_some() {
         aux_add_fields.insert("aliases".to_string(), get_array_dict_element("aux.aliases"));
     }
@@ -181,6 +286,7 @@ pub async fn build_roman_filter_pipeline(
     let insert_aux_pipeline = use_prv_candidates_index.is_some()
         || use_fp_hists_index.is_some()
         || use_cross_matches_index.is_some()
+        || use_host_galaxy_index.is_some()
         || use_aliases_index.is_some();
 
     let mut insert_aux_index = usize::MAX;
@@ -191,6 +297,9 @@ pub async fn build_roman_filter_pipeline(
         insert_aux_index = insert_aux_index.min(index);
     }
     if let Some(index) = use_cross_matches_index {
+        insert_aux_index = insert_aux_index.min(index);
+    }
+    if let Some(index) = use_host_galaxy_index {
         insert_aux_index = insert_aux_index.min(index);
     }
     if let Some(index) = use_aliases_index {
@@ -277,7 +386,7 @@ impl FilterWorker for RomanFilterWorker {
         .await?;
 
         Ok(RomanFilterWorker {
-            alert_pipeline: create_roman_alert_pipeline(),
+            alert_pipeline: create_roman_filter_alert_pipeline(),
             alert_collection,
             alert_cutout_storage,
             filter_collection,
