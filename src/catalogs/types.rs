@@ -1385,6 +1385,156 @@ impl HasCoordinates for LsDr9 {}
 
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Serialize, Deserialize)]
+pub struct LsDr10 {
+    #[serde(rename(serialize = "_id"))]
+    pub id: i64,
+    pub ra: f64,
+    pub dec: f64,
+    pub objtype: String,
+    pub ebv: Option<f64>,
+    pub z_spec: Option<f64>,
+    pub survey: Option<String>,
+    pub z_phot_mean: Option<f64>,
+    pub z_phot_median: Option<f64>,
+    pub z_phot_std: Option<f64>,
+    pub z_phot_l95: Option<f64>,
+    pub z_phot_u95: Option<f64>,
+    pub flux_g: Option<f64>,
+    pub flux_r: Option<f64>,
+    pub flux_i: Option<f64>,
+    pub flux_z: Option<f64>,
+    pub flux_w1: Option<f64>,
+    pub flux_w2: Option<f64>,
+    pub flux_w3: Option<f64>,
+    pub flux_w4: Option<f64>,
+    pub shape_r: Option<f64>,
+    pub shape_e1: Option<f64>,
+    pub shape_e2: Option<f64>,
+    pub sersic: Option<f64>,
+    pub flux_ivar_g: Option<f64>,
+    pub flux_ivar_r: Option<f64>,
+    pub flux_ivar_i: Option<f64>,
+    pub flux_ivar_z: Option<f64>,
+    pub flux_ivar_w1: Option<f64>,
+    pub fracflux_g: Option<f64>,
+    pub fracflux_r: Option<f64>,
+    pub fracflux_i: Option<f64>,
+    pub fracflux_z: Option<f64>,
+    pub fracflux_w1: Option<f64>,
+    pub nobs_g: Option<i64>,
+    pub nobs_r: Option<i64>,
+    pub nobs_i: Option<i64>,
+    pub nobs_z: Option<i64>,
+}
+
+impl super::arrow::FromRecordBatch for LsDr10 {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column, string_column};
+
+        let release = i64_column(batch, "release")?;
+        let brickid = i64_column(batch, "brickid")?;
+        let objid = i64_column(batch, "objid")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let objtype = string_column(batch, "type")?;
+        let ebv = f64_column(batch, "ebv")?;
+        let z_spec = f64_column(batch, "z_spec")?;
+        let survey = string_column(batch, "survey")?;
+        let z_phot_mean = f64_column(batch, "z_phot_mean")?;
+        let z_phot_median = f64_column(batch, "z_phot_median")?;
+        let z_phot_std = f64_column(batch, "z_phot_std")?;
+        let z_phot_l95 = f64_column(batch, "z_phot_l95")?;
+        let z_phot_u95 = f64_column(batch, "z_phot_u95")?;
+        let flux_g = f64_column(batch, "flux_g")?;
+        let flux_r = f64_column(batch, "flux_r")?;
+        let flux_i = f64_column(batch, "flux_i")?;
+        let flux_z = f64_column(batch, "flux_z")?;
+        let flux_w1 = f64_column(batch, "flux_w1")?;
+        let flux_w2 = f64_column(batch, "flux_w2")?;
+        let flux_w3 = f64_column(batch, "flux_w3")?;
+        let flux_w4 = f64_column(batch, "flux_w4")?;
+        let shape_r = f64_column(batch, "shape_r")?;
+        let shape_e1 = f64_column(batch, "shape_e1")?;
+        let shape_e2 = f64_column(batch, "shape_e2")?;
+        let sersic = f64_column(batch, "sersic")?;
+        let flux_ivar_g = f64_column(batch, "flux_ivar_g")?;
+        let flux_ivar_r = f64_column(batch, "flux_ivar_r")?;
+        let flux_ivar_i = f64_column(batch, "flux_ivar_i")?;
+        let flux_ivar_z = f64_column(batch, "flux_ivar_z")?;
+        let flux_ivar_w1 = f64_column(batch, "flux_ivar_w1")?;
+        let fracflux_g = f64_column(batch, "fracflux_g")?;
+        let fracflux_r = f64_column(batch, "fracflux_r")?;
+        let fracflux_i = f64_column(batch, "fracflux_i")?;
+        let fracflux_z = f64_column(batch, "fracflux_z")?;
+        let fracflux_w1 = f64_column(batch, "fracflux_w1")?;
+        let nobs_g = i64_column(batch, "nobs_g")?;
+        let nobs_r = i64_column(batch, "nobs_r")?;
+        let nobs_i = i64_column(batch, "nobs_i")?;
+        let nobs_z = i64_column(batch, "nobs_z")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for row in 0..batch.num_rows() {
+            let (Some(release), Some(brickid), Some(objid), Some(ra), Some(dec), Some(objtype)) = (
+                release[row],
+                brickid[row],
+                objid[row],
+                ra[row],
+                dec[row],
+                objtype[row].clone(),
+            ) else {
+                continue;
+            };
+            rows.push(LsDr10 {
+                id: legacy_survey_id(release, brickid, objid),
+                ra,
+                dec,
+                objtype,
+                ebv: ebv[row],
+                z_spec: z_spec[row],
+                survey: survey[row].clone(),
+                z_phot_mean: z_phot_mean[row],
+                z_phot_median: z_phot_median[row],
+                z_phot_std: z_phot_std[row],
+                z_phot_l95: z_phot_l95[row],
+                z_phot_u95: z_phot_u95[row],
+                flux_g: flux_g[row],
+                flux_r: flux_r[row],
+                flux_i: flux_i[row],
+                flux_z: flux_z[row],
+                flux_w1: flux_w1[row],
+                flux_w2: flux_w2[row],
+                flux_w3: flux_w3[row],
+                flux_w4: flux_w4[row],
+                shape_r: shape_r[row],
+                shape_e1: shape_e1[row],
+                shape_e2: shape_e2[row],
+                sersic: sersic[row],
+                flux_ivar_g: flux_ivar_g[row],
+                flux_ivar_r: flux_ivar_r[row],
+                flux_ivar_i: flux_ivar_i[row],
+                flux_ivar_z: flux_ivar_z[row],
+                flux_ivar_w1: flux_ivar_w1[row],
+                fracflux_g: fracflux_g[row],
+                fracflux_r: fracflux_r[row],
+                fracflux_i: fracflux_i[row],
+                fracflux_z: fracflux_z[row],
+                fracflux_w1: fracflux_w1[row],
+                nobs_g: nobs_g[row],
+                nobs_r: nobs_r[row],
+                nobs_i: nobs_i[row],
+                nobs_z: nobs_z[row],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for LsDr10 {}
+
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Erass1 {
     #[serde(rename(serialize = "_id"))]
     pub uid: i64,
