@@ -52,6 +52,7 @@ fn candidate(row: Ps1Host, cuts: &Ps1FallbackConfig) -> Option<GalaxyCandidate> 
         diam_survey: None,
         orientation_is_nominal: true,
         rex_snr_band: None,
+        r_flux: None,
     })
 }
 

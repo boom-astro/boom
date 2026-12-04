@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use super::rband::RFlux;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Transient {
     /// Right ascension, degrees.
@@ -50,6 +52,7 @@ pub struct GalaxyCandidate {
     /// Whether the position angle is a catalogue default rather than measured.
     pub orientation_is_nominal: bool,
     pub rex_snr_band: Option<String>,
+    pub r_flux: Option<RFlux>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

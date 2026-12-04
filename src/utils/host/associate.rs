@@ -172,6 +172,7 @@ mod tests {
             diam_survey: None,
             orientation_is_nominal: false,
             rex_snr_band: None,
+            r_flux: None,
         }
     }
 
