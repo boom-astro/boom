@@ -153,10 +153,12 @@ still resolves to the same catalog definition.
 | `desi-dr1-dwarfs` | `DESI_DR1_dwarfs` | parquet, from FITS, **staged** | 1 | Dwarf galaxies from DESI DR1 with stellar masses, distances and half-light radii, one row per galaxy. The DESIRT compilation, which is not published: stage `desi_dr1_dwarf_catalog.fits` at `<catalog data path>/staged/desi-dr1-dwarfs/`. Not the public DR1 dwarf value-added catalog. |
 | `catwise2020` | `CatWISE2020` | parquet, from IPAC tables | ~700 files | Mid-infrared W1/W2 photometry and proper motions. |
 | `gaia-dr3` | `Gaia_DR3` | gzipped CSV | ~3400 files | Astrometry, parallaxes, proper motions and G/BP/RP photometry for 1.8 billion sources. |
+| `gaia-dr4` | `Gaia_DR4` | parquet | 2,813 files | Astrometry, G/BP/RP photometry, variability flags and DSC quasar/galaxy/star probabilities for 2.0 billion sources, from ESA's bulk download. Each chunk reads only the stored columns, about a quarter of the file, through the bucket's S3 API. Positions are at epoch J2017.5, DR3's at J2016.0. |
 | `galex` | `GALEX` | gzipped CSV | per release | Ultraviolet FUV/NUV photometry from the All-Sky Imaging Survey. |
 | `vsx` | `VSX` | fixed-width text | 1 | Variability types, magnitudes, epochs and periods for known and suspected variable stars. |
-| `panstarrs` | `PS1_DR2` | parquet | HEALPix partitions | Mean PSF magnitudes in grizy, from the HATS mirror of the DR2 otmo table. Requester-pays S3. Does not include the PS1-STRM `strm_*` columns crossmatch config projects. |
+| `panstarrs` | `PS1_DR2` | parquet | HEALPix partitions | Mean PSF magnitudes in grizy, from the HATS mirror of the DR2 otmo table. Requester-pays S3. Does not include the PS1-STRM `strm_*` columns crossmatch config projects: the production collections got them from `add_ps1_strm` in the archived [boom-catalogs](https://github.com/boom-astro/boom-catalogs) repository, which matches the PS1-STRM files from MAST by `objID` and keeps the highest `uniquePspsOBid` among duplicates. |
 | `panstarrs-hosts` | `PS1_DR2_HOSTS` | gzipped JSONL, **staged** | one per staged file | DR2 stack radii joined to PS1-STRM for the opt-in host fallback. |
+| `lsdr10` | `LSDR10` | parquet | HEALPix partitions | Fluxes, Tractor shapes and photo-z posteriors for 2.8 billion DR10.1 sources, from the LSDB HATS mirror. |
 | `lsdr9` | `LSDR9` | parquet, from FITS pairs | one per `dr9/north` sweep file | Fluxes, Tractor shapes and photo-z posteriors for the BASS+MzLS reduction, which covers the sky DR10's DECam footprint does not reach. Each chunk is one published sweep file merged with its photo-z counterpart. No i-band: DR9 predates it. |
 | `lspsc` | `LSPSC` | gzipped JSONL, **staged** | one per exported chunk | Morphological resolved/unresolved scores for 3.1×10⁹ LS DR10 sources ([Liu et al. 2025](https://arxiv.org/abs/2505.17174)). Upstream is a cone-search API, so BOOM ingests an export of its own copy — see below. |
 | `erass1-main` | `eRASS1_Main` | parquet, from FITS in a tarball | 1 | eROSITA-DE DR1 Main, 930,203 X-ray sources detected in 0.2-2.3 keV, with fluxes, band rates, extent and detection likelihood. German half of the sky only (Galactic longitude 180° to 360°). |
@@ -279,11 +281,9 @@ object, annotated with that object.
 
 ### The two Legacy Survey releases
 
-DR9 and DR10 are separate collections, `LSDR9` and `LSDR10`, and only the first
-is ingested here. DR10.1 is mirrored as a HATS catalog, which is a column
-projection away from being an ordinary definition; DR9 is not, so it comes from
-the NERSC sweeps as FITS and is merged and converted chunk by chunk. `LSDR10`
-has no definition at all and is built outside BOOM — see below.
+DR9 and DR10 are separate collections, `LSDR9` and `LSDR10`. DR10.1 is read
+from its HATS mirror one partition at a time; DR9 has no HATS mirror, so it
+comes from the NERSC sweeps as FITS and is merged and converted chunk by chunk.
 
 Both pack `objid`, `brickid` and `release` into one `_id` with the release in the
 high bits, so the two releases cannot collide even where their footprints
@@ -354,22 +354,18 @@ staged file** — for a fetched catalog the chunk is a cache and deleting it is
 what keeps peak disk at one chunk; for a staged one the files *are* the artifact,
 and rebuilding one is hours of work over hundreds of gigabytes.
 
-Two crossmatch targets have no definition, and are listed in
+One crossmatch target has no definition, and is listed in
 `WITHOUT_DEFINITIONS` in `src/catalogs/mod.rs`. Config load rejects any name
 that is neither defined nor listed there:
 
-- **`LSDR10`** — Legacy Survey DR10 with photo-z posteriors, fluxes and shape
-  parameters, built outside BOOM with LSDB. A boompy module reading that HATS
-  catalog the way `allwise` and `panstarrs` do would make this an ordinary
-  definition; nobody has written one yet.
 - **`TNS`**: a live, credentialed feed rather than an archival download, kept
   current by the `tns_sync` task. See [TNS](#tns).
 
-The admin page lists both, with the reason from `WITHOUT_DEFINITIONS` in place
+The admin page lists it, with the reason from `WITHOUT_DEFINITIONS` in place
 of a title and a state of **Built elsewhere** rather than **Unknown slug**, and
-the drift badge does not count them. The distinction is the point: a name with
-no definition is otherwise reported as a probable typo, and two rows of
-permanent false alarm are how a real typo stops being noticed.
+the drift badge does not count it. The distinction is the point: a name with
+no definition is otherwise reported as a probable typo, and a row of permanent
+false alarm is how a real typo stops being noticed.
 
 ## TNS
 

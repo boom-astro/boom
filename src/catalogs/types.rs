@@ -952,6 +952,112 @@ pub struct Gaia {
 
 impl HasCoordinates for Gaia {}
 
+/// One source from Gaia DR4, as boompy reads it from ESA's `gaia_source`
+/// parquet files. DR4 has no `phot_bp_rp_excess_factor`.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GaiaDr4 {
+    #[serde(rename(serialize = "_id"))]
+    pub source_id: i64,
+    pub ra: f64,
+    pub dec: f64,
+    pub ra_error: Option<f64>,
+    pub dec_error: Option<f64>,
+    pub parallax: Option<f64>,
+    pub parallax_error: Option<f64>,
+    pub pm: Option<f64>,
+    pub pmra: Option<f64>,
+    pub pmra_error: Option<f64>,
+    pub pmdec: Option<f64>,
+    pub pmdec_error: Option<f64>,
+    pub phot_g_mean_mag: Option<f64>,
+    pub phot_bp_mean_mag: Option<f64>,
+    pub phot_rp_mean_mag: Option<f64>,
+    pub phot_g_n_obs: Option<i32>,
+    pub phot_bp_n_obs: Option<i32>,
+    pub phot_rp_n_obs: Option<i32>,
+    pub ruwe: Option<f64>,
+    pub bp_rp: Option<f64>,
+    /// `NON_VARIABLE`, `POSSIBLE` or `VARIABLE`; absent where Gaia has
+    /// `NOT_AVAILABLE`.
+    pub phot_variable_flag: Option<String>,
+    pub classprob_dsc_combmod_quasar: Option<f64>,
+    pub classprob_dsc_combmod_galaxy: Option<f64>,
+    pub classprob_dsc_combmod_star: Option<f64>,
+}
+
+impl super::arrow::FromRecordBatch for GaiaDr4 {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column, string_column};
+
+        let source_id = i64_column(batch, "source_id")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let ra_error = f64_column(batch, "ra_error")?;
+        let dec_error = f64_column(batch, "dec_error")?;
+        let parallax = f64_column(batch, "parallax")?;
+        let parallax_error = f64_column(batch, "parallax_error")?;
+        let pm = f64_column(batch, "pm")?;
+        let pmra = f64_column(batch, "pmra")?;
+        let pmra_error = f64_column(batch, "pmra_error")?;
+        let pmdec = f64_column(batch, "pmdec")?;
+        let pmdec_error = f64_column(batch, "pmdec_error")?;
+        let phot_g_mean_mag = f64_column(batch, "phot_g_mean_mag")?;
+        let phot_bp_mean_mag = f64_column(batch, "phot_bp_mean_mag")?;
+        let phot_rp_mean_mag = f64_column(batch, "phot_rp_mean_mag")?;
+        let phot_g_n_obs = i64_column(batch, "phot_g_n_obs")?;
+        let phot_bp_n_obs = i64_column(batch, "phot_bp_n_obs")?;
+        let phot_rp_n_obs = i64_column(batch, "phot_rp_n_obs")?;
+        let ruwe = f64_column(batch, "ruwe")?;
+        let bp_rp = f64_column(batch, "bp_rp")?;
+        let phot_variable_flag = string_column(batch, "phot_variable_flag")?;
+        let quasar = f64_column(batch, "classprob_dsc_combmod_quasar")?;
+        let galaxy = f64_column(batch, "classprob_dsc_combmod_galaxy")?;
+        let star = f64_column(batch, "classprob_dsc_combmod_star")?;
+
+        let count = |v: Option<i64>| v.and_then(|v| i32::try_from(v).ok());
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(source_id), Some(ra), Some(dec)) = (source_id[i], ra[i], dec[i]) else {
+                continue;
+            };
+            rows.push(GaiaDr4 {
+                source_id,
+                ra,
+                dec,
+                ra_error: ra_error[i],
+                dec_error: dec_error[i],
+                parallax: parallax[i],
+                parallax_error: parallax_error[i],
+                pm: pm[i],
+                pmra: pmra[i],
+                pmra_error: pmra_error[i],
+                pmdec: pmdec[i],
+                pmdec_error: pmdec_error[i],
+                phot_g_mean_mag: phot_g_mean_mag[i],
+                phot_bp_mean_mag: phot_bp_mean_mag[i],
+                phot_rp_mean_mag: phot_rp_mean_mag[i],
+                phot_g_n_obs: count(phot_g_n_obs[i]),
+                phot_bp_n_obs: count(phot_bp_n_obs[i]),
+                phot_rp_n_obs: count(phot_rp_n_obs[i]),
+                ruwe: ruwe[i],
+                bp_rp: bp_rp[i],
+                phot_variable_flag: phot_variable_flag[i]
+                    .clone()
+                    .filter(|flag| flag != "NOT_AVAILABLE"),
+                classprob_dsc_combmod_quasar: quasar[i],
+                classprob_dsc_combmod_galaxy: galaxy[i],
+                classprob_dsc_combmod_star: star[i],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for GaiaDr4 {}
+
 // ---------------------------------------------------------------------------
 // GALEX -- csv, read directly from the published GUVcat AIS files
 // ---------------------------------------------------------------------------
@@ -1382,6 +1488,156 @@ impl super::arrow::FromRecordBatch for LsDr9 {
 }
 
 impl HasCoordinates for LsDr9 {}
+
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LsDr10 {
+    #[serde(rename(serialize = "_id"))]
+    pub id: i64,
+    pub ra: f64,
+    pub dec: f64,
+    pub objtype: String,
+    pub ebv: Option<f64>,
+    pub z_spec: Option<f64>,
+    pub survey: Option<String>,
+    pub z_phot_mean: Option<f64>,
+    pub z_phot_median: Option<f64>,
+    pub z_phot_std: Option<f64>,
+    pub z_phot_l95: Option<f64>,
+    pub z_phot_u95: Option<f64>,
+    pub flux_g: Option<f64>,
+    pub flux_r: Option<f64>,
+    pub flux_i: Option<f64>,
+    pub flux_z: Option<f64>,
+    pub flux_w1: Option<f64>,
+    pub flux_w2: Option<f64>,
+    pub flux_w3: Option<f64>,
+    pub flux_w4: Option<f64>,
+    pub shape_r: Option<f64>,
+    pub shape_e1: Option<f64>,
+    pub shape_e2: Option<f64>,
+    pub sersic: Option<f64>,
+    pub flux_ivar_g: Option<f64>,
+    pub flux_ivar_r: Option<f64>,
+    pub flux_ivar_i: Option<f64>,
+    pub flux_ivar_z: Option<f64>,
+    pub flux_ivar_w1: Option<f64>,
+    pub fracflux_g: Option<f64>,
+    pub fracflux_r: Option<f64>,
+    pub fracflux_i: Option<f64>,
+    pub fracflux_z: Option<f64>,
+    pub fracflux_w1: Option<f64>,
+    pub nobs_g: Option<i64>,
+    pub nobs_r: Option<i64>,
+    pub nobs_i: Option<i64>,
+    pub nobs_z: Option<i64>,
+}
+
+impl super::arrow::FromRecordBatch for LsDr10 {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column, string_column};
+
+        let release = i64_column(batch, "release")?;
+        let brickid = i64_column(batch, "brickid")?;
+        let objid = i64_column(batch, "objid")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let objtype = string_column(batch, "type")?;
+        let ebv = f64_column(batch, "ebv")?;
+        let z_spec = f64_column(batch, "z_spec")?;
+        let survey = string_column(batch, "survey")?;
+        let z_phot_mean = f64_column(batch, "z_phot_mean")?;
+        let z_phot_median = f64_column(batch, "z_phot_median")?;
+        let z_phot_std = f64_column(batch, "z_phot_std")?;
+        let z_phot_l95 = f64_column(batch, "z_phot_l95")?;
+        let z_phot_u95 = f64_column(batch, "z_phot_u95")?;
+        let flux_g = f64_column(batch, "flux_g")?;
+        let flux_r = f64_column(batch, "flux_r")?;
+        let flux_i = f64_column(batch, "flux_i")?;
+        let flux_z = f64_column(batch, "flux_z")?;
+        let flux_w1 = f64_column(batch, "flux_w1")?;
+        let flux_w2 = f64_column(batch, "flux_w2")?;
+        let flux_w3 = f64_column(batch, "flux_w3")?;
+        let flux_w4 = f64_column(batch, "flux_w4")?;
+        let shape_r = f64_column(batch, "shape_r")?;
+        let shape_e1 = f64_column(batch, "shape_e1")?;
+        let shape_e2 = f64_column(batch, "shape_e2")?;
+        let sersic = f64_column(batch, "sersic")?;
+        let flux_ivar_g = f64_column(batch, "flux_ivar_g")?;
+        let flux_ivar_r = f64_column(batch, "flux_ivar_r")?;
+        let flux_ivar_i = f64_column(batch, "flux_ivar_i")?;
+        let flux_ivar_z = f64_column(batch, "flux_ivar_z")?;
+        let flux_ivar_w1 = f64_column(batch, "flux_ivar_w1")?;
+        let fracflux_g = f64_column(batch, "fracflux_g")?;
+        let fracflux_r = f64_column(batch, "fracflux_r")?;
+        let fracflux_i = f64_column(batch, "fracflux_i")?;
+        let fracflux_z = f64_column(batch, "fracflux_z")?;
+        let fracflux_w1 = f64_column(batch, "fracflux_w1")?;
+        let nobs_g = i64_column(batch, "nobs_g")?;
+        let nobs_r = i64_column(batch, "nobs_r")?;
+        let nobs_i = i64_column(batch, "nobs_i")?;
+        let nobs_z = i64_column(batch, "nobs_z")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for row in 0..batch.num_rows() {
+            let (Some(release), Some(brickid), Some(objid), Some(ra), Some(dec), Some(objtype)) = (
+                release[row],
+                brickid[row],
+                objid[row],
+                ra[row],
+                dec[row],
+                objtype[row].clone(),
+            ) else {
+                continue;
+            };
+            rows.push(LsDr10 {
+                id: legacy_survey_id(release, brickid, objid),
+                ra,
+                dec,
+                objtype,
+                ebv: ebv[row],
+                z_spec: z_spec[row],
+                survey: survey[row].clone(),
+                z_phot_mean: z_phot_mean[row],
+                z_phot_median: z_phot_median[row],
+                z_phot_std: z_phot_std[row],
+                z_phot_l95: z_phot_l95[row],
+                z_phot_u95: z_phot_u95[row],
+                flux_g: flux_g[row],
+                flux_r: flux_r[row],
+                flux_i: flux_i[row],
+                flux_z: flux_z[row],
+                flux_w1: flux_w1[row],
+                flux_w2: flux_w2[row],
+                flux_w3: flux_w3[row],
+                flux_w4: flux_w4[row],
+                shape_r: shape_r[row],
+                shape_e1: shape_e1[row],
+                shape_e2: shape_e2[row],
+                sersic: sersic[row],
+                flux_ivar_g: flux_ivar_g[row],
+                flux_ivar_r: flux_ivar_r[row],
+                flux_ivar_i: flux_ivar_i[row],
+                flux_ivar_z: flux_ivar_z[row],
+                flux_ivar_w1: flux_ivar_w1[row],
+                fracflux_g: fracflux_g[row],
+                fracflux_r: fracflux_r[row],
+                fracflux_i: fracflux_i[row],
+                fracflux_z: fracflux_z[row],
+                fracflux_w1: fracflux_w1[row],
+                nobs_g: nobs_g[row],
+                nobs_r: nobs_r[row],
+                nobs_i: nobs_i[row],
+                nobs_z: nobs_z[row],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for LsDr10 {}
 
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Serialize, Deserialize)]
@@ -3120,6 +3376,79 @@ mod tests {
         assert_eq!(doc.get_i64("ref_z_in").unwrap(), 4);
         assert!(!doc.contains_key("logM"));
         assert!(!doc.contains_key("row") && !doc.contains_key("gal_ra"));
+    }
+
+    #[test]
+    fn gaia_dr4_reads_esa_types_and_drops_an_unavailable_variability_flag() {
+        use crate::catalogs::arrow::FromRecordBatch;
+        use ::arrow::array::{
+            ArrayRef, Float32Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray,
+        };
+        use ::arrow::datatypes::{DataType, Field, Schema};
+        use mongodb::bson::Bson;
+        use std::sync::Arc;
+
+        const DOUBLES: [&str; 5] = ["ra", "dec", "parallax", "pmra", "pmdec"];
+        const COUNTS: [&str; 3] = ["phot_g_n_obs", "phot_bp_n_obs", "phot_rp_n_obs"];
+        const FLOATS: [&str; 15] = [
+            "ra_error",
+            "dec_error",
+            "parallax_error",
+            "pm",
+            "pmra_error",
+            "pmdec_error",
+            "phot_g_mean_mag",
+            "phot_bp_mean_mag",
+            "phot_rp_mean_mag",
+            "ruwe",
+            "bp_rp",
+            "classprob_dsc_combmod_quasar",
+            "classprob_dsc_combmod_galaxy",
+            "classprob_dsc_combmod_star",
+            // Published, not stored.
+            "phot_variable_score",
+        ];
+
+        let mut fields = vec![
+            Field::new("source_id", DataType::Int64, false),
+            Field::new("phot_variable_flag", DataType::Utf8, true),
+        ];
+        let mut columns: Vec<ArrayRef> = vec![
+            Arc::new(Int64Array::from(vec![4295806720, 38655544960])),
+            Arc::new(StringArray::from(vec!["VARIABLE", "NOT_AVAILABLE"])),
+        ];
+        for name in DOUBLES {
+            fields.push(Field::new(name, DataType::Float64, true));
+            columns.push(Arc::new(Float64Array::from(vec![Some(45.0), Some(45.0)])));
+        }
+        for name in COUNTS {
+            fields.push(Field::new(name, DataType::Int32, true));
+            columns.push(Arc::new(Int32Array::from(vec![Some(538), None])));
+        }
+        for name in FLOATS {
+            fields.push(Field::new(name, DataType::Float32, true));
+            columns.push(Arc::new(Float32Array::from(vec![Some(0.5), None])));
+        }
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).expect("valid");
+        let rows = GaiaDr4::from_batch(&batch).expect("every column is present");
+
+        let doc = mongodb::bson::to_document(&rows[0]).expect("serializes");
+        assert_eq!(doc.get("_id"), Some(&Bson::Int64(4295806720)));
+        assert_eq!(doc.get("phot_g_n_obs"), Some(&Bson::Int32(538)));
+        assert_eq!(
+            doc.get("phot_variable_flag"),
+            Some(&Bson::String("VARIABLE".into()))
+        );
+        assert_eq!(
+            doc.get("classprob_dsc_combmod_star"),
+            Some(&Bson::Double(0.5))
+        );
+        assert!(!doc.contains_key("phot_variable_score"));
+
+        let doc = mongodb::bson::to_document(&rows[1]).expect("serializes");
+        for absent in ["phot_variable_flag", "parallax_error", "phot_g_n_obs"] {
+            assert!(!doc.contains_key(absent), "{absent} should be left out");
+        }
     }
 
     const SCOPE_CLASSES: &[&str] = &[

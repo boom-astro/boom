@@ -71,6 +71,8 @@ pub enum Reader {
     CatWise2020,
     /// Gaia DR3, read straight from the published gzipped CSV.
     GaiaDr3,
+    /// Gaia DR4, parquet cut down to the stored columns by boompy.
+    GaiaDr4,
     /// GALEX GUVcat_AIS, read straight from the published gzipped CSV.
     Galex,
     /// VSX, fixed-width text.
@@ -81,6 +83,7 @@ pub enum Reader {
     /// Legacy Survey DR9, parquet merged from the published sweep and photo-z
     /// FITS pairs.
     LsDr9,
+    LsDr10,
     /// Legacy Survey point-source scores, staged gzipped JSONL exported from
     /// BOOM's own copy.
     Lspsc,
@@ -224,6 +227,17 @@ pub const CATALOGS: &[CatalogDef] = &[
         aliases: &[],
     },
     CatalogDef {
+        id: "gaia-dr4",
+        collection: "Gaia_DR4",
+        title: "Gaia DR4",
+        description: "Astrometry, G/BP/RP photometry, variability flags and DSC class \
+                      probabilities for 2.0 billion sources, read column by column from \
+                      ESA's 2,813 parquet files.",
+        reader: Reader::GaiaDr4,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
         id: "galex",
         collection: "GALEX",
         title: "GALEX GUVcat_AIS",
@@ -264,6 +278,16 @@ pub const CATALOGS: &[CatalogDef] = &[
             "Staged DR2 stack sizes and PS1-STRM classifications and photo-zs, joined by objID.",
         reader: Reader::Ps1Hosts,
         source: Source::Staged,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "lsdr10",
+        collection: "LSDR10",
+        title: "Legacy Survey DR10.1",
+        description: "Fluxes, Tractor shapes and photo-z posteriors for 2.8 billion sources, \
+                      read from the LSDB HATS mirror one HEALPix partition at a time.",
+        reader: Reader::LsDr10,
+        source: Source::Fetched,
         aliases: &[],
     },
     CatalogDef {
@@ -987,11 +1011,13 @@ async fn ingest_file(
             Ok(arrow::ingest_parquet::<types::CatWise2020>(inserter, path).await?)
         }
         Reader::GaiaDr3 => Ok(csv::ingest_csv::<types::Gaia>(inserter, path).await?),
+        Reader::GaiaDr4 => Ok(arrow::ingest_parquet::<types::GaiaDr4>(inserter, path).await?),
         Reader::Galex => Ok(csv::ingest_csv::<types::Galex>(inserter, path).await?),
         Reader::Vsx => Ok(ascii::ingest_ascii::<types::Vsx>(inserter, path).await?),
         Reader::PanStarrs => Ok(arrow::ingest_parquet::<types::PanStarrs>(inserter, path).await?),
         Reader::Ps1Hosts => Ok(jsonl::ingest_jsonl::<types::Ps1Host>(inserter, path).await?),
         Reader::LsDr9 => Ok(arrow::ingest_parquet::<types::LsDr9>(inserter, path).await?),
+        Reader::LsDr10 => Ok(arrow::ingest_parquet::<types::LsDr10>(inserter, path).await?),
         Reader::Lspsc => Ok(jsonl::ingest_jsonl::<types::Lspsc>(inserter, path).await?),
         Reader::ArchivalRepeatRv => {
             Ok(jsonl::ingest_jsonl::<types::ArchivalRepeatRv>(inserter, path).await?)
@@ -1173,7 +1199,7 @@ pub enum CatalogHealth {
     Undeclared,
     /// Declared in config, has no definition, and is not meant to have one --
     /// [`WITHOUT_DEFINITIONS`] names it and says why. Kept distinct from
-    /// `undeclared` so the two collections that are deliberately populated
+    /// `undeclared` so the collections that are deliberately populated
     /// elsewhere do not sit on the admin page as permanent typos, which is
     /// exactly how a real typo would stop being noticed.
     External,
@@ -1362,20 +1388,11 @@ pub async fn status(
 ///
 /// Delete an entry when its definition lands. A test requires each of these to
 /// still be undefined, so the list cannot quietly go stale.
-pub const WITHOUT_DEFINITIONS: &[(&str, &str)] = &[
-    (
-        "LSDR10",
-        "Legacy Survey DR10 with photo-z posteriors, fluxes and shape parameters \
-         (z_phot_mean, flux_*, shape_*, objtype, ebv), built outside BOOM with LSDB. A \
-         boompy module reading that HATS catalog the way allwise and panstarrs do would \
-         make this an ordinary definition; nobody has written one yet",
-    ),
-    (
-        "TNS",
-        "the Transient Name Server is a live, credentialed feed rather than an archival \
-         download, kept current by the tns_sync task instead of the catalog ingest path",
-    ),
-];
+pub const WITHOUT_DEFINITIONS: &[(&str, &str)] = &[(
+    "TNS",
+    "the Transient Name Server is a live, credentialed feed rather than an archival \
+     download, kept current by the tns_sync task instead of the catalog ingest path",
+)];
 
 /// Names a crossmatch entry may use without having an ingest definition.
 pub fn is_known_without_definition(collection: &str) -> bool {
@@ -1642,12 +1659,6 @@ mod crossmatch_validation_tests {
 
     #[test]
     fn a_collection_we_cannot_build_is_accepted_by_name() {
-        // TNS is a live credentialed feed and LSDR10 is built outside BOOM;
-        // both are real crossmatch targets and must not fail startup. Named
-        // from `WITHOUT_DEFINITIONS` rather than picked by hand -- `LSPSC`
-        // used to stand in here and proved nothing, because it is a defined
-        // catalog and so passes through `find_by_collection` instead. That
-        // these names stay undefined is asserted separately.
         for name in WITHOUT_DEFINITIONS.iter().map(|(name, _)| *name) {
             assert!(
                 validate_crossmatch(&crossmatch(&[name])).is_ok(),
@@ -2083,7 +2094,7 @@ mod status_tests {
     /// The collections in `WITHOUT_DEFINITIONS` have no definition on purpose,
     /// and every deployment crossmatches at least one of them.
     ///
-    /// Reported as typos they are two rows of permanent false alarm on the
+    /// Reported as typos they are rows of permanent false alarm on the
     /// admin page, which is how a real typo stops being noticed.
     #[tokio::test]
     async fn a_name_that_is_meant_to_have_no_definition_says_so_instead() {
