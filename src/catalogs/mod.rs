@@ -94,6 +94,8 @@ pub enum Reader {
     Regalade,
     EuclidSpe,
     EuclidPhz,
+    /// ZTF SCoPe variable-source classifications, converted from Zenodo CSV zips.
+    Scope,
 }
 
 /// Where a catalog's files come from, which decides whether BOOM may delete
@@ -392,6 +394,17 @@ pub const CATALOGS: &[CatalogDef] = &[
                       Euclid Deep Fields, from IRSA's HATS mirror. Wide follows once IRSA \
                       publishes it.",
         reader: Reader::EuclidPhz,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "scope",
+        collection: "SCoPe",
+        title: "ZTF SCoPe",
+        description: "DNN and XGBoost variable-source classifications across 44 classes for \
+                      ZTF light curves in 635 fields (Zenodo record 18894536), published as \
+                      24 RA-hour CSV zip archives.",
+        reader: Reader::Scope,
         source: Source::Fetched,
         aliases: &[],
     },
@@ -996,6 +1009,7 @@ async fn ingest_file(
         Reader::Regalade => Ok(arrow::ingest_parquet::<types::Regalade>(inserter, path).await?),
         Reader::EuclidSpe => Ok(arrow::ingest_parquet::<types::EuclidSpe>(inserter, path).await?),
         Reader::EuclidPhz => Ok(arrow::ingest_parquet::<types::EuclidPhz>(inserter, path).await?),
+        Reader::Scope => Ok(arrow::ingest_parquet::<types::Scope>(inserter, path).await?),
     }
 }
 
