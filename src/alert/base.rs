@@ -1,3 +1,4 @@
+use crate::alert::{askap, decam, lsst, roman, winter, ztf};
 use crate::conf::AppConfig;
 use crate::utils::cutouts::AlertCutout;
 use crate::utils::enums::Survey;
@@ -25,7 +26,7 @@ use std::collections::HashSet;
 use std::{collections::HashMap, fmt::Debug, future::Future, io::Read, sync::LazyLock};
 
 use apache_avro::{from_avro_datum, from_value, Schema};
-use futures::future::join_all;
+use futures::{future::join_all, TryStreamExt};
 use mongodb::{
     bson::{doc, Bson, Document},
     Collection,
@@ -653,6 +654,114 @@ pub const XMATCH_SURVEYS: [Survey; 6] = [
     Survey::Askap,
     Survey::Roman,
 ];
+
+const MAX_SURVEY_MATCHES: usize = 10;
+
+/// Matching radius in radians, from the separations measured between each pair of surveys.
+pub fn xmatch_radius(survey: &Survey, other: &Survey) -> f64 {
+    let scale = |s: &Survey| match s {
+        Survey::Askap => 3.0,
+        Survey::Decam | Survey::Winter => 2.0,
+        _ => 1.0,
+    };
+    (scale(survey).max(scale(other)) / 3600.0_f64).to_radians()
+}
+
+fn xmatch_dec_range(survey: &Survey) -> (f64, f64) {
+    match survey {
+        Survey::Ztf => ztf::ZTF_DEC_RANGE,
+        Survey::Lsst => lsst::LSST_DEC_RANGE,
+        Survey::Decam => decam::DECAM_DEC_RANGE,
+        Survey::Winter => winter::WINTER_DEC_RANGE,
+        Survey::Askap => askap::ASKAP_DEC_RANGE,
+        Survey::Roman => roman::ROMAN_DEC_RANGE,
+        _ => (-90.0, 90.0),
+    }
+}
+
+async fn objects_within(
+    ra: f64,
+    dec: f64,
+    target: &Survey,
+    radius_rad: f64,
+    collection: &Collection<Document>,
+) -> Vec<Document> {
+    let (min_dec, max_dec) = xmatch_dec_range(target);
+    if !(dec >= min_dec && dec <= max_dec) {
+        return Vec::new();
+    }
+    let cursor = collection
+        .find(doc! {
+            "coordinates.radec_geojson": {
+                "$nearSphere": [ra - 180.0, dec],
+                "$maxDistance": radius_rad,
+            },
+        })
+        .projection(doc! { "aliases": 1 })
+        .limit(MAX_SURVEY_MATCHES as i64)
+        .await;
+    let found: Result<Vec<Document>, _> = match cursor {
+        Ok(cursor) => cursor.try_collect().await,
+        Err(e) => Err(e),
+    };
+    match found {
+        Ok(docs) => docs,
+        Err(e) => {
+            error!("Error cross-matching with {}: {}", collection.name(), e);
+            Vec::new()
+        }
+    }
+}
+
+fn add_aliases(ids: &mut Vec<String>, aliases: &Document, survey: &Survey) {
+    let Ok(known) = aliases.get_array(survey.as_str()) else {
+        return;
+    };
+    for id in known.iter().filter_map(Bson::as_str) {
+        if !ids.iter().any(|i| i == id) {
+            ids.push(id.to_string());
+        }
+    }
+}
+
+/// Nearest first, then objects linked through them, then previously known aliases.
+#[instrument(skip_all, fields(survey = %survey))]
+pub async fn find_survey_matches(
+    survey: &Survey,
+    ra: f64,
+    dec: f64,
+    known: Option<&Bson>,
+    targets: [(Survey, &Collection<Document>); 5],
+) -> [Vec<String>; 5] {
+    let found = join_all(targets.iter().map(|(target, collection)| {
+        objects_within(ra, dec, target, xmatch_radius(survey, target), collection)
+    }))
+    .await;
+    let mut matches: [Vec<String>; 5] = Default::default();
+    for (ids, docs) in matches.iter_mut().zip(&found) {
+        ids.extend(
+            docs.iter()
+                .filter_map(|d| d.get_str("_id").ok().map(String::from)),
+        );
+    }
+    let linked = found
+        .iter()
+        .flatten()
+        .filter_map(|d| d.get_document("aliases").ok());
+    let known = match known {
+        Some(Bson::Document(known)) => Some(known),
+        _ => None,
+    };
+    for aliases in linked.chain(known) {
+        for (ids, (target, _)) in matches.iter_mut().zip(&targets) {
+            add_aliases(ids, aliases, target);
+        }
+    }
+    for ids in matches.iter_mut() {
+        ids.truncate(MAX_SURVEY_MATCHES);
+    }
+    matches
+}
 
 pub async fn nearest_match(
     ra: f64,

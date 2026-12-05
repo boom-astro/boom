@@ -4,8 +4,8 @@ use crate::{
     alert::{
         askap,
         base::{
-            AlertError, AlertWorker, AlertWorkerError, LightcurveJdOnly, ProcessAlertStatus,
-            SchemaCache,
+            find_survey_matches, AlertError, AlertWorker, AlertWorkerError, LightcurveJdOnly,
+            ProcessAlertStatus, SchemaCache,
         },
         lsst, roman, winter, ztf, TimeSeries,
     },
@@ -22,28 +22,15 @@ use crate::{
 };
 use constcat::concat;
 use flare::Time;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_with::{serde_as, skip_serializing_none};
 use tracing::{debug, error, instrument, warn};
 
 pub const STREAM_NAME: &str = "DECAM";
 pub const DECAM_DEC_RANGE: (f64, f64) = (-90.0, 33.5);
-// Position uncertainty in arcsec (median FHWM from Table 1 in https://iopscience.iop.org/article/10.3847/1538-4365/ac78eb)
-pub const DECAM_POSITION_UNCERTAINTY: f64 = 1.24;
 pub const ALERT_COLLECTION: &str = concat!(STREAM_NAME, "_alerts");
 pub const ALERT_AUX_COLLECTION: &str = concat!(STREAM_NAME, "_alerts_aux");
-
-pub const DECAM_ZTF_XMATCH_RADIUS: f64 =
-    (DECAM_POSITION_UNCERTAINTY.max(ztf::ZTF_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const DECAM_LSST_XMATCH_RADIUS: f64 =
-    (DECAM_POSITION_UNCERTAINTY.max(lsst::LSST_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const DECAM_WINTER_XMATCH_RADIUS: f64 =
-    (DECAM_POSITION_UNCERTAINTY.max(winter::WINTER_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const DECAM_ASKAP_XMATCH_RADIUS: f64 =
-    (DECAM_POSITION_UNCERTAINTY.max(askap::ASKAP_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const DECAM_ROMAN_XMATCH_RADIUS: f64 =
-    (DECAM_POSITION_UNCERTAINTY.max(roman::ROMAN_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
 
 #[serde_as]
 #[skip_serializing_none]
@@ -277,6 +264,8 @@ struct AlertAuxForUpdate {
     pub prv_candidates: Vec<LightcurveJdOnly>,
     #[serde(default)]
     pub fp_hists: Vec<LightcurveJdOnly>,
+    #[serde(default)]
+    pub aliases: Option<Bson>,
     pub version: Option<i32>,
 }
 
@@ -297,52 +286,28 @@ pub struct DecamAlertWorker {
 }
 
 impl DecamAlertWorker {
-    #[instrument(skip(self), err)]
-    async fn get_survey_matches(&self, ra: f64, dec: f64) -> Result<DecamAliases, AlertError> {
-        let (ztf, lsst, winter, askap, roman) = tokio::try_join!(
-            self.get_matches(
-                ra,
-                dec,
-                ztf::ZTF_DEC_RANGE,
-                DECAM_ZTF_XMATCH_RADIUS,
-                &self.ztf_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                lsst::LSST_DEC_RANGE,
-                DECAM_LSST_XMATCH_RADIUS,
-                &self.lsst_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                winter::WINTER_DEC_RANGE,
-                DECAM_WINTER_XMATCH_RADIUS,
-                &self.winter_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                askap::ASKAP_DEC_RANGE,
-                DECAM_ASKAP_XMATCH_RADIUS,
-                &self.askap_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                roman::ROMAN_DEC_RANGE,
-                DECAM_ROMAN_XMATCH_RADIUS,
-                &self.roman_alert_aux_collection,
-            ),
-        )?;
-        Ok(DecamAliases {
+    async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> DecamAliases {
+        let [ztf, lsst, winter, askap, roman] = find_survey_matches(
+            &Survey::Decam,
+            ra,
+            dec,
+            known,
+            [
+                (Survey::Ztf, &self.ztf_alert_aux_collection),
+                (Survey::Lsst, &self.lsst_alert_aux_collection),
+                (Survey::Winter, &self.winter_alert_aux_collection),
+                (Survey::Askap, &self.askap_alert_aux_collection),
+                (Survey::Roman, &self.roman_alert_aux_collection),
+            ],
+        )
+        .await;
+        DecamAliases {
             ztf,
             lsst,
             winter,
             askap,
             roman,
-        })
+        }
     }
 
     async fn link_decam_counterparts(
@@ -391,7 +356,9 @@ impl DecamAlertWorker {
         let result = self
             .alert_aux_collection_update
             .find_one(doc! { "_id": object_id })
-            .projection(doc! { "prv_candidates.jd": 1, "fp_hists.jd": 1, "version": 1 })
+            .projection(
+                doc! { "prv_candidates.jd": 1, "fp_hists.jd": 1, "version": 1, "aliases": 1 },
+            )
             .await
             .inspect_err(as_error!())?;
         Ok(result)
@@ -602,18 +569,23 @@ impl AlertWorker for DecamAlertWorker {
             return Ok(ProcessAlertStatus::Exists(candid));
         }
 
+        let existing_alert_aux = self.get_existing_aux(&object_id).await?;
+
         let survey_matches = Some(
-            self.get_survey_matches(ra, dec)
-                .await
-                .inspect_err(as_error!())?,
+            self.get_survey_matches(
+                ra,
+                dec,
+                existing_alert_aux
+                    .as_ref()
+                    .and_then(|aux| aux.aliases.as_ref()),
+            )
+            .await,
         );
         if let Some(aliases) = &survey_matches {
             self.link_decam_counterparts(&object_id, aliases)
                 .await
                 .inspect_err(as_error!())?;
         }
-
-        let existing_alert_aux = self.get_existing_aux(&object_id).await?;
 
         if let Some(existing) = existing_alert_aux {
             self.update_aux(

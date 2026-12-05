@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use crate::{
     alert::{
         base::{
-            AlertError, AlertWorker, AlertWorkerError, LightcurveJdOnly, ProcessAlertStatus,
-            SchemaCache,
+            find_survey_matches, AlertError, AlertWorker, AlertWorkerError, LightcurveJdOnly,
+            ProcessAlertStatus, SchemaCache,
         },
         decam, lsst, roman, winter, ztf, TimeSeries,
     },
@@ -20,7 +20,7 @@ use crate::{
 };
 use constcat::concat;
 use flare::Time;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 use tracing::{debug, error, instrument, warn};
@@ -28,20 +28,9 @@ use tracing::{debug, error, instrument, warn};
 pub const STREAM_NAME: &str = "ASKAP";
 // VAST/ASKAP observes the southern sky (dec <~ +41).
 pub const ASKAP_DEC_RANGE: (f64, f64) = (-90.0, 41.0);
-pub const ASKAP_POSITION_UNCERTAINTY: f64 = 3.0;
 pub const ALERT_COLLECTION: &str = concat!(STREAM_NAME, "_alerts");
 pub const ALERT_AUX_COLLECTION: &str = concat!(STREAM_NAME, "_alerts_aux");
 
-pub const ASKAP_ZTF_XMATCH_RADIUS: f64 =
-    (ASKAP_POSITION_UNCERTAINTY.max(ztf::ZTF_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ASKAP_LSST_XMATCH_RADIUS: f64 =
-    (ASKAP_POSITION_UNCERTAINTY.max(lsst::LSST_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ASKAP_DECAM_XMATCH_RADIUS: f64 =
-    (ASKAP_POSITION_UNCERTAINTY.max(decam::DECAM_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ASKAP_WINTER_XMATCH_RADIUS: f64 =
-    (ASKAP_POSITION_UNCERTAINTY.max(winter::WINTER_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ASKAP_ROMAN_XMATCH_RADIUS: f64 =
-    (ASKAP_POSITION_UNCERTAINTY.max(roman::ROMAN_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
 const OBJECT_ID_PREFIX: &str = concat!(STREAM_NAME, "-");
 
 /// VAST source ids are bare integers, which downstream tools take for LSST ids.
@@ -187,6 +176,8 @@ struct AlertAuxForUpdate {
     pub prv_candidates: Vec<LightcurveJdOnly>,
     #[serde(default)]
     pub fp_hists: Vec<LightcurveJdOnly>,
+    #[serde(default)]
+    pub aliases: Option<Bson>,
     pub version: Option<i32>,
 }
 
@@ -207,52 +198,28 @@ pub struct AskapAlertWorker {
 }
 
 impl AskapAlertWorker {
-    #[instrument(skip(self), err)]
-    async fn get_survey_matches(&self, ra: f64, dec: f64) -> Result<AskapAliases, AlertError> {
-        let (ztf, lsst, decam, winter, roman) = tokio::try_join!(
-            self.get_matches(
-                ra,
-                dec,
-                ztf::ZTF_DEC_RANGE,
-                ASKAP_ZTF_XMATCH_RADIUS,
-                &self.ztf_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                lsst::LSST_DEC_RANGE,
-                ASKAP_LSST_XMATCH_RADIUS,
-                &self.lsst_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                decam::DECAM_DEC_RANGE,
-                ASKAP_DECAM_XMATCH_RADIUS,
-                &self.decam_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                winter::WINTER_DEC_RANGE,
-                ASKAP_WINTER_XMATCH_RADIUS,
-                &self.winter_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                roman::ROMAN_DEC_RANGE,
-                ASKAP_ROMAN_XMATCH_RADIUS,
-                &self.roman_alert_aux_collection,
-            ),
-        )?;
-        Ok(AskapAliases {
+    async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> AskapAliases {
+        let [ztf, lsst, decam, winter, roman] = find_survey_matches(
+            &Survey::Askap,
+            ra,
+            dec,
+            known,
+            [
+                (Survey::Ztf, &self.ztf_alert_aux_collection),
+                (Survey::Lsst, &self.lsst_alert_aux_collection),
+                (Survey::Decam, &self.decam_alert_aux_collection),
+                (Survey::Winter, &self.winter_alert_aux_collection),
+                (Survey::Roman, &self.roman_alert_aux_collection),
+            ],
+        )
+        .await;
+        AskapAliases {
             ztf,
             lsst,
             decam,
             winter,
             roman,
-        })
+        }
     }
 
     async fn link_askap_counterparts(
@@ -301,7 +268,9 @@ impl AskapAlertWorker {
         let result = self
             .alert_aux_collection_update
             .find_one(doc! { "_id": object_id })
-            .projection(doc! { "prv_candidates.jd": 1, "fp_hists.jd": 1, "version": 1 })
+            .projection(
+                doc! { "prv_candidates.jd": 1, "fp_hists.jd": 1, "version": 1, "aliases": 1 },
+            )
             .await
             .inspect_err(as_error!())?;
         Ok(result)
@@ -509,18 +478,23 @@ impl AlertWorker for AskapAlertWorker {
             return Ok(ProcessAlertStatus::Exists(candid));
         }
 
+        let existing_alert_aux = self.get_existing_aux(&object_id).await?;
+
         let survey_matches = Some(
-            self.get_survey_matches(ra, dec)
-                .await
-                .inspect_err(as_error!())?,
+            self.get_survey_matches(
+                ra,
+                dec,
+                existing_alert_aux
+                    .as_ref()
+                    .and_then(|aux| aux.aliases.as_ref()),
+            )
+            .await,
         );
         if let Some(aliases) = &survey_matches {
             self.link_askap_counterparts(&object_id, aliases)
                 .await
                 .inspect_err(as_error!())?;
         }
-
-        let existing_alert_aux = self.get_existing_aux(&object_id).await?;
 
         if let Some(existing) = existing_alert_aux {
             self.update_aux(

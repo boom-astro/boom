@@ -1,9 +1,6 @@
 #![recursion_limit = "512"] // for large bson docs and CutoutStorage's s3 client
 use boom::{
-    alert::{
-        AlertWorker, ProcessAlertStatus, DECAM_DEC_RANGE, LSST_DEC_RANGE, ZTF_DECAM_XMATCH_RADIUS,
-        ZTF_LSST_XMATCH_RADIUS,
-    },
+    alert::{xmatch_radius, AlertWorker, ProcessAlertStatus, DECAM_DEC_RANGE, LSST_DEC_RANGE},
     conf::{get_test_cutout_storage, get_test_db},
     enrichment::{EnrichmentWorker, EnrichmentWorkerError, ZtfEnrichmentWorker},
     filter::{alert_to_avro_bytes, load_alert_schema, FilterWorker, Origin, ZtfFilterWorker},
@@ -103,7 +100,7 @@ async fn test_process_ztf_alert_xmatch() {
     // 1. LSST alert further than max radius, ZTF alert should not have an LSST alias
     let (_, _, _, _, lsst_bytes_content) = AlertRandomizer::new_randomized(Survey::Lsst)
         .ra(ra)
-        .dec(dec + 1.1 * ZTF_LSST_XMATCH_RADIUS.to_degrees())
+        .dec(dec + 1.1 * xmatch_radius(&Survey::Ztf, &Survey::Lsst).to_degrees())
         .get()
         .await;
     lsst_alert_worker
@@ -129,7 +126,7 @@ async fn test_process_ztf_alert_xmatch() {
     let (_, lsst_object_id, _, _, lsst_bytes_content) =
         AlertRandomizer::new_randomized(Survey::Lsst)
             .ra(ra)
-            .dec(dec + 0.9 * ZTF_LSST_XMATCH_RADIUS.to_degrees())
+            .dec(dec + 0.9 * xmatch_radius(&Survey::Ztf, &Survey::Lsst).to_degrees())
             .get()
             .await;
     lsst_alert_worker
@@ -155,11 +152,11 @@ async fn test_process_ztf_alert_xmatch() {
         .collect::<Vec<_>>();
     assert_eq!(lsst_matches, vec![lsst_object_id.clone()]);
 
-    // 3. Closer LSST alert, ZTF alert should have a new LSST alias
-    let (_, lsst_object_id, _, _, lsst_bytes_content) =
+    // 3. Closer LSST alert, ZTF alert should list it first
+    let (_, closer_lsst_object_id, _, _, lsst_bytes_content) =
         AlertRandomizer::new_randomized(Survey::Lsst)
             .ra(ra)
-            .dec(dec + 0.1 * ZTF_LSST_XMATCH_RADIUS.to_degrees())
+            .dec(dec + 0.1 * xmatch_radius(&Survey::Ztf, &Survey::Lsst).to_degrees())
             .get()
             .await;
     lsst_alert_worker
@@ -183,13 +180,16 @@ async fn test_process_ztf_alert_xmatch() {
         .iter()
         .map(|x| x.as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(lsst_matches, vec![lsst_object_id.clone()]);
+    assert_eq!(
+        lsst_matches,
+        vec![closer_lsst_object_id.clone(), lsst_object_id.clone()]
+    );
 
-    // 4. Further LSST alert, ZTF alert should NOT have a new LSST alias
-    let (_, bad_lsst_object_id, _, _, lsst_bytes_content) =
+    // 4. LSST alert in between, ZTF alert should list all three by distance
+    let (_, middle_lsst_object_id, _, _, lsst_bytes_content) =
         AlertRandomizer::new_randomized(Survey::Lsst)
             .ra(ra)
-            .dec(dec + 0.5 * ZTF_LSST_XMATCH_RADIUS.to_degrees())
+            .dec(dec + 0.5 * xmatch_radius(&Survey::Ztf, &Survey::Lsst).to_degrees())
             .get()
             .await;
     lsst_alert_worker
@@ -213,8 +213,10 @@ async fn test_process_ztf_alert_xmatch() {
         .iter()
         .map(|x| x.as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(lsst_matches, vec![lsst_object_id.clone()]);
-    assert_ne!(lsst_matches, vec![bad_lsst_object_id]);
+    assert_eq!(
+        lsst_matches,
+        vec![closer_lsst_object_id, middle_lsst_object_id, lsst_object_id]
+    );
 
     // 5. This ZTF alert is above the LSST dec cutoff and therefore should not
     //    even attempt to match. Test this by creating an LSST alert with an
@@ -228,7 +230,7 @@ async fn test_process_ztf_alert_xmatch() {
 
     let (_, _, _, _, lsst_bytes_content) = AlertRandomizer::new_randomized(Survey::Lsst)
         .ra(bad_ra)
-        .dec(bad_dec + 0.9 * ZTF_LSST_XMATCH_RADIUS.to_degrees())
+        .dec(bad_dec + 0.9 * xmatch_radius(&Survey::Ztf, &Survey::Lsst).to_degrees())
         .get()
         .await;
     lsst_alert_worker
@@ -265,7 +267,7 @@ async fn test_process_ztf_alert_xmatch() {
     let (_, decam_object_id, _, _, decam_bytes_content) =
         AlertRandomizer::new_randomized(Survey::Decam)
             .ra(ra)
-            .dec(dec + 0.9 * ZTF_DECAM_XMATCH_RADIUS.to_degrees())
+            .dec(dec + 0.9 * xmatch_radius(&Survey::Ztf, &Survey::Decam).to_degrees())
             .get()
             .await;
 
@@ -578,7 +580,7 @@ async fn test_filter_ztf_alert_with_lsst_match() {
     let (_, lsst_object_id, _, _, lsst_bytes_content) =
         AlertRandomizer::new_randomized(Survey::Lsst)
             .ra(ra)
-            .dec(dec + 0.9 * ZTF_LSST_XMATCH_RADIUS.to_degrees())
+            .dec(dec + 0.9 * xmatch_radius(&Survey::Ztf, &Survey::Lsst).to_degrees())
             .get()
             .await;
     lsst_worker
