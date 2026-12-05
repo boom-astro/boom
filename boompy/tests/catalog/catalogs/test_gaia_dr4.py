@@ -1,4 +1,4 @@
-"""Gaia DR4: the manifest and the column projection, on a synthetic file with
+"""Gaia DR4: the listing and the column projection, on a synthetic file with
 every column ESA publishes."""
 
 import pyarrow as pa
@@ -172,21 +172,19 @@ def test_a_rerun_replaces_a_partial_chunk(bucket):
     assert pq.read_table(path).num_rows == 2
 
 
-def test_chunk_ids_come_from_the_manifest(monkeypatch):
+def test_chunk_ids_come_from_the_bucket(bucket):
     first = "region=000/sector_001/GaiaSource_000_001_001.parquet"
-    manifest = f"./data/{first}\t250284572\n./data/{CHUNK}\t311543291\n"
-    monkeypatch.setattr(gaia_dr4, "_manifest", lambda: manifest)
+    path = bucket / "data" / first
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"")
     chunks = gaia_dr4.list_chunks()
     assert [c.id for c in chunks] == [first, CHUNK]
     assert chunks[1].label == "GaiaSource_A000_001_001.parquet"
 
 
-@pytest.mark.parametrize(
-    "line", ["./data/../secrets.parquet\t1", "./data/region=000/x.csv\t1"]
-)
-def test_an_unexpected_manifest_entry_fails_the_listing(monkeypatch, line):
-    monkeypatch.setattr(gaia_dr4, "_manifest", lambda: line)
-    with pytest.raises(RuntimeError, match="unexpected manifest entry"):
+def test_an_unexpected_file_fails_the_listing(bucket):
+    (bucket / "data" / "stray.parquet").write_bytes(b"")
+    with pytest.raises(RuntimeError, match="unexpected file"):
         gaia_dr4.list_chunks()
 
 
