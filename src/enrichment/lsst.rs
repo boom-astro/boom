@@ -36,7 +36,7 @@ pub const IS_NEAR_BRIGHTSTAR_DISTANCE_THRESH_ARCSEC: f64 = 20.0;
 pub const IS_NEAR_BRIGHTSTAR_MAG_THRESH: f64 = 15.0;
 pub const IS_HOSTED_SCORE_THRESH: f64 = 0.5;
 const MOC_FOOTPRINT_PATH: &str = "./data/ls_footprint_moc.fits";
-const SSO_MATCH_RADIUS_ARCSEC: f64 = 8.0;
+const SSO_MATCH_RADIUS_ARCSEC: f64 = 5.0;
 const COMET_MATCH_RADIUS_ARCSEC: f64 = 15.0;
 
 // Lazy-loaded footprint MOC
@@ -310,7 +310,7 @@ pub fn lsst_identify_config() -> IdentifyConfig {
 }
 
 pub fn lsst_known_associations(
-    known: &mut KnownObjects,
+    known: &KnownObjects,
     alerts: &[LsstAlertForEnrichment],
     cfg: &IdentifyConfig,
 ) -> HashMap<i64, LsstSsoAssociation> {
@@ -391,7 +391,6 @@ pub struct LsstEnrichmentWorker {
     alert_collection: mongodb::Collection<Document>,
     alert_pipeline: Vec<Document>,
     babamul: Option<Babamul>,
-    known: Option<KnownObjects>,
 }
 
 #[async_trait::async_trait]
@@ -453,7 +452,6 @@ impl EnrichmentWorker for LsstEnrichmentWorker {
             alert_collection,
             alert_pipeline: add_decam_match(create_lsst_alert_pipeline()),
             babamul,
-            known: None,
         })
     }
 
@@ -501,8 +499,8 @@ impl EnrichmentWorker for LsstEnrichmentWorker {
             .find(|alert| alert.ss_object_id.is_none())
             .map(|alert| alert.candidate.jd)
         {
-            if let Some(known) = KnownObjects::refresh(&mut self.known, &self.db, jd).await {
-                associations = lsst_known_associations(known, &alerts, &lsst_identify_config());
+            if let Some(known) = KnownObjects::shared(&self.db, jd).await {
+                associations = lsst_known_associations(&known, &alerts, &lsst_identify_config());
             }
         }
 

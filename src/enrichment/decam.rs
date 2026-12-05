@@ -367,7 +367,7 @@ pub struct DecamAlertProperties {
 }
 
 fn known_associations(
-    known: &mut KnownObjects,
+    known: &KnownObjects,
     alerts: &[DecamAlertForEnrichment],
 ) -> HashMap<i64, DecamSsoAssociation> {
     let cfg = IdentifyConfig {
@@ -425,7 +425,6 @@ pub struct DecamEnrichmentWorker {
     db: mongodb::Database,
     alert_collection: mongodb::Collection<Document>,
     alert_pipeline: Vec<Document>,
-    known: Option<KnownObjects>,
     only_properties: Option<Vec<String>>,
 }
 
@@ -451,7 +450,6 @@ impl EnrichmentWorker for DecamEnrichmentWorker {
             db,
             alert_collection,
             alert_pipeline: create_decam_alert_pipeline(),
-            known: None,
             only_properties: None,
         })
     }
@@ -510,9 +508,9 @@ impl EnrichmentWorker for DecamEnrichmentWorker {
             .as_ref()
             .is_none_or(|keys| keys.iter().any(|k| k == "rock" || k == "sso"));
         let mut associations = if match_known {
-            KnownObjects::refresh(&mut self.known, &self.db, (first + last) / 2.0)
+            KnownObjects::shared(&self.db, (first + last) / 2.0)
                 .await
-                .map(|known| known_associations(known, &alerts))
+                .map(|known| known_associations(&known, &alerts))
         } else {
             None
         };
