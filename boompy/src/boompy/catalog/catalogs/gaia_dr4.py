@@ -1,8 +1,9 @@
 """Gaia DR4 gaia_source, from ESA's bulk download repository.
 
 2,813 parquet files of all 123 columns, about 590 GB. The bucket behind
-cdn.gea.esac.esa.int answers the S3 API, so a chunk reads only `COLUMNS`,
-roughly a quarter of each file.
+cdn.gea.esac.esa.int answers the S3 API, so the files are listed from it and a
+chunk reads only `COLUMNS`, roughly a quarter of each file. The site itself is
+not reachable from every network.
 """
 
 from __future__ import annotations
@@ -15,14 +16,10 @@ import pyarrow.fs as pafs
 import pyarrow.parquet as pq
 
 from ..base import Chunk, ensure_dir
-from ..http import CONNECT_TIMEOUT, READ_TIMEOUT, log, session
+from ..http import log
 
 ID = "gaia-dr4"
 
-#: Lists every data file with its size.
-MANIFEST_URL = (
-    "https://cdn.gea.esac.esa.int/Gaia/gdr4/GaiaSource/_data_file_sizes.txt"
-)
 ENDPOINT = "eu-1.cdn77-storage.com"
 ROOT = "gaia-dr4/Gaia/gdr4/GaiaSource/data"
 
@@ -71,27 +68,23 @@ def _filesystem() -> pafs.FileSystem:
     )
 
 
-def _manifest() -> str:
-    response = session().get(
-        MANIFEST_URL, timeout=(CONNECT_TIMEOUT, READ_TIMEOUT)
-    )
-    response.raise_for_status()
-    return response.text
-
-
 def list_chunks() -> list[Chunk]:
+    prefix = f"{ROOT}/"
+    selector = pafs.FileSelector(ROOT, recursive=True)
     ids = []
-    for line in _manifest().splitlines():
-        if not line.strip():
+    for info in _filesystem().get_file_info(selector):
+        if info.type != pafs.FileType.File or not info.path.endswith(
+            ".parquet"
+        ):
             continue
-        path = line.split()[0].removeprefix("./data/")
+        path = info.path.removeprefix(prefix)
         if not CHUNK_ID.fullmatch(path):
-            raise RuntimeError(f"Gaia DR4: unexpected manifest entry {line!r}")
+            raise RuntimeError(f"Gaia DR4: unexpected file {info.path!r}")
         ids.append(path)
     if not ids:
-        raise RuntimeError(f"Gaia DR4: no files listed at {MANIFEST_URL}")
+        raise RuntimeError(f"Gaia DR4: no files under {ROOT}")
     log(f"Gaia DR4: {len(ids)} source files")
-    return [Chunk(id=i, label=PurePosixPath(i).name) for i in ids]
+    return [Chunk(id=i, label=PurePosixPath(i).name) for i in sorted(ids)]
 
 
 def fetch_chunk(chunk_id: str, dest: Path) -> list[Path]:
