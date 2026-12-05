@@ -320,6 +320,7 @@ pub async fn build_roman_filter_pipeline(
                 "candidate": 1,
                 "ss_matches": 1,
                 "properties": 1,
+                "microlensing_fit": 1,
                 "coordinates": 1,
             }
         },
