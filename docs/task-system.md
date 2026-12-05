@@ -201,7 +201,7 @@ later.
 | `backfill_host_galaxy` | Score stored galaxy cross-matches and write `host_galaxy` on `alerts_aux`. |
 | `backfill_hpx` | Write `coordinates.hpx` onto alerts that predate the field, so MOC region queries can find them. |
 | `backfill_track_elements` | Write `orbit.e`, `orbit.q`, `rms_ratio` and `flags` onto tracks stored before they were. |
-| `hold_tracks_to_precision` | Refit every stored track as the linker refits a new or extended one, dropping detections beyond 5 sigma of their survey's precision and deleting a track that would lose more than a quarter of them or keep fewer than 4. Run with `dry_run` first; `after` starts after a given track id. |
+| `hold_tracks_to_precision` | Refit every stored track as the linker refits a new or extended one, dropping detections beyond 5 sigma of their survey's precision and deleting a track that would lose more than a quarter of them or keep fewer than 4. A track most of whose DECam detections BOOM matched to one known object takes its name, and DECam detections of any other known object are dropped first. Run with `dry_run` first; `after` starts after a given track id. |
 | `publish_tracks` | Run the filters reading `track` over given tracks, whatever their age, and publish what passes on each survey's results topic. |
 | `repair_photometry` | Rewrite `alerts_aux` timeseries arrays that are out of order, duplicated, or carry a non-numeric `jd`. Deletes the offending points — run with `dry_run` first. |
 | `enrich_reprocess` | Select alerts, queue them, and re-run enrichment over them. See [alert-processing.md](./alert-processing.md). |
