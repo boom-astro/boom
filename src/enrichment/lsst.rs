@@ -230,6 +230,10 @@ pub struct LsstAlertForEnrichment {
 
 /// Solar system association for a single LSST detection, mirroring the ZTF block so
 /// a filter reads identically on both surveys.
+///
+/// Filled from Rubin's `ssSource` when Rubin made the association. Otherwise BOOM
+/// matches the detection to the MPC orbits, and leaves the predicted magnitude and
+/// sky motion empty.
 #[derive(
     Debug, Clone, Default, serde::Deserialize, serde::Serialize, AvroSchema, utoipa::ToSchema,
 )]
@@ -300,7 +304,7 @@ impl LsstSsoAssociation {
     }
 }
 
-pub fn lsst_identify_config() -> IdentifyConfig {
+fn lsst_identify_config() -> IdentifyConfig {
     IdentifyConfig {
         site: RUBIN,
         match_radius_arcsec: SSO_MATCH_RADIUS_ARCSEC,
@@ -309,7 +313,7 @@ pub fn lsst_identify_config() -> IdentifyConfig {
     }
 }
 
-pub fn lsst_known_associations(
+fn lsst_known_associations(
     known: &KnownObjects,
     alerts: &[LsstAlertForEnrichment],
     cfg: &IdentifyConfig,
