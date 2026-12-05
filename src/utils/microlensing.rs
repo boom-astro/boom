@@ -115,15 +115,11 @@ pub fn galactic_latitude(ra: f64, dec: f64) -> f64 {
 }
 
 /// Whether a light curve at (ra, dec) is worth a microlensing fit.
-pub fn worth_fitting(input: &MicrolensingInput) -> bool {
-    galactic_latitude(input.ra, input.dec).abs() <= MAX_ABS_GALACTIC_LATITUDE
-        && input.points.len() >= MIN_POINTS
-        && input
-            .points
-            .iter()
-            .filter(|p| p.flux >= 5.0 * p.flux_err)
-            .count()
-            >= MIN_DETECTIONS
+fn worth_fitting(ra: f64, dec: f64, bands: &BTreeMap<String, Vec<&FluxPoint>>) -> bool {
+    let points = || bands.values().flatten();
+    galactic_latitude(ra, dec).abs() <= MAX_ABS_GALACTIC_LATITUDE
+        && points().count() >= MIN_POINTS
+        && points().filter(|p| p.flux >= 5.0 * p.flux_err).count() >= MIN_DETECTIONS
 }
 
 fn observer_xyz(eph: &SpiceEphemeris, jd: f64, observer: Observer) -> Option<[f64; 3]> {
@@ -236,10 +232,10 @@ fn to_fit(r: PsplFitResult, names: Vec<String>, observer: Observer) -> Microlens
 
 /// None when the light curve is outside the Galactic plane, too sparse, or cannot be fit.
 pub fn fit(input: &MicrolensingInput) -> Option<MicrolensingFit> {
-    if !worth_fitting(input) {
+    let grouped = by_band(&input.points);
+    if !worth_fitting(input.ra, input.dec, &grouped) {
         return None;
     }
-    let grouped = by_band(&input.points);
     let mut names = Vec::with_capacity(grouped.len());
     let mut bands = Vec::with_capacity(grouped.len());
     for (name, points) in grouped {
