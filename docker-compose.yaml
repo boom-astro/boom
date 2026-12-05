@@ -2,6 +2,7 @@ name: boom
 
 volumes:
   mongodb:
+  clickhouse:
   valkey:
   # Staging area for catalog chunks
   catalog_data:
@@ -81,6 +82,30 @@ services:
     networks:
       - boom
     restart: always
+  clickhouse:
+    # Opt-in: `--profile clickhouse`.
+    image: clickhouse/clickhouse-server:25.8
+    hostname: clickhouse
+    expose:
+      - "8123"
+    environment:
+      CLICKHOUSE_USER: boom
+      CLICKHOUSE_PASSWORD: ${BOOM_CLICKHOUSE__PASSWORD:-}
+    volumes:
+      - ${BOOM_DATA_CLICKHOUSE_PATH:-clickhouse}:/var/lib/clickhouse
+    restart: always
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    networks:
+      - boom
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      interval: 10s
+      start_period: 20s
+    profiles:
+      - clickhouse
   valkey:
     image: valkey/valkey:8.1.4
     command:
