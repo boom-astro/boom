@@ -901,8 +901,18 @@ pub struct ZtfEnrichmentWorker {
     gpu_enabled: bool,
     /// Enrichment set stamped onto every alert this worker enriches.
     enrichment_set: i64,
-    /// Alerts per batch; also the fixed ONNX input shape. See [`EnrichmentWorkerConfig::batch_size`].
+    /// Alerts per batch; also the largest ONNX input shape. See [`EnrichmentWorkerConfig::batch_size`].
     batch_size: usize,
+}
+
+/// Smallest halving of `cap` that holds `n` rows: few shapes keep the CUDA arena bounded.
+fn inference_rows(n: usize, cap: usize) -> usize {
+    const MIN_ROWS: usize = 8;
+    let mut rows = cap;
+    while rows.div_ceil(2) >= n.max(MIN_ROWS) {
+        rows = rows.div_ceil(2);
+    }
+    rows
 }
 
 fn position_index(indices: &[usize]) -> HashMap<usize, usize> {
@@ -2081,10 +2091,8 @@ impl ZtfEnrichmentWorker {
             return Ok(results);
         }
 
-        // AppleCiDER, in fixed-size chunks like ACAI and BTSbot. The CUDA arena
-        // is pinned to SameAsRequested, which only stays bounded when every call
-        // uses one input shape, so a short chunk is padded out and the pad rows
-        // are dropped afterwards.
+        // AppleCiDER, padded like ACAI and BTSbot to one of a few shapes (see
+        // `inference_rows`); the pad rows are dropped afterwards.
         //
         // Pad rows repeat the chunk's first alert rather than being zeroed: an
         // all-padding `tempo_pad_mask` row makes the attention softmax divide by
@@ -2106,9 +2114,10 @@ impl ZtfEnrichmentWorker {
 
                 for chunk in cider_indices.chunks(self.batch_size) {
                     let n_real = chunk.len();
-                    let mut rows: Vec<usize> = Vec::with_capacity(self.batch_size);
+                    let n_rows = inference_rows(n_real, self.batch_size);
+                    let mut rows: Vec<usize> = Vec::with_capacity(n_rows);
                     rows.extend_from_slice(chunk);
-                    rows.resize(self.batch_size, chunk[0]);
+                    rows.resize(n_rows, chunk[0]);
 
                     let alerts: Vec<&ZtfAlertForEnrichment> =
                         rows.iter().map(|&i| &work_items[i].alert).collect();
@@ -2151,7 +2160,7 @@ impl ZtfEnrichmentWorker {
                     ))?;
                     derived_all.extend(derived);
 
-                    let emb_dim = out.embedding.len() / self.batch_size;
+                    let emb_dim = out.embedding.len() / n_rows;
                     for row in 0..n_real {
                         embeddings_all
                             .push(out.embedding[row * emb_dim..(row + 1) * emb_dim].to_vec());
@@ -2166,11 +2175,11 @@ impl ZtfEnrichmentWorker {
                 .ok()
             });
 
-        // Fixed-size chunks: ORT needs one input shape, so the last is zero-padded.
         for chunk in selected.chunks(self.batch_size) {
-            let mut triplet = Array::zeros((self.batch_size, 63, 63, 3));
-            let mut metadata = Array::zeros((self.batch_size, 25));
-            let mut btsbot_metadata = Array::zeros((self.batch_size, 25));
+            let n_rows = inference_rows(chunk.len(), self.batch_size);
+            let mut triplet = Array::zeros((n_rows, 63, 63, 3));
+            let mut metadata = Array::zeros((n_rows, 25));
+            let mut btsbot_metadata = Array::zeros((n_rows, 25));
 
             for (row, &(_, tpos, apos, bpos)) in chunk.iter().enumerate() {
                 triplet
@@ -2184,10 +2193,10 @@ impl ZtfEnrichmentWorker {
 
             let scores = Self::predict_acai_btsbot(models, &metadata, &btsbot_metadata, &triplet)?;
             for (name, got) in ACAI_BTS_NAMES.iter().zip(scores.iter().map(Vec::len)) {
-                if got != self.batch_size {
+                if got != n_rows {
                     return Err(EnrichmentWorkerError::ConfigurationError(format!(
                         "model {} returned {} scores for {} padded inputs",
-                        name, got, self.batch_size
+                        name, got, n_rows
                     )));
                 }
             }
