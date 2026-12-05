@@ -153,20 +153,32 @@ fn observer_offsets(ra: f64, dec: f64, jds: &[f64], observer: Observer) -> Optio
 
 /// Points grouped by band, one per exposure, sorted by time.
 fn by_band(points: &[FluxPoint]) -> BTreeMap<String, Vec<&FluxPoint>> {
-    let mut bands: BTreeMap<String, Vec<&FluxPoint>> = BTreeMap::new();
-    for p in points
+    let mut bands: BTreeMap<String, Vec<(usize, &FluxPoint)>> = BTreeMap::new();
+    for (i, p) in points
         .iter()
-        .filter(|p| p.jd.is_finite() && p.flux.is_finite() && p.flux_err > 0.0)
+        .enumerate()
+        .filter(|(_, p)| p.jd.is_finite() && p.flux.is_finite() && p.flux_err > 0.0)
     {
-        let kept = bands.entry(p.band.to_string()).or_default();
-        if kept.iter().all(|q| (q.jd - p.jd).abs() > SAME_EXPOSURE) {
-            kept.push(p);
-        }
-    }
-    for kept in bands.values_mut() {
-        kept.sort_by(|a, b| a.jd.total_cmp(&b.jd));
+        bands.entry(p.band.to_string()).or_default().push((i, p));
     }
     bands
+        .into_iter()
+        .map(|(band, mut pts)| {
+            pts.sort_by(|a, b| a.1.jd.total_cmp(&b.1.jd));
+            let mut kept: Vec<(usize, &FluxPoint)> = Vec::with_capacity(pts.len());
+            for (i, p) in pts {
+                match kept.last_mut() {
+                    Some(last) if p.jd - last.1.jd <= SAME_EXPOSURE => {
+                        if i < last.0 {
+                            *last = (i, p);
+                        }
+                    }
+                    _ => kept.push((i, p)),
+                }
+            }
+            (band, kept.into_iter().map(|(_, p)| p).collect())
+        })
+        .collect()
 }
 
 fn finite(x: Option<f64>) -> Option<f64> {
