@@ -52,10 +52,19 @@ pub struct StoredHostCandidate {
     /// `dist_mpc_method` says so.
     pub dist_mpc: Option<f64>,
     pub dist_mpc_method: Option<String>,
-    /// log10 of the stellar mass in solar masses, from
-    /// `host_galaxy.stellar_mass_catalog`.
+    /// log10 of the stellar mass in solar masses: a scaling relation on the
+    /// Legacy photometry, else the stellar-mass catalog's, else NED-LVS's.
     #[serde(default)]
     pub log_mstar: Option<f64>,
+    /// The catalog `log_mstar` came from, or the relation that produced it.
+    #[serde(default)]
+    pub log_mstar_method: Option<String>,
+    /// log10 of the star formation rate in solar masses per year: NED-LVS's,
+    /// else one from the Legacy W3 flux.
+    #[serde(default)]
+    pub log_sfr: Option<f64>,
+    #[serde(default)]
+    pub log_sfr_method: Option<String>,
     pub a_arcsec: f64,
     pub b_arcsec: f64,
     pub pa_deg: f64,
@@ -87,6 +96,12 @@ pub struct HostSummary {
     pub dist_mpc_method: Option<String>,
     #[serde(default)]
     pub log_mstar: Option<f64>,
+    #[serde(default)]
+    pub log_mstar_method: Option<String>,
+    #[serde(default)]
+    pub log_sfr: Option<f64>,
+    #[serde(default)]
+    pub log_sfr_method: Option<String>,
     pub sep_arcsec: f64,
     pub sep_kpc: Option<f64>,
     pub d_dlr: f64,
@@ -108,6 +123,9 @@ impl From<&StoredHostCandidate> for HostSummary {
             dist_mpc: host.dist_mpc,
             dist_mpc_method: host.dist_mpc_method.clone(),
             log_mstar: host.log_mstar,
+            log_mstar_method: host.log_mstar_method.clone(),
+            log_sfr: host.log_sfr,
+            log_sfr_method: host.log_sfr_method.clone(),
             sep_arcsec: host.sep_arcsec,
             sep_kpc: host.sep_kpc,
             d_dlr: host.d_dlr,
@@ -163,6 +181,9 @@ impl HostGalaxyAssociation {
                 dist_mpc: c.galaxy.dist_mpc,
                 dist_mpc_method: c.galaxy.dist_mpc_method.clone(),
                 log_mstar: None,
+                log_mstar_method: None,
+                log_sfr: None,
+                log_sfr_method: None,
                 a_arcsec: c.galaxy.a_arcsec,
                 b_arcsec: c.galaxy.b_arcsec,
                 pa_deg: c.galaxy.pa_deg,
