@@ -743,6 +743,36 @@ fn add_aliases(ids: &mut Vec<String>, aliases: &Document, survey: &Survey) {
     }
 }
 
+fn stored_aliases(key: &str) -> Bson {
+    Bson::Document(doc! { "$ifNull": [format!("$aliases.{}", key), []] })
+}
+
+fn aliases_union(first: &Bson, then: &Bson) -> Document {
+    doc! { "$slice": [{ "$concatArrays": [first, { "$filter": {
+        "input": then,
+        "cond": { "$not": [{ "$in": ["$$this", first] }] },
+    } }] }, MAX_SURVEY_MATCHES as i64] }
+}
+
+fn merge_with_stored_aliases(merged: Document, otherwise: Document) -> Document {
+    doc! { "$cond": [
+        { "$eq": [{ "$type": "$aliases" }, "object"] },
+        { "$mergeObjects": ["$aliases", merged] },
+        otherwise,
+    ] }
+}
+
+fn aliases_over_stored(aliases: &Document) -> Document {
+    let mut merged = Document::new();
+    let mut literal = Document::new();
+    for (key, ids) in aliases {
+        let ids = Bson::Document(doc! { "$literal": ids });
+        merged.insert(key, aliases_union(&ids, &stored_aliases(key)));
+        literal.insert(key, ids);
+    }
+    merge_with_stored_aliases(merged, literal)
+}
+
 /// Nearest first, then objects linked through them, then previously known aliases.
 #[instrument(skip_all, fields(survey = %survey))]
 pub async fn find_survey_matches(
@@ -1338,25 +1368,17 @@ pub trait AlertWorker {
                     .iter()
                     .find(|(s, _)| *s == other)
                     .map_or(&[][..], |(_, ids)| *ids);
-                let added = doc! { "$literal": members.to_vec() };
-                let known = doc! { "$ifNull": [format!("$aliases.{}", key), []] };
-                merged.insert(
-                    key,
-                    doc! { "$slice": [{ "$concatArrays": [&known, { "$filter": {
-                        "input": &added,
-                        "cond": { "$not": [{ "$in": ["$$this", &known] }] },
-                    } }] }, MAX_SURVEY_MATCHES as i64] },
-                );
+                let added = Bson::Document(doc! { "$literal": members.to_vec() });
+                merged.insert(key, aliases_union(&stored_aliases(key), &added));
                 new_aliases.insert(key, added);
             }
             collection
                 .update_many(
                     doc! { "_id": { "$in": ids.to_vec() } },
-                    vec![doc! { "$set": { "aliases": { "$cond": [
-                        { "$eq": [{ "$type": "$aliases" }, "object"] },
-                        { "$mergeObjects": ["$aliases", merged] },
-                        new_aliases,
-                    ] } } }],
+                    vec![doc! { "$set": {
+                        "aliases": merge_with_stored_aliases(merged, new_aliases),
+                        "version": { "$add": [{ "$ifNull": ["$version", 0] }, 1] },
+                    } }],
                 )
                 .await?;
         }
@@ -1377,7 +1399,7 @@ pub trait AlertWorker {
         T: Serialize + Send + Sync,
         K: Serialize + Unpin + Send + Sync,
     {
-        lc_set_update.insert("aliases", mongify(&survey_matches));
+        lc_set_update.insert("aliases", aliases_over_stored(&mongify(&survey_matches)));
         lc_set_update.insert("updated_at", now);
         lc_set_update.insert(
             "version",
