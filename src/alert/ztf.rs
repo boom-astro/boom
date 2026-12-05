@@ -1,7 +1,10 @@
 use crate::{
     alert::{
         askap,
-        base::{AlertError, AlertWorker, AlertWorkerError, ProcessAlertStatus, SchemaCache},
+        base::{
+            find_survey_matches, mean_position, AlertError, AlertWorker, AlertWorkerError,
+            ProcessAlertStatus, SchemaCache,
+        },
         decam, lsst, roman, winter, LightcurveJdOnly, TimeSeries,
     },
     conf::{self, AppConfig},
@@ -19,7 +22,7 @@ use apache_avro_derive::AvroSchema;
 use apache_avro_macros::serdavro;
 use constcat::concat;
 use flare::Time;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_with::{serde_as, skip_serializing_none};
 use std::{collections::HashMap, ops::RangeInclusive};
@@ -33,17 +36,6 @@ const ZTF_DIFFMAGLIM_RANGE: RangeInclusive<f32> = 10.0..=30.0;
 pub const ZTF_POSITION_UNCERTAINTY: f64 = 2.;
 pub const ALERT_COLLECTION: &str = concat!(STREAM_NAME, "_alerts");
 pub const ALERT_AUX_COLLECTION: &str = concat!(STREAM_NAME, "_alerts_aux");
-
-pub const ZTF_LSST_XMATCH_RADIUS: f64 =
-    (ZTF_POSITION_UNCERTAINTY.max(lsst::LSST_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ZTF_DECAM_XMATCH_RADIUS: f64 =
-    (ZTF_POSITION_UNCERTAINTY.max(decam::DECAM_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ZTF_WINTER_XMATCH_RADIUS: f64 =
-    (ZTF_POSITION_UNCERTAINTY.max(winter::WINTER_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ZTF_ASKAP_XMATCH_RADIUS: f64 =
-    (ZTF_POSITION_UNCERTAINTY.max(askap::ASKAP_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ZTF_ROMAN_XMATCH_RADIUS: f64 =
-    (ZTF_POSITION_UNCERTAINTY.max(roman::ROMAN_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
 
 fn fid2band(fid: i32) -> Result<Band, AlertError> {
     match fid {
@@ -913,6 +905,8 @@ struct AlertAuxForUpdate {
     pub prv_nondetections: Vec<LightcurveJdOnly>,
     #[serde(default)]
     pub fp_hists: Vec<LightcurveJdOnly>,
+    #[serde(default)]
+    pub aliases: Option<Bson>,
     pub version: Option<i32>,
 }
 
@@ -947,52 +941,28 @@ impl ZtfAlertWorker {
         (new_prv_candidates, prv_nondetections)
     }
 
-    #[instrument(skip(self), err)]
-    async fn get_survey_matches(&self, ra: f64, dec: f64) -> Result<ZtfAliases, AlertError> {
-        let (lsst, decam, winter, askap, roman) = tokio::try_join!(
-            self.get_matches(
-                ra,
-                dec,
-                lsst::LSST_DEC_RANGE,
-                ZTF_LSST_XMATCH_RADIUS,
-                &self.lsst_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                decam::DECAM_DEC_RANGE,
-                ZTF_DECAM_XMATCH_RADIUS,
-                &self.decam_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                winter::WINTER_DEC_RANGE,
-                ZTF_WINTER_XMATCH_RADIUS,
-                &self.winter_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                askap::ASKAP_DEC_RANGE,
-                ZTF_ASKAP_XMATCH_RADIUS,
-                &self.askap_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                roman::ROMAN_DEC_RANGE,
-                ZTF_ROMAN_XMATCH_RADIUS,
-                &self.roman_alert_aux_collection,
-            ),
-        )?;
-        Ok(ZtfAliases {
+    async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> ZtfAliases {
+        let [lsst, decam, winter, askap, roman] = find_survey_matches(
+            &Survey::Ztf,
+            ra,
+            dec,
+            known,
+            [
+                (Survey::Lsst, &self.lsst_alert_aux_collection),
+                (Survey::Decam, &self.decam_alert_aux_collection),
+                (Survey::Winter, &self.winter_alert_aux_collection),
+                (Survey::Askap, &self.askap_alert_aux_collection),
+                (Survey::Roman, &self.roman_alert_aux_collection),
+            ],
+        )
+        .await;
+        ZtfAliases {
             lsst,
             decam,
             winter,
             askap,
             roman,
-        })
+        }
     }
 
     async fn link_ztf_counterparts(
@@ -1042,7 +1012,7 @@ impl ZtfAlertWorker {
             .alert_aux_collection_update
             .find_one(doc! { "_id": object_id })
             .projection(
-                doc! { "prv_candidates.jd": 1, "prv_nondetections.jd": 1, "fp_hists.jd": 1, "version": 1 },
+                doc! { "prv_candidates.jd": 1, "prv_nondetections.jd": 1, "fp_hists.jd": 1, "version": 1, "aliases": 1 },
             )
             .await
             .inspect_err(as_error!())?;
@@ -1146,21 +1116,32 @@ impl ZtfAlertWorker {
         fp_hists: Vec<ZtfForcedPhot>,
         now: f64,
     ) -> Result<(), AlertError> {
-        let survey_matches = Some(
-            self.get_survey_matches(ra, dec)
-                .await
-                .inspect_err(as_error!())?,
-        );
         let is_sso = prv_candidates
             .last()
             .is_some_and(|p| p.prv_candidate.ssnamenr.is_some());
+        let existing_alert_aux = self.get_existing_aux(object_id).await?;
+        let (match_ra, match_dec) = mean_position(
+            prv_candidates
+                .iter()
+                .filter_map(|p| Some((p.prv_candidate.ra?, p.prv_candidate.dec?))),
+        )
+        .unwrap_or((ra, dec));
+        let survey_matches = Some(
+            self.get_survey_matches(
+                match_ra,
+                match_dec,
+                existing_alert_aux
+                    .as_ref()
+                    .and_then(|aux| aux.aliases.as_ref())
+                    .filter(|_| !is_sso),
+            )
+            .await,
+        );
         if let Some(aliases) = survey_matches.as_ref().filter(|_| !is_sso) {
             self.link_ztf_counterparts(object_id, aliases)
                 .await
                 .inspect_err(as_error!())?;
         }
-
-        let existing_alert_aux = self.get_existing_aux(object_id).await?;
 
         if let Some(existing) = existing_alert_aux {
             self.update_aux(

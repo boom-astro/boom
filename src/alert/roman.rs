@@ -4,8 +4,8 @@ use crate::{
     alert::{
         askap,
         base::{
-            AlertError, AlertWorker, AlertWorkerError, LightcurveJdOnly, ProcessAlertStatus,
-            SchemaCache,
+            find_survey_matches, mean_position, AlertError, AlertWorker, AlertWorkerError,
+            LightcurveJdOnly, ProcessAlertStatus, SchemaCache,
         },
         decam, lsst, winter, ztf, TimeSeries,
     },
@@ -24,7 +24,7 @@ use apache_avro_derive::AvroSchema;
 use apache_avro_macros::serdavro;
 use constcat::concat;
 use flare::Time;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_with::{serde_as, skip_serializing_none};
 use tracing::{debug, error, instrument, warn};
@@ -32,21 +32,9 @@ use utoipa::ToSchema;
 
 pub const STREAM_NAME: &str = "ROMAN";
 pub const ROMAN_DEC_RANGE: (f64, f64) = (-90.0, 90.0);
-/// One WFI pixel.
-pub const ROMAN_POSITION_UNCERTAINTY: f64 = 0.11; // arcsec
 pub const ALERT_COLLECTION: &str = concat!(STREAM_NAME, "_alerts");
 pub const ALERT_AUX_COLLECTION: &str = concat!(STREAM_NAME, "_alerts_aux");
 
-pub const ROMAN_ZTF_XMATCH_RADIUS: f64 =
-    (ROMAN_POSITION_UNCERTAINTY.max(ztf::ZTF_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ROMAN_LSST_XMATCH_RADIUS: f64 =
-    (ROMAN_POSITION_UNCERTAINTY.max(lsst::LSST_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ROMAN_DECAM_XMATCH_RADIUS: f64 =
-    (ROMAN_POSITION_UNCERTAINTY.max(decam::DECAM_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ROMAN_WINTER_XMATCH_RADIUS: f64 =
-    (ROMAN_POSITION_UNCERTAINTY.max(winter::WINTER_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ROMAN_ASKAP_XMATCH_RADIUS: f64 =
-    (ROMAN_POSITION_UNCERTAINTY.max(askap::ASKAP_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
 const OBJECT_ID_PREFIX: &str = concat!(STREAM_NAME, "-");
 
 /// A single-epoch detection on a Roman difference image.
@@ -638,6 +626,8 @@ struct AlertAuxForUpdate {
     pub prv_candidates: Vec<LightcurveJdOnly>,
     #[serde(default)]
     pub fp_hists: Vec<LightcurveJdOnly>,
+    #[serde(default)]
+    pub aliases: Option<Bson>,
     pub version: Option<i32>,
 }
 
@@ -658,52 +648,28 @@ pub struct RomanAlertWorker {
 }
 
 impl RomanAlertWorker {
-    #[instrument(skip(self), err)]
-    async fn get_survey_matches(&self, ra: f64, dec: f64) -> Result<RomanAliases, AlertError> {
-        let (ztf, lsst, decam, winter, askap) = tokio::try_join!(
-            self.get_matches(
-                ra,
-                dec,
-                ztf::ZTF_DEC_RANGE,
-                ROMAN_ZTF_XMATCH_RADIUS,
-                &self.ztf_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                lsst::LSST_DEC_RANGE,
-                ROMAN_LSST_XMATCH_RADIUS,
-                &self.lsst_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                decam::DECAM_DEC_RANGE,
-                ROMAN_DECAM_XMATCH_RADIUS,
-                &self.decam_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                winter::WINTER_DEC_RANGE,
-                ROMAN_WINTER_XMATCH_RADIUS,
-                &self.winter_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                askap::ASKAP_DEC_RANGE,
-                ROMAN_ASKAP_XMATCH_RADIUS,
-                &self.askap_alert_aux_collection,
-            ),
-        )?;
-        Ok(RomanAliases {
+    async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> RomanAliases {
+        let [ztf, lsst, decam, winter, askap] = find_survey_matches(
+            &Survey::Roman,
+            ra,
+            dec,
+            known,
+            [
+                (Survey::Ztf, &self.ztf_alert_aux_collection),
+                (Survey::Lsst, &self.lsst_alert_aux_collection),
+                (Survey::Decam, &self.decam_alert_aux_collection),
+                (Survey::Winter, &self.winter_alert_aux_collection),
+                (Survey::Askap, &self.askap_alert_aux_collection),
+            ],
+        )
+        .await;
+        RomanAliases {
             ztf,
             lsst,
             decam,
             winter,
             askap,
-        })
+        }
     }
 
     async fn link_roman_counterparts(
@@ -752,7 +718,9 @@ impl RomanAlertWorker {
         let result = self
             .alert_aux_collection_update
             .find_one(doc! { "_id": object_id })
-            .projection(doc! { "prv_candidates.jd": 1, "fp_hists.jd": 1, "version": 1 })
+            .projection(
+                doc! { "prv_candidates.jd": 1, "fp_hists.jd": 1, "version": 1, "aliases": 1 },
+            )
             .await
             .inspect_err(as_error!())?;
         Ok(result)
@@ -966,18 +934,30 @@ impl AlertWorker for RomanAlertWorker {
             return Ok(ProcessAlertStatus::Exists(candid));
         }
 
+        let existing_alert_aux = self.get_existing_aux(&object_id).await?;
+
+        let (match_ra, match_dec) = mean_position(
+            prv_candidates
+                .iter()
+                .map(|p| (p.dia_source.ra, p.dia_source.dec)),
+        )
+        .unwrap_or((ra, dec));
         let survey_matches = Some(
-            self.get_survey_matches(ra, dec)
-                .await
-                .inspect_err(as_error!())?,
+            self.get_survey_matches(
+                match_ra,
+                match_dec,
+                existing_alert_aux
+                    .as_ref()
+                    .and_then(|aux| aux.aliases.as_ref())
+                    .filter(|_| !is_sso),
+            )
+            .await,
         );
         if let Some(aliases) = survey_matches.as_ref().filter(|_| !is_sso) {
             self.link_roman_counterparts(&object_id, aliases)
                 .await
                 .inspect_err(as_error!())?;
         }
-
-        let existing_alert_aux = self.get_existing_aux(&object_id).await?;
 
         if let Some(existing) = existing_alert_aux {
             self.update_aux(
