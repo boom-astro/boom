@@ -1522,6 +1522,8 @@ pub struct LsDr10 {
     pub flux_ivar_i: Option<f64>,
     pub flux_ivar_z: Option<f64>,
     pub flux_ivar_w1: Option<f64>,
+    pub flux_ivar_w2: Option<f64>,
+    pub flux_ivar_w3: Option<f64>,
     pub fracflux_g: Option<f64>,
     pub fracflux_r: Option<f64>,
     pub fracflux_i: Option<f64>,
@@ -1570,6 +1572,8 @@ impl super::arrow::FromRecordBatch for LsDr10 {
         let flux_ivar_i = f64_column(batch, "flux_ivar_i")?;
         let flux_ivar_z = f64_column(batch, "flux_ivar_z")?;
         let flux_ivar_w1 = f64_column(batch, "flux_ivar_w1")?;
+        let flux_ivar_w2 = f64_column(batch, "flux_ivar_w2")?;
+        let flux_ivar_w3 = f64_column(batch, "flux_ivar_w3")?;
         let fracflux_g = f64_column(batch, "fracflux_g")?;
         let fracflux_r = f64_column(batch, "fracflux_r")?;
         let fracflux_i = f64_column(batch, "fracflux_i")?;
@@ -1622,6 +1626,8 @@ impl super::arrow::FromRecordBatch for LsDr10 {
                 flux_ivar_i: flux_ivar_i[row],
                 flux_ivar_z: flux_ivar_z[row],
                 flux_ivar_w1: flux_ivar_w1[row],
+                flux_ivar_w2: flux_ivar_w2[row],
+                flux_ivar_w3: flux_ivar_w3[row],
                 fracflux_g: fracflux_g[row],
                 fracflux_r: fracflux_r[row],
                 fracflux_i: fracflux_i[row],

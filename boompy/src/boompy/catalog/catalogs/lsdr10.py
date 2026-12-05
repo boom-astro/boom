@@ -44,6 +44,8 @@ COLUMNS = [
     "FLUX_IVAR_I",
     "FLUX_IVAR_Z",
     "FLUX_IVAR_W1",
+    "FLUX_IVAR_W2",
+    "FLUX_IVAR_W3",
     "FRACFLUX_G",
     "FRACFLUX_R",
     "FRACFLUX_I",
