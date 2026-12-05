@@ -168,7 +168,7 @@ still resolves to the same catalog definition.
 | `regalade` | `REGALADE_v2` | parquet, from slices of one FITS table | 72 slices of 1M rows | 71.5 million galaxies within 2000 Mpc with distance, redshift, size and stellar mass, compiled for transient host identification ([Tranin et al. 2026](https://arxiv.org/abs/2508.13267)). The mass is copied onto an alert's best host. See below. |
 | `euclid-dr1-spe` | `Euclid_DR1_SPE` | parquet, joined from IRSA's HATS tables | 23 classification partitions (13 Wide, 10 Deep) | Euclid NISP grism redshifts for galaxies and QSOs, reliable ones only. See below. |
 | `euclid-dr1-phz` | `Euclid_DR1_PHZ` | parquet, from IRSA's HATS mirror | 91 Deep partitions | Euclid photometric redshifts and VIS/NISP fluxes for galaxies, Deep fields only for now. See below. |
-| `scope` | `SCoPe` | parquet, from CSVs in zips | 24 RA-hour archives | ZTF Source Classification Project (SCoPe) DNN and XGBoost classifications across 44 variability classes for ~1.43 billion light curves in 635 ZTF fields ([Zenodo 18894536](https://zenodo.org/records/18894536)). Each field CSV is streamed out of its archive into parquet without writing the uncompressed CSV to disk. |
+| `scope` | `SCoPe` | parquet, in zips | 24 RA-hour archives | ZTF Source Classification Project (SCoPe) DNN and XGBoost classifications across 44 variability classes for ~1.43 billion light curves in 637 ZTF fields ([Zenodo 20057104](https://zenodo.org/records/20057104)). Rows missing a class score are dropped. |
 
 ### Pan-STARRS host fallback
 
