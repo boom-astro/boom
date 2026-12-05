@@ -1,0 +1,105 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: boom-inference-worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: boom-inference-worker
+  template:
+    metadata:
+      labels:
+        app: boom-inference-worker
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: nvidia.com/gpu.memory
+                    operator: Gt
+                    values: ["8191"]
+                  - key: nvidia.com/gpu.compute.major
+                    operator: Gt
+                    values: ["7"]
+              - matchExpressions:
+                  - key: nvidia.com/gpu.memory
+                    operator: Gt
+                    values: ["8191"]
+                  - key: nvidia.com/gpu.compute.major
+                    operator: In
+                    values: ["7"]
+                  - key: nvidia.com/gpu.compute.minor
+                    operator: Gt
+                    values: ["4"]
+      containers:
+        - name: worker
+          image: ghcr.io/boom-astro/boom-inference-worker:replace-with-digest
+          args: ["--tcp-mss", "1200", "--disable-tf32"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: APPLECIDER_REPLAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: boom-inference-worker-auth
+                  key: token
+          startupProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 350m
+              memory: 2Gi
+              nvidia.com/gpu: "1"
+            limits:
+              cpu: 420m
+              memory: 2Gi
+              nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: boom-inference-worker
+spec:
+  selector:
+    app: boom-inference-worker
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: boom-inference-worker
+spec:
+  ingressClassName: haproxy
+  tls:
+    - hosts: [boom-inference-umn.nrp-nautilus.io]
+  rules:
+    - host: boom-inference-umn.nrp-nautilus.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: boom-inference-worker
+                port: {name: http}
