@@ -358,8 +358,9 @@ when there is none). The summary includes host coordinates, association
 directional light radius. Only NED-LVS hosts have a `dist_mpc`. `log_mstar` is
 the host's stellar mass, log10 in solar masses: a color or W1 scaling relation
 on the host's Legacy Survey photometry, else REGALADE's where it lists the
-galaxy, else NED-LVS's. Both catalogs' masses run about 0.2 dex higher than the
-relations. `log_mstar_method` names the relation (`taylor2011_gi`,
+galaxy, else NED-LVS's. Both catalogs' masses, and the W3 SFR below, are moved
+onto the SED-fit scale by their median offsets (-0.17, -0.20 and -0.53 dex).
+`log_mstar_method` names the relation (`taylor2011_gi`,
 `bell2003_gr`, `cluver2014_w1`) or the catalog. `log_sfr` is log10 of the
 star formation rate in solar masses per year: NED-LVS's FUV+W4 or W4 SFR for a
 NED-LVS host (`log_sfr_method: NED:SFR_hybrid` or `NED:SFR_W4`), else one from

@@ -809,6 +809,9 @@ crossmatch:
         nobs_g: 1
         nobs_r: 1
         nobs_z: 1
+        flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -1312,6 +1315,9 @@ crossmatch:
         nobs_g: 1
         nobs_r: 1
         nobs_z: 1
+        flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -1815,6 +1821,9 @@ crossmatch:
         nobs_g: 1
         nobs_r: 1
         nobs_z: 1
+        flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -2310,6 +2319,9 @@ crossmatch:
         nobs_g: 1
         nobs_r: 1
         nobs_z: 1
+        flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -2827,6 +2839,9 @@ crossmatch:
         nobs_g: 1
         nobs_r: 1
         nobs_z: 1
+        flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
     AllWISE:
       radius: 3.0
       use_distance: false

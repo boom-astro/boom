@@ -166,6 +166,10 @@ fn add_derived_properties(
     }
 }
 
+/// Median offsets of the catalog masses to FrankenBlast's SED fits on 600 supernova hosts.
+const REGALADE_MASS_OFFSET_DEX: f64 = -0.17;
+const NED_LVS_MASS_OFFSET_DEX: f64 = -0.20;
+
 fn add_ned_stellar_mass(
     association: &mut HostGalaxyAssociation,
     xmatches: &HashMap<String, Vec<Document>>,
@@ -177,7 +181,10 @@ fn add_ned_stellar_mass(
     if best.log_mstar.is_some() {
         return;
     }
-    let Some(value) = ned_row(best, xmatches, config).and_then(|row| ned_log(row, "Mstar")) else {
+    let Some(value) = ned_row(best, xmatches, config)
+        .and_then(|row| ned_log(row, "Mstar"))
+        .map(|m| m + NED_LVS_MASS_OFFSET_DEX)
+    else {
         return;
     };
     for host in association
@@ -311,7 +318,8 @@ async fn add_stellar_mass(
         }
     };
     let found = catalog::stellar_mass_row(&rows, ra, dec, radius, z)
-        .and_then(|row| crate::utils::spatial::get_opt_f64_from_doc(row, "logM"));
+        .and_then(|row| crate::utils::spatial::get_opt_f64_from_doc(row, "logM"))
+        .map(|m| m + REGALADE_MASS_OFFSET_DEX);
     for host in association
         .best_host
         .iter_mut()
@@ -424,7 +432,10 @@ mod tests {
         assert_eq!(off, (None, None));
         assert_eq!(
             on,
-            (Some(10.9), Some(catalog.to_string())),
+            (
+                Some(10.9 + REGALADE_MASS_OFFSET_DEX),
+                Some(catalog.to_string())
+            ),
             "both duplicates are compared"
         );
         assert_eq!(with_legacy.1.as_deref(), Some("bell2003_gr"));
@@ -468,7 +479,10 @@ mod tests {
 
         legacy.insert("flux_g", -1.0);
         let best = derive(&host, &legacy).best_host.unwrap();
-        assert_close!(best.log_mstar.unwrap(), 7.0e10_f64.log10());
+        assert_close!(
+            best.log_mstar.unwrap(),
+            7.0e10_f64.log10() + NED_LVS_MASS_OFFSET_DEX
+        );
         assert_eq!(best.log_mstar_method.as_deref(), Some(NED));
 
         host.insert("SFR_hybrid", Bson::Null);

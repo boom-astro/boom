@@ -50,6 +50,8 @@ const W1_W2_RANGE: (f64, f64) = (-0.05, 0.2);
 const W3_STELLAR_FRACTION_OF_W1: f64 = 0.158;
 /// W3 isophotal wavelength (Jarrett et al. 2011).
 const W3_WAVELENGTH_CM: f64 = 12.08e-4;
+/// Median offset of the W3 SFR to FrankenBlast's on star-forming supernova hosts.
+const W3_SFR_OFFSET_DEX: f64 = -0.53;
 
 /// One estimate and the relation that produced it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -235,7 +237,7 @@ pub fn star_formation_rate(
     let nu = SPEED_OF_LIGHT_CM_S / W3_WAVELENGTH_CM;
     let nu_l_nu = 4.0 * std::f64::consts::PI * d_cm * d_cm * nu * pah * ERG_S_CM2_HZ_PER_NANOMAGGY;
     Some(Estimate {
-        log_value: 0.889 * (nu_l_nu / SOLAR_LUMINOSITY_ERG_S).log10() - 7.76,
+        log_value: 0.889 * (nu_l_nu / SOLAR_LUMINOSITY_ERG_S).log10() - 7.76 + W3_SFR_OFFSET_DEX,
         method: CLUVER_2017_W3,
     })
 }
@@ -286,7 +288,7 @@ mod tests {
         assert_eq!(estimate.method, TAYLOR_2011_GI);
         assert_close!(estimate.log_value, 10.1343, epsilon = 1e-3);
         let sfr = star_formation_rate(&red_galaxy(), Some(0.05), None).unwrap();
-        assert_close!(sfr.log_value, -0.0016, epsilon = 1e-3);
+        assert_close!(sfr.log_value, -0.0016 + W3_SFR_OFFSET_DEX, epsilon = 1e-3);
     }
 
     #[test]
