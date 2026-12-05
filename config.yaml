@@ -515,6 +515,32 @@ crossmatch:
         phot_rp_n_obs: 1
         ruwe: 1
         phot_bp_rp_excess_factor: 1
+    Gaia_DR4:
+      radius: 2.0 # 2 arcseconds
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pm: 1
+        pmra: 1
+        pmra_error: 1
+        pmdec: 1
+        pmdec_error: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        phot_g_n_obs: 1
+        phot_bp_n_obs: 1
+        phot_rp_n_obs: 1
+        ruwe: 1
+        bp_rp: 1
+        phot_variable_flag: 1
+        classprob_dsc_combmod_quasar: 1
+        classprob_dsc_combmod_galaxy: 1
+        classprob_dsc_combmod_star: 1
     milliquas_v8:
       radius: 2.0 # 2 arcseconds
       use_distance: false
@@ -1013,6 +1039,32 @@ crossmatch:
         phot_rp_n_obs: 1
         ruwe: 1
         phot_bp_rp_excess_factor: 1
+    Gaia_DR4:
+      radius: 2.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pm: 1
+        pmra: 1
+        pmra_error: 1
+        pmdec: 1
+        pmdec_error: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        phot_g_n_obs: 1
+        phot_bp_n_obs: 1
+        phot_rp_n_obs: 1
+        ruwe: 1
+        bp_rp: 1
+        phot_variable_flag: 1
+        classprob_dsc_combmod_quasar: 1
+        classprob_dsc_combmod_galaxy: 1
+        classprob_dsc_combmod_star: 1
     milliquas_v8:
       radius: 2.0
       use_distance: false
@@ -1511,6 +1563,32 @@ crossmatch:
         phot_rp_n_obs: 1
         ruwe: 1
         phot_bp_rp_excess_factor: 1
+    Gaia_DR4:
+      radius: 2.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pm: 1
+        pmra: 1
+        pmra_error: 1
+        pmdec: 1
+        pmdec_error: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        phot_g_n_obs: 1
+        phot_bp_n_obs: 1
+        phot_rp_n_obs: 1
+        ruwe: 1
+        bp_rp: 1
+        phot_variable_flag: 1
+        classprob_dsc_combmod_quasar: 1
+        classprob_dsc_combmod_galaxy: 1
+        classprob_dsc_combmod_star: 1
     milliquas_v8:
       radius: 2.0
       use_distance: false
@@ -2001,6 +2079,32 @@ crossmatch:
         phot_rp_n_obs: 1
         ruwe: 1
         phot_bp_rp_excess_factor: 1
+    Gaia_DR4:
+      radius: 2.0 # 2 arcseconds
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pm: 1
+        pmra: 1
+        pmra_error: 1
+        pmdec: 1
+        pmdec_error: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        phot_g_n_obs: 1
+        phot_bp_n_obs: 1
+        phot_rp_n_obs: 1
+        ruwe: 1
+        bp_rp: 1
+        phot_variable_flag: 1
+        classprob_dsc_combmod_quasar: 1
+        classprob_dsc_combmod_galaxy: 1
+        classprob_dsc_combmod_star: 1
     milliquas_v8:
       radius: 2.0 # 2 arcseconds
       use_distance: false
@@ -2513,6 +2617,32 @@ crossmatch:
         phot_rp_n_obs: 1
         ruwe: 1
         phot_bp_rp_excess_factor: 1
+    Gaia_DR4:
+      radius: 3.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pm: 1
+        pmra: 1
+        pmra_error: 1
+        pmdec: 1
+        pmdec_error: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        phot_g_n_obs: 1
+        phot_bp_n_obs: 1
+        phot_rp_n_obs: 1
+        ruwe: 1
+        bp_rp: 1
+        phot_variable_flag: 1
+        classprob_dsc_combmod_quasar: 1
+        classprob_dsc_combmod_galaxy: 1
+        classprob_dsc_combmod_star: 1
     milliquas_v8:
       radius: 3.0
       use_distance: false
@@ -2994,8 +3124,38 @@ crossmatch:
         phot_bp_mean_mag: 1
         phot_rp_mean_mag: 1
         ruwe: 1
+    Gaia_DR4:
+      radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pmra: 1
+        pmdec: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        ruwe: 1
   desi:
     Gaia_DR3:
+      radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pmra: 1
+        pmdec: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        ruwe: 1
+    Gaia_DR4:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
       use_distance: false
       projection:
@@ -3026,6 +3186,21 @@ crossmatch:
         phot_bp_mean_mag: 1
         phot_rp_mean_mag: 1
         ruwe: 1
+    Gaia_DR4:
+      radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pmra: 1
+        pmdec: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        ruwe: 1
   lamost:
     Gaia_DR3:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
@@ -3042,8 +3217,38 @@ crossmatch:
         phot_bp_mean_mag: 1
         phot_rp_mean_mag: 1
         ruwe: 1
+    Gaia_DR4:
+      radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pmra: 1
+        pmdec: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        ruwe: 1
   fourmost:
     Gaia_DR3:
+      radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        parallax: 1
+        parallax_error: 1
+        pmra: 1
+        pmdec: 1
+        phot_g_mean_mag: 1
+        phot_bp_mean_mag: 1
+        phot_rp_mean_mag: 1
+        ruwe: 1
+    Gaia_DR4:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
       use_distance: false
       projection:

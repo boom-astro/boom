@@ -21,6 +21,7 @@ use crate::utils::linking::{
     angular_separation_deg, circular_mean_deg, find_tracklets, night_of, night_start, Detection,
     Tracklet, TrackletConfig,
 };
+use crate::utils::mpcorb::is_comet_designation;
 use crate::utils::orbit_fit::{
     fit_within, observed_minus_computed, within_precision, Observation, OrbitFit,
 };
@@ -35,21 +36,12 @@ use crate::utils::tracks::{
 use futures::StreamExt;
 use mongodb::bson::{doc, Document};
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tracing::{error, info};
 
 const ALERTS_COLLECTION: &str = "ZTF_alerts";
 
-const LSST_DEEP_FIELDS: [(f64, f64); 6] = [
-    (150.11, 2.18),
-    (35.71, -4.75),
-    (53.13, -28.10),
-    (9.45, -44.0),
-    (58.90, -49.32),
-    (63.6, -47.6),
-];
-const DEEP_FIELD_RADIUS_DEG: f64 = 2.0;
 const TAI_MINUS_UTC_DAYS: f64 = 37.0 / 86_400.0;
 
 const SATELLITE_RADII_DEG: [(Planet, f64); 4] =
@@ -194,7 +186,15 @@ pub async fn load_unknown(
             "candidate.pixelFlags_bad": { "$ne": true },
             "candidate.pixelFlags_streakCenter": { "$ne": true },
             "candidate.glint_trail": { "$ne": true },
-            "candidate.ndethist": { "$lte": 1 },
+            "$or": [
+                { "candidate.ndethist": { "$lte": 1 } },
+                {
+                    "candidate.jdstarthist": { "$type": "double" },
+                    "$expr": {
+                        "$lt": [{ "$subtract": ["$candidate.jd", "$candidate.jdstarthist"] }, 0.5]
+                    },
+                },
+            ],
         },
         Survey::Decam => doc! {
             "candidate.jd": jd,
@@ -228,13 +228,6 @@ pub async fn load_unknown(
         if let Some(d) = detection_from(survey, &doc?) {
             detections.push(d);
         }
-    }
-    if *survey == Survey::Lsst {
-        detections.retain(|d| {
-            LSST_DEEP_FIELDS.iter().all(|&(ra, dec)| {
-                angular_separation_deg(d.ra, d.dec, ra, dec) > DEEP_FIELD_RADIUS_DEG
-            })
-        });
     }
     Ok(drop_repeats(detections))
 }
@@ -390,6 +383,14 @@ pub async fn latest_night(db: &mongodb::Database) -> Result<f64, DiscoveryError>
     Ok(night_of(jd) as f64 + 0.5)
 }
 
+fn at_site_precision(cfg: &TrackletConfig, site: Option<&Site>) -> TrackletConfig {
+    let sigma = site.map_or(ZTF.astrometric_sigma_arcsec, |s| s.astrometric_sigma_arcsec);
+    TrackletConfig {
+        min_arc_arcsec: cfg.min_arc_arcsec * (sigma / ZTF.astrometric_sigma_arcsec).min(1.0),
+        ..cfg.clone()
+    }
+}
+
 /// Tracklets found independently in each night the detections span.
 pub fn tracklets_per_night(detections: &[Detection], cfg: &TrackletConfig) -> Vec<Tracklet> {
     let mut by_night: HashMap<(i64, Option<&str>), Vec<Detection>> = HashMap::new();
@@ -406,7 +407,7 @@ pub fn tracklets_per_night(detections: &[Detection], cfg: &TrackletConfig) -> Ve
     nights
         .par_iter()
         .flat_map(|((night, site), dets)| {
-            let found = find_tracklets(dets, cfg);
+            let found = find_tracklets(dets, &at_site_precision(cfg, dets[0].site.as_ref()));
             info!(
                 "night {}{}: {} detections -> {} tracklets",
                 night,
@@ -477,7 +478,7 @@ impl Default for ThorSearch {
                 min_nights: 3,
                 ..thor::Config::default()
             },
-            distances_au: vec![1.8, 2.2, 2.6, 3.0, 3.4],
+            distances_au: vec![1.8, 2.2, 2.6, 3.0, 3.4, 4.2, 5.2, 6.5, 8.5, 11.0, 15.0],
             max_residual_arcsec: 2.0,
             max_poor_residual_arcsec: 10.0,
             site: crate::utils::sso_geometry::ZTF,
@@ -736,6 +737,38 @@ pub fn designations(
                 .filter_map(|id| by_detection.get(id).copied())
                 .collect();
             track_designation(&found, group.len(), rule)
+        })
+        .collect()
+}
+
+const COMET_MATCH_ARCSEC: f64 = 15.0;
+
+/// The detections of each cataloged comet, by designation.
+pub fn known_comets(detections: &[Detection], orbits: &[OrbitEntry]) -> Vec<(String, Vec<i64>)> {
+    let comets: Vec<OrbitEntry> = orbits
+        .iter()
+        .filter(|o| is_comet_designation(&o.designation))
+        .cloned()
+        .collect();
+    if comets.is_empty() || detections.is_empty() {
+        return Vec::new();
+    }
+    let cfg = IdentifyConfig {
+        match_radius_arcsec: COMET_MATCH_ARCSEC,
+        ..IdentifyConfig::default()
+    };
+    let mut by_comet: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for m in identify(detections, &comets, &cfg) {
+        by_comet
+            .entry(m.designation)
+            .or_default()
+            .push(m.detection_id);
+    }
+    by_comet
+        .into_iter()
+        .map(|(designation, mut ids)| {
+            ids.sort_unstable();
+            (designation, ids)
         })
         .collect()
 }
@@ -1266,6 +1299,36 @@ pub async fn persist_fast_tracklets(
         dry_run,
         &HashMap::new(),
         (2, 1),
+        stop,
+    )
+    .await
+}
+
+pub async fn persist_comets(
+    db: &mongodb::Database,
+    comets: &[(String, Vec<i64>)],
+    detections: &[Detection],
+    dry_run: bool,
+    stop: &Stop,
+) -> PersistReport {
+    let candidates = comets.iter().map(|(_, ids)| Candidate {
+        members: ids.clone(),
+        fit: (BoundFit::Ungated, None),
+        orbit: None,
+    });
+    let known: Vec<Option<String>> = comets.iter().map(|(d, _)| Some(d.clone())).collect();
+    persist(
+        db,
+        "known comets",
+        None,
+        candidates,
+        detections,
+        &HashMap::new(),
+        &known,
+        &[],
+        dry_run,
+        &HashMap::new(),
+        (1, 1),
         stop,
     )
     .await
