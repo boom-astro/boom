@@ -1373,6 +1373,9 @@ pub struct LsDr9 {
     pub flux_ivar_g: Option<f64>,
     pub flux_ivar_r: Option<f64>,
     pub flux_ivar_z: Option<f64>,
+    pub flux_ivar_w1: Option<f64>,
+    pub flux_ivar_w2: Option<f64>,
+    pub flux_ivar_w3: Option<f64>,
     /// Fraction of the flux in this object's aperture contributed by its
     /// neighbors. A high value marks a shredded fragment of a larger galaxy
     /// rather than a host.
@@ -1425,6 +1428,9 @@ impl super::arrow::FromRecordBatch for LsDr9 {
         let flux_ivar_g = f64_column(batch, "flux_ivar_g")?;
         let flux_ivar_r = f64_column(batch, "flux_ivar_r")?;
         let flux_ivar_z = f64_column(batch, "flux_ivar_z")?;
+        let flux_ivar_w1 = f64_column(batch, "flux_ivar_w1")?;
+        let flux_ivar_w2 = f64_column(batch, "flux_ivar_w2")?;
+        let flux_ivar_w3 = f64_column(batch, "flux_ivar_w3")?;
         let fracflux_g = f64_column(batch, "fracflux_g")?;
         let fracflux_r = f64_column(batch, "fracflux_r")?;
         let fracflux_z = f64_column(batch, "fracflux_z")?;
@@ -1475,6 +1481,9 @@ impl super::arrow::FromRecordBatch for LsDr9 {
                 flux_ivar_g: flux_ivar_g[row],
                 flux_ivar_r: flux_ivar_r[row],
                 flux_ivar_z: flux_ivar_z[row],
+                flux_ivar_w1: flux_ivar_w1[row],
+                flux_ivar_w2: flux_ivar_w2[row],
+                flux_ivar_w3: flux_ivar_w3[row],
                 fracflux_g: fracflux_g[row],
                 fracflux_r: fracflux_r[row],
                 fracflux_z: fracflux_z[row],
@@ -2908,7 +2917,7 @@ mod tests {
             ("nobs_z", 0),
         ];
         const STRINGS: [(&str, &str); 2] = [("type", "SER"), ("survey", "SDSS")];
-        const FLOATS: [(&str, f64); 26] = [
+        const FLOATS: [(&str, f64); 29] = [
             ("ra", 10.5),
             ("dec", 40.25),
             ("ebv", 0.02),
@@ -2932,6 +2941,9 @@ mod tests {
             ("flux_ivar_g", 100.0),
             ("flux_ivar_r", 200.0),
             ("flux_ivar_z", 300.0),
+            ("flux_ivar_w1", 1.0),
+            ("flux_ivar_w2", 0.5),
+            ("flux_ivar_w3", 0.1),
             ("fracflux_g", 0.01),
             ("fracflux_r", 0.02),
             ("fracflux_z", 0.03),
