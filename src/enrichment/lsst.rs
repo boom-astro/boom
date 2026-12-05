@@ -4,19 +4,22 @@ use crate::enrichment::{
     babamul::{Babamul, BabamulLsstAlert},
     decam::{add_decam_match, DecamMatch},
     fetch_alerts,
+    known::KnownObjects,
     ztf::{ztf_detections, ztf_nondetections},
     EnrichmentWorker, EnrichmentWorkerError, ZtfMatch,
 };
 use crate::utils::db::mongify;
 use crate::utils::enums::Survey;
 use crate::utils::host::{HostGalaxyAssociation, HostSummary};
+use crate::utils::identify::{IdentifyConfig, OrbitEntry};
 use crate::utils::lightcurves::{
     analyze_photometry, is_stationary, moves_within_night, prepare_photometry, signed_snr,
     summarise_detections, ActivityMetrics, Band, DetectionHistory, EpisodeHistory,
     MultisurveyDetectionHistory, PerBandProperties, PhotometryMag, EPISODE_GAP_DAYS,
     STATIONARY_MIN_FORCED_SNR,
 };
-use crate::utils::sso_geometry::RUBIN;
+use crate::utils::linking::Detection;
+use crate::utils::sso_geometry::{geometry_at, RUBIN};
 use crate::utils::variability::PerBandVariability;
 use apache_avro_derive::AvroSchema;
 use apache_avro_macros::serdavro;
@@ -33,6 +36,8 @@ pub const IS_NEAR_BRIGHTSTAR_DISTANCE_THRESH_ARCSEC: f64 = 20.0;
 pub const IS_NEAR_BRIGHTSTAR_MAG_THRESH: f64 = 15.0;
 pub const IS_HOSTED_SCORE_THRESH: f64 = 0.5;
 const MOC_FOOTPRINT_PATH: &str = "./data/ls_footprint_moc.fits";
+const SSO_MATCH_RADIUS_ARCSEC: f64 = 5.0;
+const COMET_MATCH_RADIUS_ARCSEC: f64 = 15.0;
 
 // Lazy-loaded footprint MOC
 static FOOTPRINT_MOC: OnceLock<HpxMoc> = OnceLock::new();
@@ -226,17 +231,17 @@ pub struct LsstAlertForEnrichment {
 /// Solar system association for a single LSST detection, mirroring the ZTF block so
 /// a filter reads identically on both surveys.
 ///
-/// Rubin supplies the ephemeris directly in `ssSource`, so unlike ZTF nothing here
-/// is derived: the predicted magnitude, the observed-minus-predicted separation and
-/// the predicted sky motion all come from `mpc_orbits` upstream.
+/// Filled from Rubin's `ssSource` when Rubin made the association. Otherwise BOOM
+/// matches the detection to the MPC orbits, and leaves the predicted magnitude and
+/// sky motion empty.
 #[derive(
     Debug, Clone, Default, serde::Deserialize, serde::Serialize, AvroSchema, utoipa::ToSchema,
 )]
 #[serde(default)]
 pub struct LsstSsoAssociation {
-    /// Whether Rubin associated this detection with a solar system object.
+    /// Whether Rubin, or else BOOM, associated this detection with a solar system object.
     pub is_sso: bool,
-    /// MPC designation, when Rubin has made an MPC association.
+    /// MPC designation of the associated object.
     pub designation: Option<String>,
     /// Observed versus predicted angular separation (`ssSource.ephOffset`). The LSST
     /// analogue of ZTF's `ssdistnr`, and worth monitoring in aggregate: a drifting
@@ -283,6 +288,62 @@ impl LsstSsoAssociation {
             source: Some("rubin".to_string()),
         }
     }
+
+    fn from_known(orbit: &OrbitEntry, separation_arcsec: f64, jd: f64) -> Self {
+        let geometry = geometry_at(&orbit.elements, jd, &RUBIN);
+        LsstSsoAssociation {
+            is_sso: true,
+            designation: Some(orbit.designation.clone()),
+            separation_arcsec: Some(separation_arcsec as f32),
+            phase_angle: Some(geometry.phase_angle as f32),
+            helio_dist: Some(geometry.helio_dist as f32),
+            topo_dist: Some(geometry.topo_dist as f32),
+            source: Some("boom".to_string()),
+            ..LsstSsoAssociation::default()
+        }
+    }
+}
+
+fn lsst_identify_config() -> IdentifyConfig {
+    IdentifyConfig {
+        site: RUBIN,
+        match_radius_arcsec: SSO_MATCH_RADIUS_ARCSEC,
+        comet_match_radius_arcsec: Some(COMET_MATCH_RADIUS_ARCSEC),
+        ..IdentifyConfig::default()
+    }
+}
+
+fn lsst_known_associations(
+    known: &KnownObjects,
+    alerts: &[LsstAlertForEnrichment],
+    cfg: &IdentifyConfig,
+) -> HashMap<i64, LsstSsoAssociation> {
+    let detections: Vec<Detection> = alerts
+        .iter()
+        .filter(|alert| alert.ss_object_id.is_none())
+        .map(|alert| Detection {
+            id: alert.candid,
+            jd: alert.candidate.jd,
+            ra: alert.candidate.dia_source.ra,
+            dec: alert.candidate.dia_source.dec,
+            mag: None,
+            mag_err: None,
+            band: None,
+            site: Some(RUBIN),
+        })
+        .collect();
+    if detections.is_empty() {
+        return HashMap::new();
+    }
+    let jds: HashMap<i64, f64> = detections.iter().map(|d| (d.id, d.jd)).collect();
+    known
+        .closest(&detections, cfg)
+        .into_iter()
+        .map(|(id, (idx, separation))| {
+            let sso = LsstSsoAssociation::from_known(&known.orbits[idx], separation, jds[&id]);
+            (id, sso)
+        })
+        .collect()
 }
 
 /// LSST alert properties computed during enrichment and inserted back into the alert document
@@ -330,6 +391,7 @@ pub struct LsstEnrichmentWorker {
     input_queue: String,
     output_queue: String,
     client: mongodb::Client,
+    db: mongodb::Database,
     alert_collection: mongodb::Collection<Document>,
     alert_pipeline: Vec<Document>,
     babamul: Option<Babamul>,
@@ -390,6 +452,7 @@ impl EnrichmentWorker for LsstEnrichmentWorker {
             input_queue,
             output_queue,
             client,
+            db,
             alert_collection,
             alert_pipeline: add_decam_match(create_lsst_alert_pipeline()),
             babamul,
@@ -434,6 +497,17 @@ impl EnrichmentWorker for LsstEnrichmentWorker {
 
         let now = flare::Time::now().to_jd();
 
+        let mut associations = HashMap::new();
+        if let Some(jd) = alerts
+            .iter()
+            .find(|alert| alert.ss_object_id.is_none())
+            .map(|alert| alert.candidate.jd)
+        {
+            if let Some(known) = KnownObjects::shared(&self.db, jd).await {
+                associations = lsst_known_associations(&known, &alerts, &lsst_identify_config());
+            }
+        }
+
         // we keep it very simple for now, let's run on 1 alert at a time
         // we will move to batch processing later
         let mut updates = Vec::new();
@@ -446,7 +520,9 @@ impl EnrichmentWorker for LsstEnrichmentWorker {
             let candid = alert.candid;
 
             // Compute numerical and boolean features from lightcurve and candidate analysis
-            let properties = self.get_alert_properties(&alert).await?;
+            let properties = self
+                .get_alert_properties(&alert, associations.remove(&candid))
+                .await?;
 
             let update_alert_document = doc! {
                 "$set": {
@@ -494,16 +570,21 @@ impl LsstEnrichmentWorker {
     pub async fn get_alert_properties(
         &self,
         alert: &LsstAlertForEnrichment,
+        known: Option<LsstSsoAssociation>,
     ) -> Result<LsstAlertProperties, EnrichmentWorkerError> {
-        Ok(lsst_alert_properties(alert))
+        Ok(lsst_alert_properties(alert, known))
     }
 }
 
-pub fn lsst_alert_properties(alert: &LsstAlertForEnrichment) -> LsstAlertProperties {
-    // Compute numerical and boolean features from lightcurve and candidate analysis
-    let is_rock = alert.ss_object_id.is_some();
-    let sso =
-        LsstSsoAssociation::from_rubin(alert.ss_object_id.as_deref(), alert.ss_source.as_ref());
+pub fn lsst_alert_properties(
+    alert: &LsstAlertForEnrichment,
+    known: Option<LsstSsoAssociation>,
+) -> LsstAlertProperties {
+    let sso = if alert.ss_object_id.is_some() {
+        LsstSsoAssociation::from_rubin(alert.ss_object_id.as_deref(), alert.ss_source.as_ref())
+    } else {
+        known.unwrap_or_default()
+    };
     let activity = ActivityMetrics::from_fluxes(
         alert.candidate.dia_source.psf_flux,
         alert.candidate.dia_source.ap_flux,
@@ -690,7 +771,7 @@ pub fn lsst_alert_properties(alert: &LsstAlertForEnrichment) -> LsstAlertPropert
     );
 
     LsstAlertProperties {
-        rock: is_rock,
+        rock: sso.is_sso,
         hosted: alert.host_galaxy.as_ref().map(|h| h.best_host.is_some()),
         best_host: alert
             .host_galaxy
