@@ -2,8 +2,8 @@ use crate::{
     alert::{
         askap,
         base::{
-            find_survey_matches, AlertError, AlertWorker, AlertWorkerError, ProcessAlertStatus,
-            SchemaCache,
+            find_survey_matches, mean_position, AlertError, AlertWorker, AlertWorkerError,
+            ProcessAlertStatus, SchemaCache,
         },
         decam, lsst, roman, winter, LightcurveJdOnly, TimeSeries,
     },
@@ -1120,10 +1120,16 @@ impl ZtfAlertWorker {
             .last()
             .is_some_and(|p| p.prv_candidate.ssnamenr.is_some());
         let existing_alert_aux = self.get_existing_aux(object_id).await?;
+        let (match_ra, match_dec) = mean_position(
+            prv_candidates
+                .iter()
+                .filter_map(|p| Some((p.prv_candidate.ra?, p.prv_candidate.dec?))),
+        )
+        .unwrap_or((ra, dec));
         let survey_matches = Some(
             self.get_survey_matches(
-                ra,
-                dec,
+                match_ra,
+                match_dec,
                 existing_alert_aux
                     .as_ref()
                     .and_then(|aux| aux.aliases.as_ref())

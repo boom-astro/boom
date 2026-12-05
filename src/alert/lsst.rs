@@ -2,8 +2,8 @@ use crate::{
     alert::{
         askap,
         base::{
-            find_survey_matches, AlertError, AlertWorker, AlertWorkerError, LightcurveJdOnly,
-            ProcessAlertStatus, SchemaRegistry,
+            find_survey_matches, mean_position, AlertError, AlertWorker, AlertWorkerError,
+            LightcurveJdOnly, ProcessAlertStatus, SchemaRegistry,
         },
         decam, roman, winter, ztf, TimeSeries,
     },
@@ -1526,10 +1526,16 @@ impl AlertWorker for LsstAlertWorker {
             return Ok(ProcessAlertStatus::Exists(candid));
         }
 
+        let (match_ra, match_dec) = mean_position(
+            prv_candidates
+                .iter()
+                .map(|p| (p.dia_source.ra, p.dia_source.dec)),
+        )
+        .unwrap_or((ra, dec));
         let survey_matches = Some(
             self.get_survey_matches(
-                ra,
-                dec,
+                match_ra,
+                match_dec,
                 existing_alert_aux
                     .as_ref()
                     .and_then(|aux| aux.aliases.as_ref())

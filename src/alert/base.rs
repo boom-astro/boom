@@ -667,6 +667,23 @@ pub fn xmatch_radius(survey: &Survey, other: &Survey) -> f64 {
     (scale(survey).max(scale(other)) / 3600.0_f64).to_radians()
 }
 
+pub fn mean_position(positions: impl IntoIterator<Item = (f64, f64)>) -> Option<(f64, f64)> {
+    let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
+    for (ra, dec) in positions {
+        let (ra, dec) = (ra.to_radians(), dec.to_radians());
+        x += dec.cos() * ra.cos();
+        y += dec.cos() * ra.sin();
+        z += dec.sin();
+    }
+    let norm = (x * x + y * y + z * z).sqrt();
+    (norm > 0.0).then(|| {
+        (
+            y.atan2(x).to_degrees().rem_euclid(360.0),
+            (z / norm).asin().to_degrees(),
+        )
+    })
+}
+
 fn xmatch_dec_range(survey: &Survey) -> (f64, f64) {
     match survey {
         Survey::Ztf => ztf::ZTF_DEC_RANGE,
