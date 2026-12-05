@@ -3,6 +3,7 @@ mod askap;
 pub mod babamul;
 mod base;
 mod decam;
+mod known;
 mod lsst;
 pub mod models;
 mod roman;

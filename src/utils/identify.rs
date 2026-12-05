@@ -8,6 +8,7 @@
 
 use crate::utils::heliolinc::radec_from_ecliptic;
 use crate::utils::linking::{angular_separation_deg, tangent_plane, Detection, Tracklet};
+use crate::utils::mpcorb::is_comet_designation;
 use crate::utils::orbit_fit::C_AU_PER_DAY;
 pub use crate::utils::outburst::median;
 use crate::utils::sso_geometry::{
@@ -52,6 +53,7 @@ pub struct IdentifyConfig {
     /// sparse enough that a wide radius costs almost nothing. The default
     /// doubles the saturation point so a staler catalogue still resolves.
     pub match_radius_arcsec: f64,
+    pub comet_match_radius_arcsec: Option<f64>,
 }
 
 impl Default for IdentifyConfig {
@@ -60,6 +62,7 @@ impl Default for IdentifyConfig {
             coarse_radius_deg: 1.5,
             site: ZTF,
             match_radius_arcsec: 120.0,
+            comet_match_radius_arcsec: None,
         }
     }
 }
@@ -304,11 +307,13 @@ pub fn closest(
             &observer,
         ));
         let sep = angular_separation_deg(d.ra, d.dec, pra, pdec) * 3600.0;
+        let within = sep <= cfg.match_radius_arcsec
+            || cfg
+                .comet_match_radius_arcsec
+                .is_some_and(|r| sep <= r && is_comet_designation(&orbits[idx].designation));
         // Ties go to the lower index, so the result does not
         // depend on the order the grid returns candidates in.
-        if sep <= cfg.match_radius_arcsec
-            && best.is_none_or(|(b, i)| sep < b || (sep == b && idx < i))
-        {
+        if within && best.is_none_or(|(b, i)| sep < b || (sep == b && idx < i)) {
             best = Some((sep, idx));
         }
     }
