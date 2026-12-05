@@ -1304,25 +1304,38 @@ pub trait AlertWorker {
         survey: &Survey,
         counterparts: [(&[String], &Collection<Document>, Survey); 5],
     ) -> Result<(), AlertError> {
-        let key = survey.as_str();
-        let alias = doc! { "$literal": [object_id] };
-        let unlinked = format!("aliases.{}.0", key);
-        for (ids, collection, target) in counterparts {
-            let Some(id) = ids.first() else {
+        let own = [object_id.to_string()];
+        let mut group: Vec<(&Survey, &[String])> = vec![(survey, &own[..])];
+        group.extend(counterparts.iter().map(|(ids, _, target)| (target, *ids)));
+        for (ids, collection, target) in &counterparts {
+            if ids.is_empty() {
                 continue;
-            };
-            let mut new_aliases: Document = XMATCH_SURVEYS
-                .iter()
-                .filter(|s| **s != target)
-                .map(|s| (s.to_string(), Bson::Array(Vec::new())))
-                .collect();
-            new_aliases.insert(key, &alias);
+            }
+            let mut merged = Document::new();
+            let mut new_aliases = Document::new();
+            for other in XMATCH_SURVEYS.iter().filter(|s| *s != target) {
+                let key = other.as_str();
+                let members = group
+                    .iter()
+                    .find(|(s, _)| *s == other)
+                    .map_or(&[][..], |(_, ids)| *ids);
+                let added = doc! { "$literal": members.to_vec() };
+                let known = doc! { "$ifNull": [format!("$aliases.{}", key), []] };
+                merged.insert(
+                    key,
+                    doc! { "$slice": [{ "$concatArrays": [&known, { "$filter": {
+                        "input": &added,
+                        "cond": { "$not": [{ "$in": ["$$this", &known] }] },
+                    } }] }, MAX_SURVEY_MATCHES as i64] },
+                );
+                new_aliases.insert(key, added);
+            }
             collection
-                .update_one(
-                    doc! { "_id": id, &unlinked: { "$exists": false } },
+                .update_many(
+                    doc! { "_id": { "$in": ids.to_vec() } },
                     vec![doc! { "$set": { "aliases": { "$cond": [
                         { "$eq": [{ "$type": "$aliases" }, "object"] },
-                        { "$mergeObjects": ["$aliases", { key: &alias }] },
+                        { "$mergeObjects": ["$aliases", merged] },
                         new_aliases,
                     ] } } }],
                 )
