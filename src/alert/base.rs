@@ -659,16 +659,18 @@ const MAX_SURVEY_MATCHES: usize = 10;
 
 /// Matching radius in radians, from the separations measured between each pair of surveys.
 pub fn xmatch_radius(survey: &Survey, other: &Survey) -> f64 {
-    let scale = |s: &Survey| match s {
-        Survey::Askap => 3.0,
-        Survey::Decam | Survey::Winter => 2.0,
-        _ => 1.0,
+    let scale = |s: &Survey| -> f64 {
+        match s {
+            Survey::Askap => 3.0,
+            Survey::Decam | Survey::Winter => 2.0,
+            _ => 1.0,
+        }
     };
-    (scale(survey).max(scale(other)) / 3600.0_f64).to_radians()
+    (scale(survey).max(scale(other)) / 3600.0).to_radians()
 }
 
 pub fn mean_position(positions: impl IntoIterator<Item = (f64, f64)>) -> Option<(f64, f64)> {
-    let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
+    let (mut x, mut y, mut z) = (0.0_f64, 0.0_f64, 0.0_f64);
     for (ra, dec) in positions {
         let (ra, dec) = (ra.to_radians(), dec.to_radians());
         x += dec.cos() * ra.cos();
