@@ -4,8 +4,8 @@ use crate::{
     alert::{
         askap,
         base::{
-            AlertError, AlertWorker, AlertWorkerError, LightcurveJdOnly, ProcessAlertStatus,
-            SchemaCache,
+            find_survey_matches, mean_position, AlertError, AlertWorker, AlertWorkerError,
+            LightcurveJdOnly, ProcessAlertStatus, SchemaCache,
         },
         decam, lsst, roman, ztf, TimeSeries,
     },
@@ -22,7 +22,7 @@ use crate::{
 };
 use constcat::concat;
 use flare::Time;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_with::{serde_as, skip_serializing_none};
 use tracing::{debug, error, instrument, warn};
@@ -30,22 +30,8 @@ use tracing::{debug, error, instrument, warn};
 pub const STREAM_NAME: &str = "WINTER";
 // WINTER observes from Palomar; it covers roughly the same northern sky as ZTF.
 pub const WINTER_DEC_RANGE: (f64, f64) = (-30.0, 90.0);
-// Position uncertainty in arcsec used to set cross-match radii. WINTER's astrometry
-// is comparable to ZTF's; Kowalski cross-matches WINTER against ZTF using a 2" cone.
-pub const WINTER_POSITION_UNCERTAINTY: f64 = 2.0;
 pub const ALERT_COLLECTION: &str = concat!(STREAM_NAME, "_alerts");
 pub const ALERT_AUX_COLLECTION: &str = concat!(STREAM_NAME, "_alerts_aux");
-
-pub const WINTER_ZTF_XMATCH_RADIUS: f64 =
-    (WINTER_POSITION_UNCERTAINTY.max(ztf::ZTF_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const WINTER_LSST_XMATCH_RADIUS: f64 =
-    (WINTER_POSITION_UNCERTAINTY.max(lsst::LSST_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const WINTER_DECAM_XMATCH_RADIUS: f64 =
-    (WINTER_POSITION_UNCERTAINTY.max(decam::DECAM_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const WINTER_ASKAP_XMATCH_RADIUS: f64 =
-    (WINTER_POSITION_UNCERTAINTY.max(askap::ASKAP_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const WINTER_ROMAN_XMATCH_RADIUS: f64 =
-    (WINTER_POSITION_UNCERTAINTY.max(roman::ROMAN_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
 
 /// The `fid` WINTER gives a dark frame, which is a calibration exposure rather
 /// than a measurement in any band.
@@ -389,6 +375,8 @@ pub struct WinterAlert {
 struct AlertAuxForUpdate {
     #[serde(default)]
     pub prv_candidates: Vec<LightcurveJdOnly>,
+    #[serde(default)]
+    pub aliases: Option<Bson>,
     pub version: Option<i32>,
 }
 
@@ -583,52 +571,28 @@ pub struct WinterAlertWorker {
 }
 
 impl WinterAlertWorker {
-    #[instrument(skip(self), err)]
-    async fn get_survey_matches(&self, ra: f64, dec: f64) -> Result<WinterAliases, AlertError> {
-        let (ztf, lsst, decam, askap, roman) = tokio::try_join!(
-            self.get_matches(
-                ra,
-                dec,
-                ztf::ZTF_DEC_RANGE,
-                WINTER_ZTF_XMATCH_RADIUS,
-                &self.ztf_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                lsst::LSST_DEC_RANGE,
-                WINTER_LSST_XMATCH_RADIUS,
-                &self.lsst_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                decam::DECAM_DEC_RANGE,
-                WINTER_DECAM_XMATCH_RADIUS,
-                &self.decam_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                askap::ASKAP_DEC_RANGE,
-                WINTER_ASKAP_XMATCH_RADIUS,
-                &self.askap_alert_aux_collection,
-            ),
-            self.get_matches(
-                ra,
-                dec,
-                roman::ROMAN_DEC_RANGE,
-                WINTER_ROMAN_XMATCH_RADIUS,
-                &self.roman_alert_aux_collection,
-            ),
-        )?;
-        Ok(WinterAliases {
+    async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> WinterAliases {
+        let [ztf, lsst, decam, askap, roman] = find_survey_matches(
+            &Survey::Winter,
+            ra,
+            dec,
+            known,
+            [
+                (Survey::Ztf, &self.ztf_alert_aux_collection),
+                (Survey::Lsst, &self.lsst_alert_aux_collection),
+                (Survey::Decam, &self.decam_alert_aux_collection),
+                (Survey::Askap, &self.askap_alert_aux_collection),
+                (Survey::Roman, &self.roman_alert_aux_collection),
+            ],
+        )
+        .await;
+        WinterAliases {
             ztf,
             lsst,
             decam,
             askap,
             roman,
-        })
+        }
     }
 
     async fn link_winter_counterparts(
@@ -677,7 +641,7 @@ impl WinterAlertWorker {
         let result = self
             .alert_aux_collection_update
             .find_one(doc! { "_id": object_id })
-            .projection(doc! { "prv_candidates.jd": 1, "version": 1 })
+            .projection(doc! { "prv_candidates.jd": 1, "version": 1, "aliases": 1 })
             .await
             .inspect_err(as_error!())?;
         Ok(result)
@@ -894,10 +858,20 @@ impl AlertWorker for WinterAlertWorker {
             return Ok(ProcessAlertStatus::Exists(candid));
         }
 
+        let existing_alert_aux = self.get_existing_aux(&object_id).await?;
+
+        let (match_ra, match_dec) =
+            mean_position(prv_candidates.iter().map(|p| (p.ra, p.dec))).unwrap_or((ra, dec));
         let survey_matches = Some(
-            self.get_survey_matches(ra, dec)
-                .await
-                .inspect_err(as_error!())?,
+            self.get_survey_matches(
+                match_ra,
+                match_dec,
+                existing_alert_aux
+                    .as_ref()
+                    .and_then(|aux| aux.aliases.as_ref())
+                    .filter(|_| alert.candidate.ssnamenr.is_none()),
+            )
+            .await,
         );
         if let Some(aliases) = survey_matches
             .as_ref()
@@ -907,8 +881,6 @@ impl AlertWorker for WinterAlertWorker {
                 .await
                 .inspect_err(as_error!())?;
         }
-
-        let existing_alert_aux = self.get_existing_aux(&object_id).await?;
 
         if let Some(existing) = existing_alert_aux {
             self.update_aux(&object_id, &prv_candidates, &survey_matches, now, &existing)

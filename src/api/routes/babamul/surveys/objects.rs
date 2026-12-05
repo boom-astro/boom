@@ -1,6 +1,6 @@
 use crate::alert::{
-    LsstCandidate, LsstForcedPhot, LsstObject, LsstPrvCandidate, ZtfCandidate, ZtfForcedPhot,
-    ZtfObject, ZtfPrvCandidate, LSST_ZTF_XMATCH_RADIUS, ZTF_LSST_XMATCH_RADIUS,
+    xmatch_radius, LsstCandidate, LsstForcedPhot, LsstObject, LsstPrvCandidate, ZtfCandidate,
+    ZtfForcedPhot, ZtfObject, ZtfPrvCandidate,
 };
 use crate::api::models::response;
 use crate::api::routes::babamul::surveys::alerts::{EnrichedLsstAlert, EnrichedZtfAlert};
@@ -279,7 +279,7 @@ pub async fn get_object(
                 .find_one(doc! {
                     "coordinates.radec_geojson": {
                         "$nearSphere": [ra - 180.0, dec],
-                        "$maxDistance": ZTF_LSST_XMATCH_RADIUS,
+                        "$maxDistance": xmatch_radius(&Survey::Ztf, &Survey::Lsst),
                     },
                 })
                 .await
@@ -412,7 +412,7 @@ pub async fn get_object(
                 .find_one(doc! {
                     "coordinates.radec_geojson": {
                         "$nearSphere": [ra - 180.0, dec],
-                        "$maxDistance": LSST_ZTF_XMATCH_RADIUS,
+                        "$maxDistance": xmatch_radius(&Survey::Lsst, &Survey::Ztf),
                     },
                 })
                 .await
