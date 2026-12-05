@@ -1,32 +1,27 @@
 use crate::alert::DecamCandidate;
 use crate::conf::AppConfig;
+use crate::enrichment::known::KnownObjects;
 use crate::enrichment::lsst::{lsst_detections, lsst_nondetections, LsstMatch};
 use crate::enrichment::ztf::{ztf_detections, ztf_nondetections, ZtfMatch};
 use crate::enrichment::{fetch_alerts, EnrichmentWorker, EnrichmentWorkerError};
 use crate::utils::db::{fetch_timeseries_op, mongify};
 use crate::utils::enums::Survey;
 use crate::utils::host::HostGalaxyAssociation;
-use crate::utils::identify::{closest, IdentifyConfig, NightPaths, OrbitEntry};
+use crate::utils::identify::IdentifyConfig;
 use crate::utils::lightcurves::{
     analyze_photometry, is_stationary, moves_within_night, prepare_photometry,
     summarise_detections, Band, DetectionHistory, EpisodeHistory, MultisurveyDetectionHistory,
     PerBandProperties, PhotometryMag, EPISODE_GAP_DAYS, SNT,
 };
-use crate::utils::linking::{night_start, Detection};
-use crate::utils::mpcorb::{load_catalogue, MAX_EPOCH_GAP_DAYS};
-use crate::utils::o11y::logging::{log_error, WARN};
+use crate::utils::linking::Detection;
 use crate::utils::sso_geometry::{geometry_at, DECAM};
 use apache_avro_derive::AvroSchema;
 use mongodb::bson::{doc, Document};
 use mongodb::options::{UpdateOneModel, WriteModel};
-use rayon::prelude::*;
-use std::collections::{BTreeMap, HashMap};
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
 use tracing::{instrument, warn};
 
 const SSO_MATCH_RADIUS_ARCSEC: f64 = 8.0;
-const CATALOGUE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-const CATALOGUE_MIN_RELOAD: Duration = Duration::from_secs(10 * 60);
 
 pub fn create_decam_alert_pipeline() -> Vec<Document> {
     vec![
@@ -371,15 +366,8 @@ pub struct DecamAlertProperties {
     pub sso: Option<DecamSsoAssociation>,
 }
 
-struct KnownObjects {
-    orbits: Vec<OrbitEntry>,
-    loaded: Instant,
-    jd: f64,
-    paths: Option<(i64, NightPaths)>,
-}
-
 fn known_associations(
-    known: &mut KnownObjects,
+    known: &KnownObjects,
     alerts: &[DecamAlertForEnrichment],
 ) -> HashMap<i64, DecamSsoAssociation> {
     let cfg = IdentifyConfig {
@@ -387,9 +375,9 @@ fn known_associations(
         match_radius_arcsec: SSO_MATCH_RADIUS_ARCSEC,
         ..IdentifyConfig::default()
     };
-    let mut by_night: BTreeMap<i64, Vec<Detection>> = BTreeMap::new();
-    for alert in alerts {
-        let detection = Detection {
+    let detections: Vec<Detection> = alerts
+        .iter()
+        .map(|alert| Detection {
             id: alert.candid,
             jd: alert.candidate.jd,
             ra: alert.candidate.candidate.ra,
@@ -398,58 +386,36 @@ fn known_associations(
             mag_err: None,
             band: None,
             site: Some(DECAM),
-        };
-        by_night
-            .entry(detection.night())
-            .or_default()
-            .push(detection);
-    }
-
-    let mut associations = HashMap::new();
-    for (night, detections) in by_night {
-        if !matches!(&known.paths, Some((n, _)) if *n == night) {
-            let paths = NightPaths::new(
-                &known.orbits,
-                night_start(night, Some(&DECAM)),
-                night_start(night + 1, Some(&DECAM)),
-                cfg.coarse_radius_deg,
-            );
-            known.paths = Some((night, paths));
-        }
-        let Some((_, paths)) = &known.paths else {
-            continue;
-        };
-        let orbits = &known.orbits;
-        let found: Vec<(i64, DecamSsoAssociation)> = detections
-            .par_iter()
-            .map(|d| {
-                let sso = match closest(d, orbits, paths, &cfg) {
-                    Some((idx, separation)) => {
-                        let elements = &orbits[idx].elements;
-                        let geometry = geometry_at(elements, d.jd, &DECAM);
-                        DecamSsoAssociation {
-                            is_sso: true,
-                            designation: Some(orbits[idx].designation.clone()),
-                            separation_arcsec: Some(separation as f32),
-                            source: Some("boom".to_string()),
-                            helio_dist: Some(geometry.helio_dist as f32),
-                            topo_dist: Some(geometry.topo_dist as f32),
-                            phase_angle: Some(geometry.phase_angle as f32),
-                            a: (elements.e < 1.0).then_some(elements.a as f32),
-                            e: Some(elements.e as f32),
-                            incl: Some(elements.incl as f32),
-                            q: Some(elements.q as f32),
-                            tisserand_jupiter: elements.tisserand_jupiter().map(|t| t as f32),
-                        }
+        })
+        .collect();
+    let mut found = known.closest(&detections, &cfg);
+    detections
+        .iter()
+        .map(|d| {
+            let sso = match found.remove(&d.id) {
+                Some((idx, separation)) => {
+                    let elements = &known.orbits[idx].elements;
+                    let geometry = geometry_at(elements, d.jd, &DECAM);
+                    DecamSsoAssociation {
+                        is_sso: true,
+                        designation: Some(known.orbits[idx].designation.clone()),
+                        separation_arcsec: Some(separation as f32),
+                        source: Some("boom".to_string()),
+                        helio_dist: Some(geometry.helio_dist as f32),
+                        topo_dist: Some(geometry.topo_dist as f32),
+                        phase_angle: Some(geometry.phase_angle as f32),
+                        a: (elements.e < 1.0).then_some(elements.a as f32),
+                        e: Some(elements.e as f32),
+                        incl: Some(elements.incl as f32),
+                        q: Some(elements.q as f32),
+                        tisserand_jupiter: elements.tisserand_jupiter().map(|t| t as f32),
                     }
-                    None => DecamSsoAssociation::default(),
-                };
-                (d.id, sso)
-            })
-            .collect();
-        associations.extend(found);
-    }
-    associations
+                }
+                None => DecamSsoAssociation::default(),
+            };
+            (d.id, sso)
+        })
+        .collect()
 }
 
 pub struct DecamEnrichmentWorker {
@@ -459,7 +425,6 @@ pub struct DecamEnrichmentWorker {
     db: mongodb::Database,
     alert_collection: mongodb::Collection<Document>,
     alert_pipeline: Vec<Document>,
-    known: Option<KnownObjects>,
     only_properties: Option<Vec<String>>,
 }
 
@@ -485,7 +450,6 @@ impl EnrichmentWorker for DecamEnrichmentWorker {
             db,
             alert_collection,
             alert_pipeline: create_decam_alert_pipeline(),
-            known: None,
             only_properties: None,
         })
     }
@@ -544,9 +508,9 @@ impl EnrichmentWorker for DecamEnrichmentWorker {
             .as_ref()
             .is_none_or(|keys| keys.iter().any(|k| k == "rock" || k == "sso"));
         let mut associations = if match_known {
-            self.known_objects((first + last) / 2.0)
+            KnownObjects::shared(&self.db, (first + last) / 2.0)
                 .await
-                .map(|known| known_associations(known, &alerts))
+                .map(|known| known_associations(&known, &alerts))
         } else {
             None
         };
@@ -593,30 +557,6 @@ impl EnrichmentWorker for DecamEnrichmentWorker {
 }
 
 impl DecamEnrichmentWorker {
-    async fn known_objects(&mut self, jd: f64) -> Option<&mut KnownObjects> {
-        if self.known.as_ref().is_none_or(|k| {
-            k.loaded.elapsed() >= CATALOGUE_MAX_AGE
-                || ((k.jd - jd).abs() > MAX_EPOCH_GAP_DAYS
-                    && k.loaded.elapsed() >= CATALOGUE_MIN_RELOAD)
-        }) {
-            match load_catalogue(&self.db, jd).await {
-                Ok(orbits) if !orbits.is_empty() => {
-                    self.known = Some(KnownObjects {
-                        orbits,
-                        loaded: Instant::now(),
-                        jd,
-                        paths: None,
-                    });
-                }
-                Ok(_) => {
-                    warn!("MPC_orbits is empty, DECam alerts are not matched to known objects")
-                }
-                Err(error) => log_error!(WARN, error, "could not load MPC_orbits"),
-            }
-        }
-        self.known.as_mut()
-    }
-
     fn alert_properties(
         alert: &DecamAlertForEnrichment,
         sso: Option<DecamSsoAssociation>,
