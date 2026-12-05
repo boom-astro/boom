@@ -12,7 +12,7 @@ use crate::utils::spatial::get_opt_f64_from_doc as opt_f64;
 use super::config::HostGalaxyConfig;
 use super::dlr::compute_dlr;
 use super::ellipse::Ellipse;
-use super::rband::estimate_flux_r;
+use super::rband::{r_flux, RFlux};
 use super::sersic::{isophotal_semi_major, sersic_index_for_type, total_mag};
 use super::types::GalaxyCandidate;
 
@@ -110,6 +110,7 @@ pub fn galaxy_from_ned(doc: &Document, config: &HostGalaxyConfig) -> Option<Gala
         diam_survey,
         orientation_is_nominal,
         rex_snr_band: None,
+        r_flux: None,
     })
 }
 
@@ -153,12 +154,10 @@ fn band_snr(doc: &Document, band: &str) -> Option<f64> {
     Some(opt_f64(doc, &format!("flux_{band}"))? * ivar.sqrt())
 }
 
-fn sersic_profile(doc: &Document) -> Option<(f64, f64)> {
+fn sersic_profile(doc: &Document, r_flux: &RFlux) -> Option<(f64, f64)> {
     let objtype = opt_string(doc, "objtype")?;
     let n = sersic_index_for_type(&objtype, opt_f64(doc, "sersic"))?;
-    let m_tot = opt_f64(doc, "flux_r")
-        .and_then(total_mag)
-        .or_else(|| estimate_flux_r(doc).and_then(total_mag))?;
+    let m_tot = r_flux.flux_used.and_then(total_mag)?;
     Some((n, m_tot))
 }
 
@@ -203,7 +202,8 @@ pub fn galaxy_from_legacy(
     ellipse.b = ellipse.a * ellipse.axis_ratio;
 
     // A row that cannot be rescaled keeps R_e, undersized against NED-LVS D25.
-    let size_is_isophotal = match sersic_profile(doc) {
+    let mut r_flux = r_flux(doc);
+    let size_is_isophotal = match sersic_profile(doc, &r_flux) {
         Some((n, m_tot)) => {
             let a25 =
                 isophotal_semi_major(ellipse.a, ellipse.axis_ratio, n, m_tot, config.isophote_mag)?;
@@ -212,6 +212,9 @@ pub fn galaxy_from_legacy(
         }
         None => false,
     };
+    if !size_is_isophotal {
+        r_flux.flux_used = None;
+    }
 
     // Spectroscopic where Legacy has one; its error is negligible beside a photo-z.
     let (redshift, redshift_err, redshift_type) = match legacy_redshift(doc, "z_spec") {
@@ -248,6 +251,7 @@ pub fn galaxy_from_legacy(
         diam_survey: None,
         orientation_is_nominal: false,
         rex_snr_band,
+        r_flux: Some(r_flux),
     })
 }
 

@@ -87,6 +87,9 @@ pub struct BackfillHostGalaxyParams {
     /// Report what would be written without writing it.
     #[serde(default)]
     pub dry_run: bool,
+    /// Only these records, rather than the whole collection.
+    #[serde(default)]
+    pub object_ids: Vec<String>,
 }
 
 impl BackfillHostGalaxyParams {
@@ -100,8 +103,11 @@ impl BackfillHostGalaxyParams {
         if self.scan_shards == 0 || self.scan_shards > MAX_PROCESSES {
             return Err(format!("scan_shards must be between 1 and {MAX_PROCESSES}"));
         }
-        if self.no_host_pass && self.skip_existing {
-            return Err("no_host_pass needs every record scanned, not skip_existing".to_string());
+        if self.no_host_pass && (self.skip_existing || !self.object_ids.is_empty()) {
+            return Err(
+                "no_host_pass needs every record scanned, not skip_existing or object_ids"
+                    .to_string(),
+            );
         }
         if self.no_host_pass && self.refresh_without_r {
             return Err(
@@ -660,7 +666,9 @@ pub async fn run(
         projection.insert(format!("cross_matches.{catalog}"), 1);
     }
 
-    let mut find_filter = if params.skip_existing {
+    let mut find_filter = if !params.object_ids.is_empty() {
+        doc! { "_id": { "$in": params.object_ids.clone() } }
+    } else if params.skip_existing {
         doc! { "host_galaxy": { "$exists": false } }
     } else {
         doc! {}

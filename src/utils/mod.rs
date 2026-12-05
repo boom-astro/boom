@@ -21,6 +21,7 @@ pub mod ingest_stats;
 pub mod lightcurve_fits;
 pub mod lightcurves;
 pub mod linking;
+pub mod microlensing;
 pub mod moc;
 pub mod mpcorb;
 pub mod nbody;

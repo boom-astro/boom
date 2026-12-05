@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::associate::AssociationResult;
 use super::photometry::HostPhotometry;
+use super::rband::RFlux;
 
 const ARCSEC_PER_RADIAN: f64 = 206_264.806_247_096_36;
 
@@ -22,6 +23,8 @@ pub struct StoredHostCandidate {
     pub orientation_is_nominal: bool,
     /// REX only: band of the S/N and blending cuts, r unless r was not observed.
     pub rex_snr_band: Option<String>,
+    #[serde(default)]
+    pub r_flux: Option<RFlux>,
     pub ra: f64,
     pub dec: f64,
     /// Angular separation from the transient, arcsec.
@@ -138,6 +141,7 @@ impl HostGalaxyAssociation {
                 size_is_isophotal: c.galaxy.size_is_isophotal,
                 orientation_is_nominal: c.galaxy.orientation_is_nominal,
                 rex_snr_band: c.galaxy.rex_snr_band.clone(),
+                r_flux: c.galaxy.r_flux.clone(),
                 ra: c.galaxy.ra,
                 dec: c.galaxy.dec,
                 sep_arcsec: c.separation_arcsec,
@@ -216,6 +220,7 @@ mod tests {
             diam_survey: None,
             orientation_is_nominal: false,
             rex_snr_band: None,
+            r_flux: None,
         }
     }
 

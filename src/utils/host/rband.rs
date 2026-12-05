@@ -1,15 +1,73 @@
 //! r-band flux of Legacy Survey galaxies never imaged in r, from their colors.
 
+use apache_avro_macros::serdavro;
 use mongodb::bson::Document;
+use serde::{Deserialize, Serialize};
 
 use crate::utils::spatial::get_opt_f64_from_doc as opt_f64;
 
+use super::sersic::total_mag;
+
+const CALIBRATION: &str = "DR10.1S-2026-10-08";
+
 const GR_FROM_GI: [f64; 3] = [0.01622, 0.62161, 0.05530];
 const GR_FROM_GZ: [f64; 3] = [0.09722, 0.41170, 0.07990];
+const SIGMA_GI: f64 = 0.0319;
+const SIGMA_GZ: f64 = 0.0368;
+const GI_MAX: f64 = 2.4;
+const GZ_MAX: f64 = 2.6;
+const CONSISTENCY_NSIGMA: f64 = 3.0;
 const RI_FROM_IW1: [f64; 2] = [0.32967, 0.20990];
 const W1_MIN_SNR: f64 = 10.0;
 const W1_MAX_FRACFLUX: f64 = 0.1;
 const RI_MEDIAN: f64 = 0.377;
+
+#[serdavro]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RFlux {
+    /// measured, r_masked, synth_gi, synth_gz, synth_giz, synth_iw1, bound_i
+    /// or no_usable_band.
+    pub source: String,
+    pub flag: Option<String>,
+    /// Nanomaggies.
+    pub flux_used: Option<f64>,
+    pub calibration: Option<String>,
+}
+
+impl RFlux {
+    fn new(source: &str, flux: Option<f64>) -> Self {
+        Self {
+            source: source.to_string(),
+            flag: None,
+            flux_used: flux,
+            calibration: None,
+        }
+    }
+}
+
+pub(super) fn r_flux(doc: &Document) -> RFlux {
+    if let Some(flux) = opt_f64(doc, "flux_r").filter(|f| total_mag(*f).is_some()) {
+        return RFlux::new("measured", Some(flux));
+    }
+    if opt_f64(doc, "nobs_r") != Some(0.0) {
+        return RFlux::new("r_masked", None);
+    }
+    match estimate_flux_r(doc) {
+        Some(estimate) => RFlux {
+            source: estimate.method.to_string(),
+            flag: (!estimate.flags.is_empty()).then(|| estimate.flags.join(",")),
+            flux_used: Some(estimate.flux),
+            calibration: Some(CALIBRATION.to_string()),
+        },
+        None => RFlux::new("no_usable_band", None),
+    }
+}
+
+struct Estimate {
+    flux: f64,
+    method: &'static str,
+    flags: Vec<&'static str>,
+}
 
 fn ri_median_for_type(objtype: Option<&str>) -> f64 {
     match objtype.map(str::trim) {
@@ -58,10 +116,8 @@ fn w1_usable(doc: &Document) -> bool {
         && opt_f64(doc, "fracflux_w1").unwrap_or(0.0) < W1_MAX_FRACFLUX
 }
 
-pub(super) fn estimate_flux_r(doc: &Document) -> Option<f64> {
-    if opt_f64(doc, "nobs_r")? != 0.0 {
-        return None;
-    }
+/// Only for a row never imaged in r.
+fn estimate_flux_r(doc: &Document) -> Option<Estimate> {
     let ebv = opt_f64(doc, "ebv")?;
     let mag_0 = |band: &str| -> Option<f64> {
         let flux = opt_f64(doc, &format!("flux_{band}"))?;
@@ -69,24 +125,43 @@ pub(super) fn estimate_flux_r(doc: &Document) -> Option<f64> {
     };
 
     let (g, i, z) = (usable(doc, "g"), usable(doc, "i"), usable(doc, "z"));
-    let r_0 = if g && i {
-        let (g_0, i_0) = (mag_0("g")?, mag_0("i")?);
-        g_0 - poly(&GR_FROM_GI, g_0 - i_0)
-    } else if g && z {
-        let (g_0, z_0) = (mag_0("g")?, mag_0("z")?);
-        g_0 - poly(&GR_FROM_GZ, g_0 - z_0)
+    let mut flags = Vec::new();
+    let (r_0, method) = if g && (i || z) {
+        let g_0 = mag_0("g")?;
+        let gi = if i { Some(g_0 - mag_0("i")?) } else { None };
+        let gz = if z { Some(g_0 - mag_0("z")?) } else { None };
+        if gi.is_some_and(|c| c > GI_MAX) || gz.is_some_and(|c| c > GZ_MAX) {
+            flags.push("extrapolated");
+        }
+        let r_gi = gi.map(|c| g_0 - poly(&GR_FROM_GI, c));
+        let r_gz = gz.map(|c| g_0 - poly(&GR_FROM_GZ, c));
+        match (r_gi, r_gz) {
+            (Some(r_gi), Some(r_gz)) => {
+                if (r_gi - r_gz).abs() > CONSISTENCY_NSIGMA * SIGMA_GI.hypot(SIGMA_GZ) {
+                    flags.push("gi_gz_disagree");
+                }
+                (r_gi, "synth_giz")
+            }
+            (Some(r_gi), None) => (r_gi, "synth_gi"),
+            (None, Some(r_gz)) => (r_gz, "synth_gz"),
+            (None, None) => return None,
+        }
     } else if i {
         let i_0 = mag_0("i")?;
         if w1_usable(doc) {
-            i_0 + poly(&RI_FROM_IW1, i_0 - mag_0("w1")?)
+            (i_0 + poly(&RI_FROM_IW1, i_0 - mag_0("w1")?), "synth_iw1")
         } else {
             let objtype = doc.get_str("objtype").ok();
-            i_0 + ri_median_for_type(objtype)
+            (i_0 + ri_median_for_type(objtype), "bound_i")
         }
     } else {
         return None;
     };
 
     let flux = transmission(ebv, "r") * 10f64.powf(-0.4 * (r_0 - 22.5));
-    flux.is_finite().then_some(flux)
+    flux.is_finite().then_some(Estimate {
+        flux,
+        method,
+        flags,
+    })
 }

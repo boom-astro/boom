@@ -146,6 +146,8 @@ async fn test_enrich_roman_alert() {
     assert_eq!(properties.get_bool("stationary").unwrap(), false);
     let photstats = properties.get_document("photstats").unwrap();
     assert!(photstats.get_document("f146").is_ok());
+    // Null unless the randomized position is in the Galactic plane with enough points.
+    assert!(alert.contains_key("microlensing_fit"));
 
     drop_alert_from_collections(candid, &Survey::Roman)
         .await
