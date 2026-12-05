@@ -8,7 +8,7 @@ use crate::utils::spatial::get_opt_f64_from_doc as opt_f64;
 
 use super::sersic::total_mag;
 
-pub const CALIBRATION: &str = "DR10.1S-2026-10-08";
+const CALIBRATION: &str = "DR10.1S-2026-10-08";
 
 const GR_FROM_GI: [f64; 3] = [0.01622, 0.62161, 0.05530];
 const GR_FROM_GZ: [f64; 3] = [0.09722, 0.41170, 0.07990];
