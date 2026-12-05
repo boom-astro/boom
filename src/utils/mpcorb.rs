@@ -842,17 +842,18 @@ pub enum PropagationError {
 
 pub async fn stale_orbits(
     db: &mongodb::Database,
-    orbits: Vec<crate::utils::identify::OrbitEntry>,
+    orbits: &[crate::utils::identify::OrbitEntry],
     epoch: f64,
 ) -> Result<Vec<crate::utils::identify::OrbitEntry>, mongodb::error::Error> {
     let stored = load_epoch(db, epoch).await?;
     Ok(orbits
-        .into_iter()
+        .iter()
         .filter(|o| {
             stored
                 .get(&o.designation)
                 .is_none_or(|(source, _)| *source != o.elements)
         })
+        .cloned()
         .collect())
 }
 
