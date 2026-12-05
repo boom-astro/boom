@@ -397,7 +397,7 @@ async fn test_decam_alert_links_a_ztf_object_without_aliases() {
         .unwrap();
     assert_eq!(
         aux.get_document("aliases").unwrap(),
-        &doc! {"LSST": [], "DECAM": [&decam_object_id]}
+        &doc! {"LSST": [], "DECAM": [&decam_object_id], "WINTER": [], "ASKAP": [], "ROMAN": []}
     );
 
     drop_alert_from_collections(decam_candid, &Survey::Decam)

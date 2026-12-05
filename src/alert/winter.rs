@@ -2,11 +2,12 @@ use std::collections::HashMap;
 
 use crate::{
     alert::{
+        askap,
         base::{
             AlertError, AlertWorker, AlertWorkerError, LightcurveJdOnly, ProcessAlertStatus,
             SchemaCache,
         },
-        lsst, ztf, TimeSeries,
+        decam, lsst, roman, ztf, TimeSeries,
     },
     conf::{self, AppConfig},
     utils::{
@@ -39,6 +40,12 @@ pub const WINTER_ZTF_XMATCH_RADIUS: f64 =
     (WINTER_POSITION_UNCERTAINTY.max(ztf::ZTF_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
 pub const WINTER_LSST_XMATCH_RADIUS: f64 =
     (WINTER_POSITION_UNCERTAINTY.max(lsst::LSST_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
+pub const WINTER_DECAM_XMATCH_RADIUS: f64 =
+    (WINTER_POSITION_UNCERTAINTY.max(decam::DECAM_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
+pub const WINTER_ASKAP_XMATCH_RADIUS: f64 =
+    (WINTER_POSITION_UNCERTAINTY.max(askap::ASKAP_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
+pub const WINTER_ROMAN_XMATCH_RADIUS: f64 =
+    (WINTER_POSITION_UNCERTAINTY.max(roman::ROMAN_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
 
 /// The `fid` WINTER gives a dark frame, which is a calibration exposure rather
 /// than a measurement in any band.
@@ -338,12 +345,18 @@ pub struct WinterRawAvroAlert {
 }
 
 #[apache_avro_macros::serdavro]
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Default)]
 pub struct WinterAliases {
-    #[serde(rename = "ZTF")]
+    #[serde(rename = "ZTF", default)]
     pub ztf: Vec<String>,
-    #[serde(rename = "LSST")]
+    #[serde(rename = "LSST", default)]
     pub lsst: Vec<String>,
+    #[serde(rename = "DECAM", default)]
+    pub decam: Vec<String>,
+    #[serde(rename = "ASKAP", default)]
+    pub askap: Vec<String>,
+    #[serde(rename = "ROMAN", default)]
+    pub roman: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -563,35 +576,98 @@ pub struct WinterAlertWorker {
     alert_aux_collection_update: mongodb::Collection<AlertAuxForUpdate>,
     ztf_alert_aux_collection: mongodb::Collection<Document>,
     lsst_alert_aux_collection: mongodb::Collection<Document>,
+    decam_alert_aux_collection: mongodb::Collection<Document>,
+    askap_alert_aux_collection: mongodb::Collection<Document>,
+    roman_alert_aux_collection: mongodb::Collection<Document>,
     schema_cache: SchemaCache,
 }
 
 impl WinterAlertWorker {
     #[instrument(skip(self), err)]
     async fn get_survey_matches(&self, ra: f64, dec: f64) -> Result<WinterAliases, AlertError> {
-        let ztf_matches = self
-            .get_matches(
+        let (ztf, lsst, decam, askap, roman) = tokio::try_join!(
+            self.get_matches(
                 ra,
                 dec,
                 ztf::ZTF_DEC_RANGE,
                 WINTER_ZTF_XMATCH_RADIUS,
                 &self.ztf_alert_aux_collection,
-            )
-            .await?;
-
-        let lsst_matches = self
-            .get_matches(
+            ),
+            self.get_matches(
                 ra,
                 dec,
                 lsst::LSST_DEC_RANGE,
                 WINTER_LSST_XMATCH_RADIUS,
                 &self.lsst_alert_aux_collection,
-            )
-            .await?;
+            ),
+            self.get_matches(
+                ra,
+                dec,
+                decam::DECAM_DEC_RANGE,
+                WINTER_DECAM_XMATCH_RADIUS,
+                &self.decam_alert_aux_collection,
+            ),
+            self.get_matches(
+                ra,
+                dec,
+                askap::ASKAP_DEC_RANGE,
+                WINTER_ASKAP_XMATCH_RADIUS,
+                &self.askap_alert_aux_collection,
+            ),
+            self.get_matches(
+                ra,
+                dec,
+                roman::ROMAN_DEC_RANGE,
+                WINTER_ROMAN_XMATCH_RADIUS,
+                &self.roman_alert_aux_collection,
+            ),
+        )?;
         Ok(WinterAliases {
-            ztf: ztf_matches,
-            lsst: lsst_matches,
+            ztf,
+            lsst,
+            decam,
+            askap,
+            roman,
         })
+    }
+
+    async fn link_winter_counterparts(
+        &self,
+        object_id: &str,
+        aliases: &WinterAliases,
+    ) -> Result<(), AlertError> {
+        self.link_counterparts(
+            object_id,
+            &Survey::Winter,
+            [
+                (
+                    aliases.ztf.as_slice(),
+                    &self.ztf_alert_aux_collection,
+                    Survey::Ztf,
+                ),
+                (
+                    aliases.lsst.as_slice(),
+                    &self.lsst_alert_aux_collection,
+                    Survey::Lsst,
+                ),
+                (
+                    aliases.decam.as_slice(),
+                    &self.decam_alert_aux_collection,
+                    Survey::Decam,
+                ),
+                (
+                    aliases.askap.as_slice(),
+                    &self.askap_alert_aux_collection,
+                    Survey::Askap,
+                ),
+                (
+                    aliases.roman.as_slice(),
+                    &self.roman_alert_aux_collection,
+                    Survey::Roman,
+                ),
+            ],
+        )
+        .await
     }
 
     async fn get_existing_aux(
@@ -726,6 +802,15 @@ impl AlertWorker for WinterAlertWorker {
         let lsst_alert_aux_collection: mongodb::Collection<Document> =
             db.collection(&lsst::ALERT_AUX_COLLECTION);
 
+        let decam_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&decam::ALERT_AUX_COLLECTION);
+
+        let askap_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&askap::ALERT_AUX_COLLECTION);
+
+        let roman_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&roman::ALERT_AUX_COLLECTION);
+
         let worker = WinterAlertWorker {
             xmatch_configs,
             host_galaxy_config: config.host_galaxy.clone(),
@@ -736,6 +821,9 @@ impl AlertWorker for WinterAlertWorker {
             alert_aux_collection_update,
             ztf_alert_aux_collection,
             lsst_alert_aux_collection,
+            decam_alert_aux_collection,
+            askap_alert_aux_collection,
+            roman_alert_aux_collection,
             schema_cache: SchemaCache::default(),
         };
         Ok(worker)
@@ -811,6 +899,14 @@ impl AlertWorker for WinterAlertWorker {
                 .await
                 .inspect_err(as_error!())?,
         );
+        if let Some(aliases) = survey_matches
+            .as_ref()
+            .filter(|_| alert.candidate.ssnamenr.is_none())
+        {
+            self.link_winter_counterparts(&object_id, aliases)
+                .await
+                .inspect_err(as_error!())?;
+        }
 
         let existing_alert_aux = self.get_existing_aux(&object_id).await?;
 
@@ -931,10 +1027,7 @@ mod tests {
         }
 
         fn survey_matches(&self) -> Self::SurveyMatches {
-            Some(WinterAliases {
-                ztf: vec![],
-                lsst: vec![],
-            })
+            Some(WinterAliases::default())
         }
 
         fn empty_updates(&self) -> Self::Updates {

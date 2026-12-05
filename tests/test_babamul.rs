@@ -1246,10 +1246,7 @@ async fn test_babamul_lsst_with_ztf_match() {
         fp_hists: vec![ztf_forced_phot],
         cross_matches: None,
         host_galaxy: None,
-        aliases: Some(ZtfAliases {
-            lsst: Vec::new(),
-            decam: Vec::new(),
-        }),
+        aliases: Some(ZtfAliases::default()),
         coordinates: Coordinates::new(180.0, 0.0),
         created_at: now,
         updated_at: now,
@@ -1367,7 +1364,7 @@ async fn test_babamul_lsst_with_ztf_match() {
         host_galaxy: None,
         aliases: Some(LsstAliases {
             ztf: vec![ztf_match_id.clone()],
-            decam: Vec::new(),
+            ..Default::default()
         }),
         coordinates: Coordinates::new(180.0, 0.0),
         created_at: now,
@@ -1606,10 +1603,7 @@ async fn test_babamul_ztf_with_lsst_match() {
         designation: None,
         cross_matches: None,
         host_galaxy: None,
-        aliases: Some(LsstAliases {
-            ztf: Vec::new(),
-            decam: Vec::new(),
-        }),
+        aliases: Some(LsstAliases::default()),
         coordinates: boom::utils::spatial::Coordinates::new(180.0, 0.0),
         created_at: now,
         updated_at: now,

@@ -6,10 +6,10 @@ use crate::alert::WinterCandidate;
 use crate::conf::AppConfig;
 use crate::enrichment::fetch_alerts;
 use crate::filter::{
-    aux_lookup, build_loaded_filters, record_filter_result, run_filters, uses_field_in_filter,
-    validate_filter_pipeline, watchlist_projections, without_track_filters, Alert, Classification,
-    Filter, FilterError, FilterResults, FilterWorker, FilterWorkerError, LoadedFilter, Origin,
-    Photometry, SurveyMatches,
+    add_survey_matches, aux_lookup, build_loaded_filters, record_filter_result, run_filters,
+    uses_field_in_filter, validate_filter_pipeline, watchlist_projections, without_track_filters,
+    Alert, Classification, FetchedSurveyMatches, Filter, FilterError, FilterResults, FilterWorker,
+    FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatch,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
@@ -37,6 +37,45 @@ impl WinterPhotometry {
     }
 }
 
+fn winter_photometry(prv_candidates: &[WinterPhotometry]) -> Vec<Photometry> {
+    let mut photometry = Vec::new();
+    for doc in prv_candidates {
+        let (flux, flux_err) = doc.to_flux();
+        photometry.push(Photometry {
+            jd: doc.jd,
+            flux,
+            flux_err,
+            band: format!("winter{}", doc.band),
+            origin: Origin::Alert,
+            programid: 1,
+            survey: Survey::Winter,
+            ra: doc.ra,
+            dec: doc.dec,
+        });
+    }
+    photometry.sort_by(|a, b| a.jd.partial_cmp(&b.jd).unwrap());
+    photometry
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct WinterMatch {
+    #[serde(rename = "objectId")]
+    pub object_id: String,
+    pub ra: f64,
+    pub dec: f64,
+    #[serde(default)]
+    pub prv_candidates: Vec<WinterPhotometry>,
+}
+
+pub fn winter_survey_match(winter_match: &WinterMatch) -> SurveyMatch {
+    SurveyMatch {
+        object_id: winter_match.object_id.clone(),
+        ra: winter_match.ra,
+        dec: winter_match.dec,
+        photometry: winter_photometry(&winter_match.prv_candidates),
+    }
+}
+
 /// WINTER alert as fetched from the database to build the outgoing alert packet.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct WinterAlertForFilter {
@@ -46,12 +85,14 @@ pub struct WinterAlertForFilter {
     pub object_id: String,
     pub candidate: WinterCandidate,
     pub prv_candidates: Vec<WinterPhotometry>,
+    #[serde(default)]
+    pub survey_matches: Option<FetchedSurveyMatches>,
 }
 
 /// Pipeline used to fetch full WINTER alert data (candidate + lightcurve) to
 /// build the alert packets emitted after filtering.
 pub fn create_winter_filter_alert_pipeline() -> Vec<Document> {
-    vec![
+    let mut pipeline = vec![
         doc! {
             "$match": {
                 "_id": {"$in": []}
@@ -83,19 +124,31 @@ pub fn create_winter_filter_alert_pipeline() -> Vec<Document> {
                 ),
             }
         },
-        doc! {
-            "$project": doc! {
-                "objectId": 1,
-                "candidate": 1,
-                "prv_candidates.jd": 1,
-                "prv_candidates.magpsf": 1,
-                "prv_candidates.sigmapsf": 1,
-                "prv_candidates.band": 1,
-                "prv_candidates.ra": 1,
-                "prv_candidates.dec": 1,
-            }
-        },
-    ]
+    ];
+    add_survey_matches(
+        &mut pipeline,
+        &[
+            Survey::Ztf,
+            Survey::Lsst,
+            Survey::Decam,
+            Survey::Askap,
+            Survey::Roman,
+        ],
+    );
+    pipeline.push(doc! {
+        "$project": doc! {
+            "objectId": 1,
+            "candidate": 1,
+            "prv_candidates.jd": 1,
+            "prv_candidates.magpsf": 1,
+            "prv_candidates.sigmapsf": 1,
+            "prv_candidates.band": 1,
+            "prv_candidates.ra": 1,
+            "prv_candidates.dec": 1,
+            "survey_matches": 1,
+        }
+    });
+    pipeline
 }
 
 /// Builds WINTER Alert packets from the provided filter results.
@@ -175,22 +228,7 @@ pub async fn build_winter_alerts(
             });
         }
 
-        let mut photometry = Vec::new();
-        for doc in alert.prv_candidates.iter() {
-            let (flux, flux_err) = doc.to_flux();
-            photometry.push(Photometry {
-                jd: doc.jd,
-                flux,
-                flux_err,
-                band: format!("winter{}", doc.band),
-                origin: Origin::Alert,
-                programid: 1,
-                survey: Survey::Winter,
-                ra: doc.ra,
-                dec: doc.dec,
-            });
-        }
-        photometry.sort_by(|a, b| a.jd.partial_cmp(&b.jd).unwrap());
+        let photometry = winter_photometry(&alert.prv_candidates);
 
         let cutouts = candid_to_cutouts
             .remove(&candid)
@@ -213,11 +251,7 @@ pub async fn build_winter_alerts(
             cutout_template: cutouts.cutout_template,
             cutout_difference: cutouts.cutout_difference,
             survey: Survey::Winter,
-            survey_matches: SurveyMatches {
-                ztf: None,
-                lsst: None,
-                decam: None,
-            },
+            survey_matches: alert.survey_matches.unwrap_or_default().to_survey_matches(),
             host_galaxy: None,
         };
 

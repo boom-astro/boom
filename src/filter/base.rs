@@ -1,10 +1,13 @@
 use crate::{
     api::{catalogs::WATCHLIST_PREFIX, filters::joined_collections},
     conf::{self, AppConfig},
+    enrichment::{LsstMatch, ZtfMatch},
     filter::{
-        build_argus_filter_pipeline, build_askap_filter_pipeline, build_decam_filter_pipeline,
-        build_lsst_filter_pipeline, build_roman_filter_pipeline, build_spectra_filter_pipeline,
-        build_winter_filter_pipeline, build_ztf_filter_pipeline,
+        askap_survey_match, build_argus_filter_pipeline, build_askap_filter_pipeline,
+        build_decam_filter_pipeline, build_lsst_filter_pipeline, build_roman_filter_pipeline,
+        build_spectra_filter_pipeline, build_winter_filter_pipeline, build_ztf_filter_pipeline,
+        decam_survey_match, lsst_survey_match, roman_survey_match, winter_survey_match,
+        ztf_survey_match, AskapMatch, DecamMatch, RomanMatch, WinterMatch,
     },
     scheduler::{count_filtered_alerts, record_kafka_alert_published, record_worker_retry},
     utils::{
@@ -201,11 +204,94 @@ pub struct SurveyMatch {
 }
 
 #[serdavro]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default)]
 pub struct SurveyMatches {
     pub ztf: Option<SurveyMatch>,
     pub lsst: Option<SurveyMatch>,
     pub decam: Option<SurveyMatch>,
+    pub winter: Option<SurveyMatch>,
+    pub askap: Option<SurveyMatch>,
+    pub roman: Option<SurveyMatch>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct FetchedSurveyMatches {
+    pub ztf: Option<ZtfMatch>,
+    pub lsst: Option<LsstMatch>,
+    pub decam: Option<DecamMatch>,
+    pub winter: Option<WinterMatch>,
+    pub askap: Option<AskapMatch>,
+    pub roman: Option<RomanMatch>,
+}
+
+impl FetchedSurveyMatches {
+    pub fn to_survey_matches(&self) -> SurveyMatches {
+        SurveyMatches {
+            ztf: self.ztf.as_ref().map(ztf_survey_match),
+            lsst: self.lsst.as_ref().map(lsst_survey_match),
+            decam: self.decam.as_ref().map(decam_survey_match),
+            winter: self.winter.as_ref().map(winter_survey_match),
+            askap: self.askap.as_ref().map(askap_survey_match),
+            roman: self.roman.as_ref().map(roman_survey_match),
+        }
+    }
+}
+
+/// The object matched in another survey, from its aux lookup, or null.
+pub fn survey_match_projection(aux_field: &str, with_nondetections: bool) -> Document {
+    let aux = format!("${}", aux_field);
+    let mut then = doc! {
+        "objectId": { "$arrayElemAt": [ format!("{}._id", aux), 0 ] },
+        "prv_candidates": { "$arrayElemAt": [ format!("{}.prv_candidates", aux), 0 ] },
+        "fp_hists": { "$arrayElemAt": [ format!("{}.fp_hists", aux), 0 ] },
+        "ra": { "$add": [
+            { "$arrayElemAt": [{ "$arrayElemAt": [ format!("{}.coordinates.radec_geojson.coordinates", aux), 0 ] }, 0]},
+            180
+        ]},
+        "dec": { "$arrayElemAt": [{ "$arrayElemAt": [ format!("{}.coordinates.radec_geojson.coordinates", aux), 0 ] }, 1]},
+    };
+    if with_nondetections {
+        then.insert(
+            "prv_nondetections",
+            doc! { "$arrayElemAt": [ format!("{}.prv_nondetections", aux), 0 ] },
+        );
+    }
+    doc! {
+        "$cond": {
+            "if": { "$gt": [ { "$size": &aux }, 0 ] },
+            "then": then,
+            "else": null
+        }
+    }
+}
+
+/// The pipeline must end with its `$project` stage and look up the alert's own aux as `aux`.
+pub fn add_survey_matches(pipeline: &mut Vec<Document>, surveys: &[Survey]) {
+    let Some(mut stage) = pipeline.pop() else {
+        return;
+    };
+    if let Ok(project) = stage.get_document_mut("$project") {
+        let mut survey_matches = project
+            .get_document("survey_matches")
+            .cloned()
+            .unwrap_or_default();
+        for survey in surveys {
+            let key = survey.as_str().to_lowercase();
+            let aux = format!("{}_aux", key);
+            survey_matches.insert(&key, survey_match_projection(&aux, *survey == Survey::Ztf));
+            pipeline.push(doc! {
+                "$lookup": {
+                    "from": format!("{}_alerts_aux", survey),
+                    "localField": format!("aux.aliases.{}.0", survey),
+                    "foreignField": "_id",
+                    "as": aux
+                }
+            });
+        }
+        project.insert("survey_matches", survey_matches);
+    }
+    pipeline.push(stage);
 }
 
 #[serdavro]
@@ -1562,11 +1648,7 @@ mod tests {
             cutout_science: vec![],
             cutout_template: vec![],
             cutout_difference: vec![],
-            survey_matches: SurveyMatches {
-                ztf: None,
-                lsst: None,
-                decam: None,
-            },
+            survey_matches: SurveyMatches::default(),
             host_galaxy: Some(AlertHostGalaxy {
                 objname: Some("NGC 4993".to_string()),
                 catalog: Some("NED".to_string()),
@@ -1613,11 +1695,7 @@ mod tests {
             cutout_science: vec![],
             cutout_template: vec![],
             cutout_difference: vec![],
-            survey_matches: SurveyMatches {
-                ztf: None,
-                lsst: None,
-                decam: None,
-            },
+            survey_matches: SurveyMatches::default(),
             host_galaxy: None,
         };
         let schema = load_alert_schema().unwrap();

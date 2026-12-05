@@ -243,7 +243,7 @@ pub async fn build_spectra_alerts(
                 survey_matches: SurveyMatches {
                     ztf: survey_matches.ztf.as_ref().map(ztf_survey_match),
                     lsst: survey_matches.lsst.as_ref().map(lsst_survey_match),
-                    decam: None,
+                    ..Default::default()
                 },
                 host_galaxy: None,
                 spectrum: Some(AlertSpectrum {
