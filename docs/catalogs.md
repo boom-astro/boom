@@ -234,9 +234,11 @@ distance `D` (Mpc) and redshift `z`, `ref_z_in` (the redshift's input catalog),
 `R1` (the ellipse's semi-major axis in arcseconds) and `logM`, log10 of the
 stellar mass computed at `D`.
 
-REGALADE is not in the alert crossmatch. Host association copies `logM` onto
-the best host as `log_mstar`, in `host_galaxy.best_host` and
-`properties.best_host`, from the rows within 2" of the host's center
+REGALADE is not in the alert crossmatch. When the host's Legacy photometry
+gives no mass, host association takes `logM`, moved 0.17 dex down onto
+FrankenBlast's scale, as the best host's `log_mstar`, in
+`host_galaxy.best_host` and `properties.best_host`, from the rows within 2" of
+the host's center
 (`host_galaxy.stellar_mass_match_arcsec`). Of those rows it takes the one whose
 `z` is closest to the host's redshift, then the nearest, then the first in the
 file. In a sample of 20,000 rows, 9 galaxies had two. The lookup is on when
