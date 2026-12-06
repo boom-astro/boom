@@ -294,6 +294,10 @@ export default function Dashboard() {
       zoomSlice ? visibleData.slice(zoomSlice[0], zoomSlice[1] + 1) : visibleData,
     [visibleData, zoomSlice]);
 
+  const barSurveys = useMemo(() =>
+      shownSurveys.filter((s) => chartData.some((d) => (d[s] ?? 0) + (s === "ztf" ? d.ztf_private ?? 0 : 0) > 0)),
+    [shownSurveys, chartData]);
+
   // Recharts drops colliding ticks one at a time, leaving the days unevenly spaced.
   const dayTicks = useMemo(() => {
     const fits = Math.max(2, Math.floor((chartWidth - 60) / 22));
@@ -533,6 +537,7 @@ export default function Dashboard() {
             <ChartContainer config={chartConfig} className="h-87.5 w-full select-none">
               <BarChart
                 data={chartData}
+                barGap={1}
                 margin={{top: 4, right: 4, bottom: 0, left: 4}}
                 onMouseDown={startZoomSelection}
                 onMouseMove={updateZoomSelection}
@@ -595,7 +600,7 @@ export default function Dashboard() {
                     />
                   )}
                 />
-                {shownSurveys.map((s) => s === "ztf" ? [
+                {barSurveys.map((s) => s === "ztf" ? [
                   <Bar key={s} dataKey={s} stackId={s} fill={`var(--color-${s})`}/>,
                   <Bar key="ztf_private" dataKey="ztf_private" stackId={s} fill="url(#ztf-private-hatch)" radius={[2, 2, 0, 0]}/>,
                 ] : (
