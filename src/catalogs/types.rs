@@ -188,6 +188,18 @@ pub struct Ned {
     /// 2MASS photometry provenance, e.g. "2MASX"; empty when no 2MASS match.
     #[serde(rename(serialize = "tMASSphot"))]
     pub tmass_phot: String,
+    /// SFRs in solar masses per year: W4 alone, and FUV+W4 where both exist.
+    #[serde(rename(serialize = "SFR_W4"))]
+    pub sfr_w4: Option<f64>,
+    #[serde(rename(serialize = "SFR_W4_unc"))]
+    pub sfr_w4_unc: Option<f64>,
+    #[serde(rename(serialize = "SFR_hybrid"))]
+    pub sfr_hybrid: Option<f64>,
+    #[serde(rename(serialize = "SFR_hybrid_unc"))]
+    pub sfr_hybrid_unc: Option<f64>,
+    /// Early-type colors, where NED-LVS warns both SFRs are overestimated.
+    #[serde(rename(serialize = "ET_flag"))]
+    pub et_flag: Option<bool>,
     #[serde(rename(serialize = "Mstar"))]
     pub m_star: Option<f64>,
     #[serde(rename(serialize = "Mstar_unc"))]
@@ -230,6 +242,11 @@ impl super::arrow::FromRecordBatch for Ned {
         let m_ks = f64_column(batch, "m_Ks")?;
         let m_ks_unc = f64_column(batch, "m_Ks_unc")?;
         let tmass_phot = string_column(batch, "tMASSphot")?;
+        let sfr_w4 = f64_column(batch, "SFR_W4")?;
+        let sfr_w4_unc = f64_column(batch, "SFR_W4_unc")?;
+        let sfr_hybrid = f64_column(batch, "SFR_hybrid")?;
+        let sfr_hybrid_unc = f64_column(batch, "SFR_hybrid_unc")?;
+        let et_flag = bool_column(batch, "ET_flag")?;
         let m_star = f64_column(batch, "Mstar")?;
         let m_star_unc = f64_column(batch, "Mstar_unc")?;
         let ml_ratio = f64_column(batch, "MLratio")?;
@@ -270,6 +287,11 @@ impl super::arrow::FromRecordBatch for Ned {
                 m_ks: m_ks[i],
                 m_ks_unc: m_ks_unc[i],
                 tmass_phot: tmass_phot[i].clone().unwrap_or_default(),
+                sfr_w4: sfr_w4[i],
+                sfr_w4_unc: sfr_w4_unc[i],
+                sfr_hybrid: sfr_hybrid[i],
+                sfr_hybrid_unc: sfr_hybrid_unc[i],
+                et_flag: et_flag[i],
                 m_star: m_star[i],
                 m_star_unc: m_star_unc[i],
                 ml_ratio: ml_ratio[i],
@@ -2851,6 +2873,8 @@ mod tests {
         assert_eq!(doc.get("z"), Some(&mongodb::bson::Bson::Null));
         assert!(doc.contains_key("DistMpc"));
         assert!(doc.contains_key("Diam_ba"));
+        assert_eq!(doc.get("SFR_hybrid"), Some(&mongodb::bson::Bson::Null));
+        assert_eq!(doc.get("ET_flag"), Some(&mongodb::bson::Bson::Null));
     }
 
     #[test]
