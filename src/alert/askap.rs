@@ -3,10 +3,10 @@ use std::collections::HashMap;
 use crate::{
     alert::{
         base::{
-            AlertError, AlertWorker, AlertWorkerError, LightcurveJdOnly, ProcessAlertStatus,
-            SchemaCache,
+            find_survey_matches, mean_position, AlertError, AlertWorker, AlertWorkerError,
+            LightcurveJdOnly, ProcessAlertStatus, SchemaCache,
         },
-        lsst, ztf, TimeSeries,
+        decam, lsst, roman, winter, ztf, TimeSeries,
     },
     conf::{self, AppConfig},
     utils::{
@@ -20,7 +20,7 @@ use crate::{
 };
 use constcat::concat;
 use flare::Time;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 use tracing::{debug, error, instrument, warn};
@@ -28,14 +28,9 @@ use tracing::{debug, error, instrument, warn};
 pub const STREAM_NAME: &str = "ASKAP";
 // VAST/ASKAP observes the southern sky (dec <~ +41).
 pub const ASKAP_DEC_RANGE: (f64, f64) = (-90.0, 41.0);
-pub const ASKAP_POSITION_UNCERTAINTY: f64 = 3.0;
 pub const ALERT_COLLECTION: &str = concat!(STREAM_NAME, "_alerts");
 pub const ALERT_AUX_COLLECTION: &str = concat!(STREAM_NAME, "_alerts_aux");
 
-pub const ASKAP_ZTF_XMATCH_RADIUS: f64 =
-    (ASKAP_POSITION_UNCERTAINTY.max(ztf::ZTF_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ASKAP_LSST_XMATCH_RADIUS: f64 =
-    (ASKAP_POSITION_UNCERTAINTY.max(lsst::LSST_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
 const OBJECT_ID_PREFIX: &str = concat!(STREAM_NAME, "-");
 
 /// VAST source ids are bare integers, which downstream tools take for LSST ids.
@@ -134,12 +129,18 @@ pub struct AskapRawAvroAlert {
 }
 
 #[apache_avro_macros::serdavro]
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Default)]
 pub struct AskapAliases {
-    #[serde(rename = "ZTF")]
+    #[serde(rename = "ZTF", default)]
     pub ztf: Vec<String>,
-    #[serde(rename = "LSST")]
+    #[serde(rename = "LSST", default)]
     pub lsst: Vec<String>,
+    #[serde(rename = "DECAM", default)]
+    pub decam: Vec<String>,
+    #[serde(rename = "WINTER", default)]
+    pub winter: Vec<String>,
+    #[serde(rename = "ROMAN", default)]
+    pub roman: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -175,6 +176,8 @@ struct AlertAuxForUpdate {
     pub prv_candidates: Vec<LightcurveJdOnly>,
     #[serde(default)]
     pub fp_hists: Vec<LightcurveJdOnly>,
+    #[serde(default)]
+    pub aliases: Option<Bson>,
     pub version: Option<i32>,
 }
 
@@ -188,35 +191,74 @@ pub struct AskapAlertWorker {
     alert_aux_collection_update: mongodb::Collection<AlertAuxForUpdate>,
     ztf_alert_aux_collection: mongodb::Collection<Document>,
     lsst_alert_aux_collection: mongodb::Collection<Document>,
+    decam_alert_aux_collection: mongodb::Collection<Document>,
+    winter_alert_aux_collection: mongodb::Collection<Document>,
+    roman_alert_aux_collection: mongodb::Collection<Document>,
     schema_cache: SchemaCache,
 }
 
 impl AskapAlertWorker {
-    #[instrument(skip(self), err)]
-    async fn get_survey_matches(&self, ra: f64, dec: f64) -> Result<AskapAliases, AlertError> {
-        let ztf_matches = self
-            .get_matches(
-                ra,
-                dec,
-                ztf::ZTF_DEC_RANGE,
-                ASKAP_ZTF_XMATCH_RADIUS,
-                &self.ztf_alert_aux_collection,
-            )
-            .await?;
+    async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> AskapAliases {
+        let [ztf, lsst, decam, winter, roman] = find_survey_matches(
+            &Survey::Askap,
+            ra,
+            dec,
+            known,
+            [
+                (Survey::Ztf, &self.ztf_alert_aux_collection),
+                (Survey::Lsst, &self.lsst_alert_aux_collection),
+                (Survey::Decam, &self.decam_alert_aux_collection),
+                (Survey::Winter, &self.winter_alert_aux_collection),
+                (Survey::Roman, &self.roman_alert_aux_collection),
+            ],
+        )
+        .await;
+        AskapAliases {
+            ztf,
+            lsst,
+            decam,
+            winter,
+            roman,
+        }
+    }
 
-        let lsst_matches = self
-            .get_matches(
-                ra,
-                dec,
-                lsst::LSST_DEC_RANGE,
-                ASKAP_LSST_XMATCH_RADIUS,
-                &self.lsst_alert_aux_collection,
-            )
-            .await?;
-        Ok(AskapAliases {
-            ztf: ztf_matches,
-            lsst: lsst_matches,
-        })
+    async fn link_askap_counterparts(
+        &self,
+        object_id: &str,
+        aliases: &AskapAliases,
+    ) -> Result<(), AlertError> {
+        self.link_counterparts(
+            object_id,
+            &Survey::Askap,
+            [
+                (
+                    aliases.ztf.as_slice(),
+                    &self.ztf_alert_aux_collection,
+                    Survey::Ztf,
+                ),
+                (
+                    aliases.lsst.as_slice(),
+                    &self.lsst_alert_aux_collection,
+                    Survey::Lsst,
+                ),
+                (
+                    aliases.decam.as_slice(),
+                    &self.decam_alert_aux_collection,
+                    Survey::Decam,
+                ),
+                (
+                    aliases.winter.as_slice(),
+                    &self.winter_alert_aux_collection,
+                    Survey::Winter,
+                ),
+                (
+                    aliases.roman.as_slice(),
+                    &self.roman_alert_aux_collection,
+                    Survey::Roman,
+                ),
+            ],
+        )
+        .await
     }
 
     async fn get_existing_aux(
@@ -226,7 +268,9 @@ impl AskapAlertWorker {
         let result = self
             .alert_aux_collection_update
             .find_one(doc! { "_id": object_id })
-            .projection(doc! { "prv_candidates.jd": 1, "fp_hists.jd": 1, "version": 1 })
+            .projection(
+                doc! { "prv_candidates.jd": 1, "fp_hists.jd": 1, "version": 1, "aliases": 1 },
+            )
             .await
             .inspect_err(as_error!())?;
         Ok(result)
@@ -360,6 +404,15 @@ impl AlertWorker for AskapAlertWorker {
         let lsst_alert_aux_collection: mongodb::Collection<Document> =
             db.collection(&lsst::ALERT_AUX_COLLECTION);
 
+        let decam_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&decam::ALERT_AUX_COLLECTION);
+
+        let winter_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&winter::ALERT_AUX_COLLECTION);
+
+        let roman_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&roman::ALERT_AUX_COLLECTION);
+
         let worker = AskapAlertWorker {
             xmatch_configs,
             host_galaxy_config: config.host_galaxy.clone(),
@@ -370,6 +423,9 @@ impl AlertWorker for AskapAlertWorker {
             alert_aux_collection_update,
             ztf_alert_aux_collection,
             lsst_alert_aux_collection,
+            decam_alert_aux_collection,
+            winter_alert_aux_collection,
+            roman_alert_aux_collection,
             schema_cache: SchemaCache::default(),
         };
         Ok(worker)
@@ -422,13 +478,25 @@ impl AlertWorker for AskapAlertWorker {
             return Ok(ProcessAlertStatus::Exists(candid));
         }
 
-        let survey_matches = Some(
-            self.get_survey_matches(ra, dec)
-                .await
-                .inspect_err(as_error!())?,
-        );
-
         let existing_alert_aux = self.get_existing_aux(&object_id).await?;
+
+        let (match_ra, match_dec) =
+            mean_position(prv_candidates.iter().map(|p| (p.ra, p.dec))).unwrap_or((ra, dec));
+        let survey_matches = Some(
+            self.get_survey_matches(
+                match_ra,
+                match_dec,
+                existing_alert_aux
+                    .as_ref()
+                    .and_then(|aux| aux.aliases.as_ref()),
+            )
+            .await,
+        );
+        if let Some(aliases) = &survey_matches {
+            self.link_askap_counterparts(&object_id, aliases)
+                .await
+                .inspect_err(as_error!())?;
+        }
 
         if let Some(existing) = existing_alert_aux {
             self.update_aux(

@@ -42,15 +42,6 @@ use tracing::{error, info};
 
 const ALERTS_COLLECTION: &str = "ZTF_alerts";
 
-const LSST_DEEP_FIELDS: [(f64, f64); 6] = [
-    (150.11, 2.18),
-    (35.71, -4.75),
-    (53.13, -28.10),
-    (9.45, -44.0),
-    (58.90, -49.32),
-    (63.6, -47.6),
-];
-const DEEP_FIELD_RADIUS_DEG: f64 = 2.0;
 const TAI_MINUS_UTC_DAYS: f64 = 37.0 / 86_400.0;
 
 const SATELLITE_RADII_DEG: [(Planet, f64); 4] =
@@ -195,7 +186,15 @@ pub async fn load_unknown(
             "candidate.pixelFlags_bad": { "$ne": true },
             "candidate.pixelFlags_streakCenter": { "$ne": true },
             "candidate.glint_trail": { "$ne": true },
-            "candidate.ndethist": { "$lte": 1 },
+            "$or": [
+                { "candidate.ndethist": { "$lte": 1 } },
+                {
+                    "candidate.jdstarthist": { "$type": "double" },
+                    "$expr": {
+                        "$lt": [{ "$subtract": ["$candidate.jd", "$candidate.jdstarthist"] }, 0.5]
+                    },
+                },
+            ],
         },
         Survey::Decam => doc! {
             "candidate.jd": jd,
@@ -203,6 +202,7 @@ pub async fn load_unknown(
             "candidate.snr": { "$gte": 5.0 },
             "properties.stationary": false,
             "properties.detection_history.n_det": { "$lte": 1 },
+            "properties.sso.is_sso": { "$ne": true },
         },
         Survey::Winter => doc! {
             "candidate.jd": jd,
@@ -229,13 +229,6 @@ pub async fn load_unknown(
         if let Some(d) = detection_from(survey, &doc?) {
             detections.push(d);
         }
-    }
-    if *survey == Survey::Lsst {
-        detections.retain(|d| {
-            LSST_DEEP_FIELDS.iter().all(|&(ra, dec)| {
-                angular_separation_deg(d.ra, d.dec, ra, dec) > DEEP_FIELD_RADIUS_DEG
-            })
-        });
     }
     Ok(drop_repeats(detections))
 }

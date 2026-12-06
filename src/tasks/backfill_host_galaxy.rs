@@ -24,6 +24,7 @@ use crate::utils::{
     db::{index_cuts, merge_filters, shard_filters},
     enums::Survey,
     host::{self, HostGalaxyAssociation, HostGalaxyConfig, HostSummary, StoredHostCandidate},
+    spatial::get_opt_f64_from_doc,
 };
 use futures::{StreamExt, TryStreamExt};
 use mongodb::{
@@ -32,7 +33,7 @@ use mongodb::{
     Namespace,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use utoipa::ToSchema;
 
@@ -80,9 +81,15 @@ pub struct BackfillHostGalaxyParams {
     /// change to the association parameters.
     #[serde(default)]
     pub skip_existing: bool,
+    /// Only records with a Legacy row lacking r flux and `nobs_r`, re-read from its catalog first.
+    #[serde(default)]
+    pub refresh_without_r: bool,
     /// Report what would be written without writing it.
     #[serde(default)]
     pub dry_run: bool,
+    /// Only these records, rather than the whole collection.
+    #[serde(default)]
+    pub object_ids: Vec<String>,
 }
 
 impl BackfillHostGalaxyParams {
@@ -96,8 +103,16 @@ impl BackfillHostGalaxyParams {
         if self.scan_shards == 0 || self.scan_shards > MAX_PROCESSES {
             return Err(format!("scan_shards must be between 1 and {MAX_PROCESSES}"));
         }
-        if self.no_host_pass && self.skip_existing {
-            return Err("no_host_pass needs every record scanned, not skip_existing".to_string());
+        if self.no_host_pass && (self.skip_existing || !self.object_ids.is_empty()) {
+            return Err(
+                "no_host_pass needs every record scanned, not skip_existing or object_ids"
+                    .to_string(),
+            );
+        }
+        if self.no_host_pass && self.refresh_without_r {
+            return Err(
+                "no_host_pass needs every record scanned, not refresh_without_r".to_string(),
+            );
         }
         Ok(())
     }
@@ -175,6 +190,91 @@ fn failed(e: impl std::fmt::Display) -> super::TaskError {
     super::TaskError::Failed(e.to_string())
 }
 
+#[derive(Clone)]
+struct RowRefresh {
+    catalog: String,
+    collection: mongodb::Collection<Document>,
+    projection: Document,
+}
+
+fn without_r(row: &Document, star_types: &[String]) -> bool {
+    let star = row
+        .get_str("objtype")
+        .is_ok_and(|t| star_types.iter().any(|s| s.eq_ignore_ascii_case(t)));
+    !star
+        && !row.contains_key("nobs_r")
+        && !get_opt_f64_from_doc(row, "flux_r").is_some_and(|f| f > 0.0)
+}
+
+fn without_r_filter(catalog: &str, star_types: &[String]) -> Document {
+    doc! { format!("cross_matches.{catalog}"): { "$elemMatch": {
+        "nobs_r": { "$exists": false },
+        "flux_r": { "$not": { "$gt": 0 } },
+        "objtype": { "$nin": star_types.to_vec() },
+    } } }
+}
+
+async fn refresh_rows(
+    refreshes: &[RowRefresh],
+    star_types: &[String],
+    matches: &mut HashMap<String, Vec<Document>>,
+) -> Result<(Document, Vec<Bson>), mongodb::error::Error> {
+    let mut set = Document::new();
+    let mut array_filters = Vec::new();
+    for refresh in refreshes {
+        let Some(rows) = matches.get_mut(&refresh.catalog) else {
+            continue;
+        };
+        let ids: Vec<Bson> = rows
+            .iter()
+            .filter(|row| without_r(row, star_types))
+            .filter_map(|row| row.get("_id").cloned())
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let sources: HashMap<String, Document> = refresh
+            .collection
+            .find(doc! { "_id": { "$in": ids } })
+            .projection(refresh.projection.clone())
+            .await?
+            .try_collect::<Vec<Document>>()
+            .await?
+            .into_iter()
+            .filter_map(|mut source| Some((source.remove("_id")?.to_string(), source)))
+            .collect();
+        let mut assigned = HashSet::new();
+        for row in rows.iter_mut() {
+            let Some(id) = row.get("_id").cloned() else {
+                continue;
+            };
+            let Some(source) = sources.get(&id.to_string()) else {
+                continue;
+            };
+            let first = assigned.insert(id.to_string());
+            let k = array_filters.len();
+            let mut added = false;
+            for (name, value) in source {
+                if row.contains_key(name) {
+                    continue;
+                }
+                if first {
+                    set.insert(
+                        format!("cross_matches.{}.$[r{k}].{name}", refresh.catalog),
+                        value.clone(),
+                    );
+                }
+                row.insert(name.clone(), value.clone());
+                added = true;
+            }
+            if first && added {
+                array_filters.push(Bson::Document(doc! { format!("r{k}._id"): id }));
+            }
+        }
+    }
+    Ok((set, array_filters))
+}
+
 /// Warn when no sampled record carries a shape column, which produces a run
 /// that writes empty associations over the whole collection.
 ///
@@ -225,6 +325,7 @@ async fn worker(
     batch_size: usize,
     dry_run: bool,
     no_host_pass: bool,
+    refreshes: Vec<RowRefresh>,
 ) -> Result<(u64, u64, u64), super::TaskError> {
     let catalogs = [
         config.ned_catalog.as_str(),
@@ -264,7 +365,7 @@ async fn worker(
             );
             continue;
         };
-        let Some(matches) = galaxy_matches(record.remove("cross_matches"), &catalogs) else {
+        let Some(mut matches) = galaxy_matches(record.remove("cross_matches"), &catalogs) else {
             unreadable += 1;
             say(
                 ctx,
@@ -273,6 +374,10 @@ async fn worker(
             );
             continue;
         };
+        let (mut set, array_filters) =
+            refresh_rows(&refreshes, &config.star_type_values, &mut matches)
+                .await
+                .map_err(failed)?;
         let object_name = match &object_id {
             Bson::String(name) => name.clone(),
             other => other.to_string(),
@@ -292,7 +397,7 @@ async fn worker(
         else {
             continue;
         };
-        let changed = stored.as_ref() != Some(&association);
+        let changed = stored.as_ref() != Some(&association) || !set.is_empty();
         if !changed && association.best_host.is_none() {
             continue;
         }
@@ -315,13 +420,22 @@ async fn worker(
             }
         };
         if changed {
-            batch.push(WriteModel::UpdateOne(
+            set.insert("host_galaxy", value);
+            let update = if array_filters.is_empty() {
                 UpdateOneModel::builder()
                     .namespace(aux_ns.clone())
                     .filter(doc! { "_id": object_id.clone() })
-                    .update(doc! { "$set": { "host_galaxy": value } })
-                    .build(),
-            ));
+                    .update(doc! { "$set": set })
+                    .build()
+            } else {
+                UpdateOneModel::builder()
+                    .namespace(aux_ns.clone())
+                    .filter(doc! { "_id": object_id.clone() })
+                    .update(doc! { "$set": set })
+                    .array_filters(array_filters)
+                    .build()
+            };
+            batch.push(WriteModel::UpdateOne(update));
             pending_aux += 1;
         }
         let differs: Vec<Document> = alert_fields
@@ -497,6 +611,27 @@ pub async fn run(
         .get(&params.survey)
         .cloned()
         .unwrap_or_default();
+    let refreshes: Vec<RowRefresh> = if params.refresh_without_r {
+        xmatch_configs
+            .iter()
+            .filter(|xmatch| {
+                [&config.ls_dr10_catalog, &config.ls_dr9_catalog].contains(&&xmatch.catalog)
+            })
+            .map(|xmatch| RowRefresh {
+                catalog: xmatch.catalog.clone(),
+                collection: db.collection(xmatch.collection.as_deref().unwrap_or(&xmatch.catalog)),
+                projection: xmatch.projection.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if params.refresh_without_r && refreshes.is_empty() {
+        return Err(super::TaskError::InvalidParams(format!(
+            "neither {} nor {} is crossmatched for {}",
+            config.ls_dr10_catalog, config.ls_dr9_catalog, params.survey
+        )));
+    }
     let queue_capacity = params.processes * params.batch_size * QUEUE_MULTIPLIER;
     let (tx, rx) = async_channel::bounded::<Document>(queue_capacity);
 
@@ -515,6 +650,7 @@ pub async fn run(
             params.batch_size,
             params.dry_run,
             params.no_host_pass,
+            refreshes.clone(),
         )
     }));
     drop(rx);
@@ -530,11 +666,20 @@ pub async fn run(
         projection.insert(format!("cross_matches.{catalog}"), 1);
     }
 
-    let find_filter = if params.skip_existing {
+    let mut find_filter = if !params.object_ids.is_empty() {
+        doc! { "_id": { "$in": params.object_ids.clone() } }
+    } else if params.skip_existing {
         doc! { "host_galaxy": { "$exists": false } }
     } else {
         doc! {}
     };
+    if params.refresh_without_r {
+        let without_r: Vec<Document> = refreshes
+            .iter()
+            .map(|refresh| without_r_filter(&refresh.catalog, &config.star_type_values))
+            .collect();
+        find_filter.insert("$or", without_r);
+    }
 
     let shards = if params.scan_shards > 1 {
         ctx.info(format!(
@@ -625,15 +770,26 @@ pub async fn run(
                 catalog: None,
                 survey: Some(params.survey.to_string().to_lowercase()),
             },
-            // Recompute: the association is derived from the cross-matches
-            // already on the record, not fetched from anywhere.
-            Operation::Recompute,
+            if params.refresh_without_r {
+                Operation::Backfill
+            } else {
+                Operation::Recompute
+            },
             doc! {
-                "field": "host_galaxy",
+                "field": if params.refresh_without_r {
+                    let catalogs: Vec<String> = refreshes
+                        .iter()
+                        .map(|refresh| format!("cross_matches.{}", refresh.catalog))
+                        .collect();
+                    format!("{}, host_galaxy", catalogs.join(", "))
+                } else {
+                    "host_galaxy".to_string()
+                },
                 "scanned": fed as i64,
                 "written": total as i64,
                 "unreadable": unreadable as i64,
                 "skip_existing": params.skip_existing,
+                "refresh_without_r": params.refresh_without_r,
             },
         )
         .await;

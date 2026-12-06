@@ -23,6 +23,7 @@ async fn test_process_roman_alert() {
 
     let (candid, object_id, ra, dec, bytes_content) =
         AlertRandomizer::new_randomized(Survey::Roman).get().await;
+    let object_id = format!("ROMAN-{object_id}");
     let result = alert_worker.process_alert(&bytes_content).await;
     assert!(result.is_ok(), "{:?}", result);
     assert_eq!(result.unwrap(), ProcessAlertStatus::Added(candid));
@@ -145,6 +146,8 @@ async fn test_enrich_roman_alert() {
     assert_eq!(properties.get_bool("stationary").unwrap(), false);
     let photstats = properties.get_document("photstats").unwrap();
     assert!(photstats.get_document("f146").is_ok());
+    // Null unless the randomized position is in the Galactic plane with enough points.
+    assert!(alert.contains_key("microlensing_fit"));
 
     drop_alert_from_collections(candid, &Survey::Roman)
         .await
@@ -157,6 +160,7 @@ async fn test_filter_roman_alert() {
 
     let (candid, object_id, _ra, _dec, bytes_content) =
         AlertRandomizer::new_randomized(Survey::Roman).get().await;
+    let object_id = format!("ROMAN-{object_id}");
     let status = alert_worker.process_alert(&bytes_content).await.unwrap();
     assert_eq!(status, ProcessAlertStatus::Added(candid));
 

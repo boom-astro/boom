@@ -1,13 +1,14 @@
 import io
 import zipfile
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import responses
 
 from boompy.catalog.catalogs import scope
 
-#: Exact header line from Zenodo record 18894536 (`field_202.csv`).
+#: Exact column order from Zenodo record 20057104 (`field_249.parquet`).
 PUBLISHED_HEADER = (
     "_id,Gaia_EDR3___id,AllWISE___id,PS1_DR1___id,ra,dec,period,"
     "field,ccd,quad,filter,"
@@ -25,34 +26,31 @@ PUBLISHED_HEADER = (
     "sin_xgb,osarg_xgb,rrblz_xgb"
 )
 
+DEFAULTS = {
+    "ra": 25.5850811,
+    "dec": -29.602603,
+    "period": 0.04339247,
+    "field": 245.0,
+    "ccd": 10.0,
+    "quad": 1.0,
+    "filter": 1.0,
+}
+META = ("field", "ccd", "quad", "filter")
 
-def _csv_bytes(rows: list[dict[str, str]]) -> bytes:
-    header = PUBLISHED_HEADER.split(",")
-    buf = io.StringIO()
-    buf.write(PUBLISHED_HEADER + "\n")
-    for overrides in rows:
-        vals = []
-        for col in header:
-            if col in overrides:
-                vals.append(overrides[col])
-            elif col in scope.INT_COLUMNS:
-                vals.append("0")
-            elif col == "ra":
-                vals.append("25.5850811")
-            elif col == "dec":
-                vals.append("-29.602603")
-            elif col == "period":
-                vals.append("0.04339247")
-            elif col == "field":
-                vals.append("245.0")
-            elif col == "ccd":
-                vals.append("10.0")
-            elif col in ("quad", "filter"):
-                vals.append("1.0")
-            else:
-                vals.append("0.0")
-        buf.write(",".join(vals) + "\n")
-    return buf.getvalue().encode("utf-8")
+
+def _parquet_bytes(rows: list[dict], int_meta: bool = False) -> bytes:
+    columns = {}
+    for col in PUBLISHED_HEADER.split(","):
+        if col in scope.INT_COLUMNS:
+            typ, default = pa.int64(), 0
+        elif int_meta and col in META:
+            typ, default = pa.int64(), int(DEFAULTS[col])
+        else:
+            typ, default = pa.float64(), DEFAULTS.get(col, 0.0)
+        columns[col] = pa.array([r.get(col, default) for r in rows], type=typ)
+    buf = io.BytesIO()
+    pq.write_table(pa.table(columns), buf)
+    return buf.getvalue()
 
 
 def test_columns_match_the_published_header_exactly():
@@ -63,92 +61,70 @@ def test_columns_match_the_published_header_exactly():
 
 
 @responses.activate
-def test_list_chunks_selects_only_prediction_archives_in_order():
+def test_list_chunks_selects_only_field_archives_in_order():
     responses.add(
         responses.GET,
         scope.RECORD_URL,
         json={
             "files": [
-                {"key": "02_01_prediction_xgb_dnn_fields.zip", "size": 20},
+                {"key": "02_01_fields.zip", "size": 20},
                 {"key": "training_set.parquet", "size": 30},
                 {"key": "fields.json", "size": 10},
-                {"key": "trained_dnn_models.zip", "size": 40},
-                {"key": "01_00_prediction_xgb_dnn_fields.zip", "size": 15},
-                {"key": "../escape_prediction_xgb_dnn_fields.zip", "size": 5},
+                {"key": "trained_dnn_models_tf215.zip", "size": 40},
+                {"key": "01_00_fields.zip", "size": 15},
+                {"key": "../escape_fields.zip", "size": 5},
             ]
         },
     )
 
     chunks = scope.list_chunks()
-    assert [c.id for c in chunks] == [
-        "01_00_prediction_xgb_dnn_fields.zip",
-        "02_01_prediction_xgb_dnn_fields.zip",
-    ]
+    assert [c.id for c in chunks] == ["01_00_fields.zip", "02_01_fields.zip"]
 
 
 def test_fetch_chunk_rejects_invalid_chunk_ids(tmp_path):
     with pytest.raises(ValueError, match="invalid SCoPe chunk id"):
-        scope.fetch_chunk("../01_00_prediction_xgb_dnn_fields.zip", tmp_path)
+        scope.fetch_chunk("../01_00_fields.zip", tmp_path)
     with pytest.raises(ValueError, match="invalid SCoPe chunk id"):
         scope.fetch_chunk("training_set.parquet", tmp_path)
 
 
 @responses.activate
-def test_fetch_chunk_streams_zips_skips_macos_and_dedups_fields(tmp_path):
-    chunk_id = "03_02_prediction_xgb_dnn_fields.zip"
+def test_fetch_chunk_converts_fields_and_drops_partial_rows(tmp_path):
+    chunk_id = "03_02_fields.zip"
     archive = tmp_path / chunk_id
+    folder = "Users/danielwarshofsky/Zenodo/03_02_fields/"
 
-    row_float_meta = _csv_bytes(
+    float_meta = _parquet_bytes(
         [
             {
-                "_id": "10245001000003",
-                "Gaia_EDR3___id": "5023215495374808192",
-                "vnv_dnn": "0.93",
-                "vnv_xgb": "0.87",
-                "field": "245.0",
-                "ccd": "10.0",
-                "quad": "1.0",
-                "filter": "2.0",
+                "_id": 10245001000003,
+                "Gaia_EDR3___id": 5023215495374808192,
+                "vnv_dnn": 0.93,
+                "vnv_xgb": 0.87,
+                "filter": 2.0,
             },
-            {
-                "_id": "10245001000004",
-                "period": "",
-                "field": "",
-                "vnv_xgb": "",
-            },
+            {"_id": 10245001000004, "period": None, "field": None},
+            {"_id": 10245001000005, "vnv_xgb": None},
         ]
     )
-    row_int_meta = _csv_bytes(
+    int_meta = _parquet_bytes(
         [
             {
-                "_id": "10295001000000",
-                "field": "295",
-                "ccd": "3",
-                "quad": "4",
-                "filter": "3",
-                "eb_dnn": "0.65",
+                "_id": 10295001000000,
+                "field": 295,
+                "ccd": 3,
+                "quad": 4,
+                "filter": 3,
+                "eb_dnn": 0.65,
             }
-        ]
+        ],
+        int_meta=True,
     )
 
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("03_02_prediction_xgb_dnn_fields/", "")
-        zf.writestr(
-            "03_02_prediction_xgb_dnn_fields/._field_245.csv", b"mac-junk"
-        )
-        zf.writestr(
-            "__MACOSX/03_02_prediction_xgb_dnn_fields/field_245.csv", b"junk"
-        )
-        zf.writestr(
-            "03_02_prediction_xgb_dnn_fields/field_245.csv", row_float_meta
-        )
-        # Duplicate under the typo directory present in the published 03_02 zip.
-        zf.writestr(
-            "03_20_prediction_xgb_dnn_fields/field_245.csv", row_float_meta
-        )
-        zf.writestr(
-            "03_02_prediction_xgb_dnn_fields/field_295.csv", row_int_meta
-        )
+        zf.writestr(folder, "")
+        zf.writestr(folder + "field_245.parquet", float_meta)
+        zf.writestr(folder + "field_295.parquet", int_meta)
 
     body = archive.read_bytes()
     url = f"{scope.RECORD_URL}/files/{chunk_id}/content"
@@ -164,19 +140,17 @@ def test_fetch_chunk_streams_zips_skips_macos_and_dedups_fields(tmp_path):
         "field_245.parquet",
         "field_295.parquet",
     ]
-    # The downloaded zip must be deleted once converted.
     assert sorted(p.name for p in dl.iterdir()) == [
         "field_245.parquet",
         "field_295.parquet",
     ]
 
     t245 = pq.read_table(outputs[0])
-    assert t245.num_rows == 2
-    assert set(t245.schema.names) == set(scope.COLUMNS)
+    assert t245.schema.names == list(scope.COLUMNS)
     assert t245.column("_id").to_pylist() == [10245001000003, 10245001000004]
     assert t245.column("Gaia_EDR3___id")[0].as_py() == 5023215495374808192
     assert t245.column("vnv_dnn")[0].as_py() == pytest.approx(0.93)
-    assert t245.column("vnv_xgb").to_pylist() == [pytest.approx(0.87), None]
+    assert t245.column("vnv_xgb")[0].as_py() == pytest.approx(0.87)
     assert t245.column("period")[1].as_py() is None
     assert t245.column("field").to_pylist() == [245.0, None]
 

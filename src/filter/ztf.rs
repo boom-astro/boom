@@ -6,16 +6,15 @@ use crate::alert::ZtfCandidate;
 use crate::conf::AppConfig;
 use crate::enrichment::{
     create_ztf_alert_pipeline, deserialize_ztf_alert_lightcurve, deserialize_ztf_forced_lightcurve,
-    fetch_alerts, LsstMatch, ZtfAlertClassifications, ZtfMatch, ZtfPhotometry,
+    fetch_alerts, ZtfAlertClassifications, ZtfMatch, ZtfPhotometry,
 };
 use crate::filter::{
-    add_decam_survey_match, aux_lookup, build_decam_aux_data, build_loaded_filters,
-    build_lsst_aux_data, decam_survey_match, insert_decam_aux_pipeline_if_needed,
-    insert_lsst_aux_pipeline_if_needed, lsst_survey_match, parse_programid_candid_tuple,
-    record_filter_result, run_filters, update_aliases_index_multiple, uses_field_in_filter,
-    validate_filter_pipeline, watchlist_projections, without_track_filters, Alert, AlertHostGalaxy,
-    Classification, DecamMatch, Filter, FilterError, FilterResults, FilterWorker,
-    FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatch, SurveyMatches,
+    add_survey_matches, aux_lookup, build_decam_aux_data, build_loaded_filters,
+    build_lsst_aux_data, insert_decam_aux_pipeline_if_needed, insert_lsst_aux_pipeline_if_needed,
+    parse_programid_candid_tuple, record_filter_result, run_filters, update_aliases_index_multiple,
+    uses_field_in_filter, validate_filter_pipeline, watchlist_projections, without_track_filters,
+    Alert, AlertHostGalaxy, Classification, FetchedSurveyMatches, Filter, FilterError,
+    FilterResults, FilterWorker, FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatch,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
@@ -193,14 +192,6 @@ pub fn ztf_survey_match(ztf_match: &ZtfMatch) -> SurveyMatch {
     }
 }
 
-/// LSST and DECam objects matched to a ZTF alert, with their photometry.
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
-pub struct ZtfOutputSurveyMatches {
-    pub lsst: Option<LsstMatch>,
-    #[serde(default)]
-    pub decam: Option<DecamMatch>,
-}
-
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct ZtfAlertEnriched {
     #[serde(rename = "_id")]
@@ -215,14 +206,17 @@ pub struct ZtfAlertEnriched {
     pub prv_nondetections: Vec<ZtfPhotometry>,
     #[serde(deserialize_with = "deserialize_ztf_forced_lightcurve")]
     pub fp_hists: Vec<ZtfPhotometry>,
-    pub survey_matches: Option<ZtfOutputSurveyMatches>,
+    pub survey_matches: Option<FetchedSurveyMatches>,
     #[serde(default)]
     pub host_galaxy: Option<HostGalaxyAssociation>,
 }
 
 pub fn ztf_results_pipeline() -> Vec<Document> {
     let mut pipeline = create_ztf_alert_pipeline(true);
-    add_decam_survey_match(&mut pipeline);
+    add_survey_matches(
+        &mut pipeline,
+        &[Survey::Decam, Survey::Winter, Survey::Askap, Survey::Roman],
+    );
     pipeline
 }
 
@@ -403,17 +397,11 @@ pub async fn build_ztf_alerts(
         photometry.retain(Photometry::is_finite);
         photometry.sort_by(|a, b| a.jd.partial_cmp(&b.jd).unwrap());
 
-        let mut survey_matches = SurveyMatches {
-            ztf: None,
-            lsst: None,
-            decam: None,
-        };
-        if let Some(lsst_match) = alert.survey_matches.as_ref().and_then(|m| m.lsst.as_ref()) {
-            survey_matches.lsst = Some(lsst_survey_match(lsst_match));
-        }
-        if let Some(decam_match) = alert.survey_matches.as_ref().and_then(|m| m.decam.as_ref()) {
-            survey_matches.decam = Some(decam_survey_match(decam_match));
-        }
+        let survey_matches = alert
+            .survey_matches
+            .as_ref()
+            .map(FetchedSurveyMatches::to_survey_matches)
+            .unwrap_or_default();
 
         let cutouts = candid_to_cutouts
             .remove(&candid)

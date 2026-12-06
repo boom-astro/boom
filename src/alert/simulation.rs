@@ -1,15 +1,12 @@
-use super::base::{nearest_match, AlertError, TimeSeries};
-use super::decam::{
-    self, DecamAlert, DecamAliases, DecamCandidate, DecamObject, DECAM_LSST_XMATCH_RADIUS,
-    DECAM_ZTF_XMATCH_RADIUS,
-};
+use super::base::{nearest_match, xmatch_radius, AlertError, TimeSeries};
+use super::decam::{self, DecamAlert, DecamAliases, DecamCandidate, DecamObject};
 use super::lsst::{
     self, DiaForcedSource, DiaSource, LsstAlert, LsstAliases, LsstCandidate, LsstForcedPhot,
-    LsstObject, LsstPrvCandidate, LSST_DECAM_XMATCH_RADIUS, LSST_ZTF_XMATCH_RADIUS,
+    LsstObject, LsstPrvCandidate,
 };
 use super::ztf::{
     self, Candidate, FpHist, PrvCandidate, ZtfAlert, ZtfAliases, ZtfCandidate, ZtfForcedPhot,
-    ZtfObject, ZtfPrvCandidate, ZTF_DECAM_XMATCH_RADIUS, ZTF_LSST_XMATCH_RADIUS,
+    ZtfObject, ZtfPrvCandidate,
 };
 use crate::{
     api::catalogs::WATCHLIST_PREFIX,
@@ -151,24 +148,15 @@ pub async fn simulated_surroundings(
     )
     .await;
 
-    let (ztf_radius, lsst_radius, decam_radius) = match survey {
-        Survey::Ztf => (
-            None,
-            Some(ZTF_LSST_XMATCH_RADIUS),
-            Some(ZTF_DECAM_XMATCH_RADIUS),
-        ),
-        Survey::Lsst => (
-            Some(LSST_ZTF_XMATCH_RADIUS),
-            None,
-            Some(LSST_DECAM_XMATCH_RADIUS),
-        ),
-        Survey::Decam => (
-            Some(DECAM_ZTF_XMATCH_RADIUS),
-            Some(DECAM_LSST_XMATCH_RADIUS),
-            None,
-        ),
-        _ => (None, None, None),
+    let radius = |other: Survey| {
+        (matches!(survey, Survey::Ztf | Survey::Lsst | Survey::Decam) && *survey != other)
+            .then(|| xmatch_radius(survey, &other))
     };
+    let (ztf_radius, lsst_radius, decam_radius) = (
+        radius(Survey::Ztf),
+        radius(Survey::Lsst),
+        radius(Survey::Decam),
+    );
     Ok(SimulatedSurroundings {
         cross_matches,
         host_galaxy,
@@ -428,6 +416,7 @@ fn simulated_lsst_object(
         aliases: Some(LsstAliases {
             ztf: surroundings.ztf.clone(),
             decam: surroundings.decam.clone(),
+            ..Default::default()
         }),
         coordinates,
         created_at: now,
@@ -598,6 +587,7 @@ fn simulated_ztf_object(
         aliases: Some(ZtfAliases {
             lsst: surroundings.lsst.clone(),
             decam: surroundings.decam.clone(),
+            ..Default::default()
         }),
         coordinates,
         created_at: now,
@@ -691,6 +681,7 @@ fn simulated_decam_object(
         aliases: Some(DecamAliases {
             ztf: surroundings.ztf.clone(),
             lsst: surroundings.lsst.clone(),
+            ..Default::default()
         }),
         coordinates,
         created_at: now,

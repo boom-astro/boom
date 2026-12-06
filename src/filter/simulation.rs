@@ -116,7 +116,7 @@ fn enrich(survey: &Survey, document: Document) -> Result<Option<Document>, Simul
         Survey::Lsst => {
             let alert: LsstAlertForEnrichment = from_document(document)?;
             Ok(Some(
-                doc! { "properties": mongify(&lsst_alert_properties(&alert)) },
+                doc! { "properties": mongify(&lsst_alert_properties(&alert, None)) },
             ))
         }
         Survey::Ztf => {

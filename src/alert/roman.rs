@@ -2,17 +2,19 @@ use std::collections::HashMap;
 
 use crate::{
     alert::{
+        askap,
         base::{
-            AlertError, AlertWorker, AlertWorkerError, LightcurveJdOnly, ProcessAlertStatus,
-            SchemaCache,
+            find_survey_matches, mean_position, AlertError, AlertWorker, AlertWorkerError,
+            LightcurveJdOnly, ProcessAlertStatus, SchemaCache,
         },
-        lsst, ztf, TimeSeries,
+        decam, lsst, winter, ztf, TimeSeries,
     },
     conf::{self, AppConfig},
     utils::{
         cutouts::CutoutStorage,
         db::{mongify_vec, update_timeseries_op},
         enums::Survey,
+        host::{self, HostGalaxyAssociation, HostGalaxyConfig},
         lightcurves::{flux2mag, fluxerr2diffmaglim, Band, ROMAN_ZP_AB_NJY, SNT},
         o11y::logging::as_error,
         spatial::{xmatch, Coordinates},
@@ -22,7 +24,7 @@ use apache_avro_derive::AvroSchema;
 use apache_avro_macros::serdavro;
 use constcat::concat;
 use flare::Time;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_with::{serde_as, skip_serializing_none};
 use tracing::{debug, error, instrument, warn};
@@ -30,15 +32,10 @@ use utoipa::ToSchema;
 
 pub const STREAM_NAME: &str = "ROMAN";
 pub const ROMAN_DEC_RANGE: (f64, f64) = (-90.0, 90.0);
-/// One WFI pixel.
-pub const ROMAN_POSITION_UNCERTAINTY: f64 = 0.11; // arcsec
 pub const ALERT_COLLECTION: &str = concat!(STREAM_NAME, "_alerts");
 pub const ALERT_AUX_COLLECTION: &str = concat!(STREAM_NAME, "_alerts_aux");
 
-pub const ROMAN_ZTF_XMATCH_RADIUS: f64 =
-    (ROMAN_POSITION_UNCERTAINTY.max(ztf::ZTF_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ROMAN_LSST_XMATCH_RADIUS: f64 =
-    (ROMAN_POSITION_UNCERTAINTY.max(lsst::LSST_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
+const OBJECT_ID_PREFIX: &str = concat!(STREAM_NAME, "-");
 
 /// A single-epoch detection on a Roman difference image.
 #[serde_as]
@@ -225,10 +222,10 @@ pub struct RomanDiaSource {
 }
 
 impl RomanDiaSource {
-    /// `objectId` used throughout the pipeline: the stringified diaObjectId.
+    /// `objectId` used throughout the pipeline: `ROMAN-` + diaObjectId, since bare integers read as LSST ids.
     fn object_id(&self) -> Result<String, AlertError> {
         match self.dia_object_id {
-            Some(id) => Ok(id.to_string()),
+            Some(id) => Ok(format!("{OBJECT_ID_PREFIX}{id}")),
             None => Err(AlertError::MissingObjectId),
         }
     }
@@ -582,10 +579,16 @@ where
 #[serdavro]
 #[derive(Debug, Deserialize, Serialize, ToSchema, Default)]
 pub struct RomanAliases {
-    #[serde(rename = "ZTF")]
+    #[serde(rename = "ZTF", default)]
     pub ztf: Vec<String>,
-    #[serde(rename = "LSST")]
+    #[serde(rename = "LSST", default)]
     pub lsst: Vec<String>,
+    #[serde(rename = "DECAM", default)]
+    pub decam: Vec<String>,
+    #[serde(rename = "WINTER", default)]
+    pub winter: Vec<String>,
+    #[serde(rename = "ASKAP", default)]
+    pub askap: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -596,6 +599,8 @@ pub struct RomanObject {
     pub fp_hists: Vec<RomanForcedPhot>,
     pub is_sso: bool,
     pub cross_matches: Option<HashMap<String, Vec<Document>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_galaxy: Option<HostGalaxyAssociation>,
     pub aliases: Option<RomanAliases>,
     pub coordinates: Coordinates,
     pub created_at: f64,
@@ -621,11 +626,14 @@ struct AlertAuxForUpdate {
     pub prv_candidates: Vec<LightcurveJdOnly>,
     #[serde(default)]
     pub fp_hists: Vec<LightcurveJdOnly>,
+    #[serde(default)]
+    pub aliases: Option<Bson>,
     pub version: Option<i32>,
 }
 
 pub struct RomanAlertWorker {
     xmatch_configs: Vec<conf::CatalogXmatchConfig>,
+    host_galaxy_config: HostGalaxyConfig,
     db: mongodb::Database,
     alert_collection: mongodb::Collection<RomanAlert>,
     alert_aux_collection: mongodb::Collection<RomanObject>,
@@ -633,36 +641,74 @@ pub struct RomanAlertWorker {
     alert_aux_collection_update: mongodb::Collection<AlertAuxForUpdate>,
     ztf_alert_aux_collection: mongodb::Collection<Document>,
     lsst_alert_aux_collection: mongodb::Collection<Document>,
+    decam_alert_aux_collection: mongodb::Collection<Document>,
+    winter_alert_aux_collection: mongodb::Collection<Document>,
+    askap_alert_aux_collection: mongodb::Collection<Document>,
     schema_cache: SchemaCache,
 }
 
 impl RomanAlertWorker {
-    #[instrument(skip(self), err)]
-    async fn get_survey_matches(&self, ra: f64, dec: f64) -> Result<RomanAliases, AlertError> {
-        let ztf_matches = self
-            .get_matches(
-                ra,
-                dec,
-                ztf::ZTF_DEC_RANGE,
-                ROMAN_ZTF_XMATCH_RADIUS,
-                &self.ztf_alert_aux_collection,
-            )
-            .await?;
+    async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> RomanAliases {
+        let [ztf, lsst, decam, winter, askap] = find_survey_matches(
+            &Survey::Roman,
+            ra,
+            dec,
+            known,
+            [
+                (Survey::Ztf, &self.ztf_alert_aux_collection),
+                (Survey::Lsst, &self.lsst_alert_aux_collection),
+                (Survey::Decam, &self.decam_alert_aux_collection),
+                (Survey::Winter, &self.winter_alert_aux_collection),
+                (Survey::Askap, &self.askap_alert_aux_collection),
+            ],
+        )
+        .await;
+        RomanAliases {
+            ztf,
+            lsst,
+            decam,
+            winter,
+            askap,
+        }
+    }
 
-        let lsst_matches = self
-            .get_matches(
-                ra,
-                dec,
-                lsst::LSST_DEC_RANGE,
-                ROMAN_LSST_XMATCH_RADIUS,
-                &self.lsst_alert_aux_collection,
-            )
-            .await?;
-
-        Ok(RomanAliases {
-            ztf: ztf_matches,
-            lsst: lsst_matches,
-        })
+    async fn link_roman_counterparts(
+        &self,
+        object_id: &str,
+        aliases: &RomanAliases,
+    ) -> Result<(), AlertError> {
+        self.link_counterparts(
+            object_id,
+            &Survey::Roman,
+            [
+                (
+                    aliases.ztf.as_slice(),
+                    &self.ztf_alert_aux_collection,
+                    Survey::Ztf,
+                ),
+                (
+                    aliases.lsst.as_slice(),
+                    &self.lsst_alert_aux_collection,
+                    Survey::Lsst,
+                ),
+                (
+                    aliases.decam.as_slice(),
+                    &self.decam_alert_aux_collection,
+                    Survey::Decam,
+                ),
+                (
+                    aliases.winter.as_slice(),
+                    &self.winter_alert_aux_collection,
+                    Survey::Winter,
+                ),
+                (
+                    aliases.askap.as_slice(),
+                    &self.askap_alert_aux_collection,
+                    Survey::Askap,
+                ),
+            ],
+        )
+        .await
     }
 
     async fn get_existing_aux(
@@ -672,7 +718,9 @@ impl RomanAlertWorker {
         let result = self
             .alert_aux_collection_update
             .find_one(doc! { "_id": object_id })
-            .projection(doc! { "prv_candidates.jd": 1, "fp_hists.jd": 1, "version": 1 })
+            .projection(
+                doc! { "prv_candidates.jd": 1, "fp_hists.jd": 1, "version": 1, "aliases": 1 },
+            )
             .await
             .inspect_err(as_error!())?;
         Ok(result)
@@ -809,8 +857,18 @@ impl AlertWorker for RomanAlertWorker {
         let lsst_alert_aux_collection: mongodb::Collection<Document> =
             db.collection(&lsst::ALERT_AUX_COLLECTION);
 
+        let decam_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&decam::ALERT_AUX_COLLECTION);
+
+        let winter_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&winter::ALERT_AUX_COLLECTION);
+
+        let askap_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&askap::ALERT_AUX_COLLECTION);
+
         let worker = RomanAlertWorker {
             xmatch_configs,
+            host_galaxy_config: config.host_galaxy.clone(),
             db,
             alert_collection,
             alert_aux_collection,
@@ -818,6 +876,9 @@ impl AlertWorker for RomanAlertWorker {
             alert_aux_collection_update,
             ztf_alert_aux_collection,
             lsst_alert_aux_collection,
+            decam_alert_aux_collection,
+            winter_alert_aux_collection,
+            askap_alert_aux_collection,
             schema_cache: SchemaCache::default(),
         };
         Ok(worker)
@@ -873,13 +934,30 @@ impl AlertWorker for RomanAlertWorker {
             return Ok(ProcessAlertStatus::Exists(candid));
         }
 
-        let survey_matches = Some(
-            self.get_survey_matches(ra, dec)
-                .await
-                .inspect_err(as_error!())?,
-        );
-
         let existing_alert_aux = self.get_existing_aux(&object_id).await?;
+
+        let (match_ra, match_dec) = mean_position(
+            prv_candidates
+                .iter()
+                .map(|p| (p.dia_source.ra, p.dia_source.dec)),
+        )
+        .unwrap_or((ra, dec));
+        let survey_matches = Some(
+            self.get_survey_matches(
+                match_ra,
+                match_dec,
+                existing_alert_aux
+                    .as_ref()
+                    .and_then(|aux| aux.aliases.as_ref())
+                    .filter(|_| !is_sso),
+            )
+            .await,
+        );
+        if let Some(aliases) = survey_matches.as_ref().filter(|_| !is_sso) {
+            self.link_roman_counterparts(&object_id, aliases)
+                .await
+                .inspect_err(as_error!())?;
+        }
 
         if let Some(existing) = existing_alert_aux {
             self.update_aux(
@@ -902,12 +980,24 @@ impl AlertWorker for RomanAlertWorker {
                 &self.db,
             )
             .await?;
+            let host_galaxy = host::associate_with_photometry(
+                ra,
+                dec,
+                &xmatches,
+                &self.host_galaxy_config,
+                &self.xmatch_configs,
+                &Survey::Roman,
+                &object_id,
+                &self.db,
+            )
+            .await;
             let obj = RomanObject {
                 object_id: object_id.clone(),
                 prv_candidates,
                 fp_hists,
                 is_sso,
                 cross_matches: Some(xmatches),
+                host_galaxy,
                 aliases: survey_matches,
                 coordinates: Coordinates::new(ra, dec),
                 created_at: now,
@@ -992,7 +1082,7 @@ mod tests {
             AlertRandomizer::new_randomized(Survey::Roman).get().await;
         let status = worker.process_alert(&bytes_content).await.unwrap();
         assert_eq!(status, ProcessAlertStatus::Added(candid));
-        (candid, object_id, bytes_content)
+        (candid, format!("ROMAN-{object_id}"), bytes_content)
     }
 
     async fn load_aux(worker: &RomanAlertWorker, object_id: &str) -> AlertAuxForUpdate {
@@ -1132,6 +1222,7 @@ mod tests {
 
         let (candid, object_id, ra, dec, bytes_content) =
             AlertRandomizer::new_randomized(Survey::Roman).get().await;
+        let object_id = format!("ROMAN-{object_id}");
         let alert: Result<RomanRawAvroAlert, _> =
             schema_cache.alert_from_avro_bytes(&bytes_content);
         assert!(alert.is_ok(), "{:?}", alert.err());

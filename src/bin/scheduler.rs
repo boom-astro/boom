@@ -127,14 +127,16 @@ async fn refresh_mpc_orbits_if_due(db: &Database) {
     }
 
     // No progress bar: this output is a log, not a terminal.
-    match mpcorb::refresh_orbits(Some(db), mpcorb::DEFAULT_MPCORB_URL, 10_000, now, false).await {
+    match mpcorb::refresh_orbits(db, None, 10_000, now, false, false).await {
         Ok(report) => {
             for sample in &report.rejected_samples {
                 warn!("rejected record-shaped line: {}", sample);
             }
             info!(
                 orbits = report.parsed,
+                comets = report.comets,
                 skipped = report.skipped,
+                source = report.source.as_str(),
                 "MPC_orbits refreshed"
             );
             record_mpc_orbits_state(Some(0.0), Some(report.parsed));
@@ -175,14 +177,60 @@ async fn keep_live_epoch(db: &Database, refreshed: bool) {
             return;
         }
     };
-    let (epoch, orbits) = match current {
-        Some(epoch) => match mpcorb::stale_orbits(db, orbits, epoch).await {
-            Ok(stale) => (epoch, stale),
+    let (live, past) = match (
+        mpcorb::stored_epochs(db, 0.0, f64::MAX, true).await,
+        mpcorb::stored_epochs(db, 0.0, f64::MAX, false).await,
+    ) {
+        (Ok(live), Ok(past)) => (live, past),
+        (Err(error), _) | (_, Err(error)) => {
+            log_error!(WARN, error, "could not list the propagation epochs");
+            return;
+        }
+    };
+    let reference = current.or_else(|| live.iter().chain(&past).copied().max_by(f64::total_cmp));
+    let changed = match reference {
+        Some(epoch) => match mpcorb::stale_orbits(db, &orbits, epoch).await {
+            Ok(stale) => stale,
             Err(error) => {
-                log_error!(WARN, error, "could not read the live propagation epoch");
+                log_error!(WARN, error, "could not read the latest propagation epoch");
                 return;
             }
         },
+        None => Vec::new(),
+    };
+    let older_live: Vec<f64> = live
+        .into_iter()
+        .filter(|&e| Some(e) != current && e > now_jd - LIVE_EPOCH_KEEP_DAYS)
+        .collect();
+    for (epochs, is_live) in [(past, false), (older_live, true)] {
+        if epochs.is_empty() || changed.is_empty() {
+            continue;
+        }
+        info!(
+            epochs = epochs.len(),
+            orbits = changed.len(),
+            "propagating changed orbits to the stored epochs"
+        );
+        if let Err(error) = mpcorb::propagate_to_epochs(
+            db,
+            &changed,
+            &epochs,
+            is_live,
+            LIVE_EPOCH_THREADS,
+            |_, _| async { true },
+        )
+        .await
+        {
+            log_error!(
+                WARN,
+                error,
+                "N-body propagation to the stored epochs failed"
+            );
+            return;
+        }
+    }
+    let (epoch, orbits) = match current {
+        Some(epoch) => (epoch, changed),
         None => ((now_jd + LIVE_EPOCH_LEAD_DAYS).floor() + 0.5, orbits),
     };
     info!(

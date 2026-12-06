@@ -204,11 +204,7 @@ pub async fn build_argus_alerts(
             cutout_science,
             cutout_template,
             cutout_difference,
-            survey_matches: SurveyMatches {
-                ztf: None,
-                lsst: None,
-                decam: None,
-            },
+            survey_matches: SurveyMatches::default(),
             host_galaxy: alert
                 .host_galaxy
                 .as_ref()

@@ -1,3 +1,4 @@
+use crate::alert::{askap, decam, lsst, roman, winter, ztf};
 use crate::conf::AppConfig;
 use crate::utils::cutouts::AlertCutout;
 use crate::utils::enums::Survey;
@@ -25,9 +26,9 @@ use std::collections::HashSet;
 use std::{collections::HashMap, fmt::Debug, future::Future, io::Read, sync::LazyLock};
 
 use apache_avro::{from_avro_datum, from_value, Schema};
-use futures::future::join_all;
+use futures::{future::join_all, TryStreamExt};
 use mongodb::{
-    bson::{doc, Document},
+    bson::{doc, Bson, Document},
     Collection,
 };
 use opentelemetry::{
@@ -645,6 +646,172 @@ fn to_bits_normalized(jd: f64) -> u64 {
     bits
 }
 
+pub const XMATCH_SURVEYS: [Survey; 6] = [
+    Survey::Ztf,
+    Survey::Lsst,
+    Survey::Decam,
+    Survey::Winter,
+    Survey::Askap,
+    Survey::Roman,
+];
+
+const MAX_SURVEY_MATCHES: usize = 10;
+
+/// Matching radius in radians, from the separations measured between each pair of surveys.
+pub fn xmatch_radius(survey: &Survey, other: &Survey) -> f64 {
+    let scale = |s: &Survey| -> f64 {
+        match s {
+            Survey::Askap => 3.0,
+            Survey::Decam | Survey::Winter => 2.0,
+            _ => 1.0,
+        }
+    };
+    (scale(survey).max(scale(other)) / 3600.0).to_radians()
+}
+
+pub fn mean_position(positions: impl IntoIterator<Item = (f64, f64)>) -> Option<(f64, f64)> {
+    let (mut x, mut y, mut z) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (ra, dec) in positions {
+        let (ra, dec) = (ra.to_radians(), dec.to_radians());
+        x += dec.cos() * ra.cos();
+        y += dec.cos() * ra.sin();
+        z += dec.sin();
+    }
+    let norm = (x * x + y * y + z * z).sqrt();
+    (norm > 0.0).then(|| {
+        (
+            y.atan2(x).to_degrees().rem_euclid(360.0),
+            (z / norm).asin().to_degrees(),
+        )
+    })
+}
+
+fn xmatch_dec_range(survey: &Survey) -> (f64, f64) {
+    match survey {
+        Survey::Ztf => ztf::ZTF_DEC_RANGE,
+        Survey::Lsst => lsst::LSST_DEC_RANGE,
+        Survey::Decam => decam::DECAM_DEC_RANGE,
+        Survey::Winter => winter::WINTER_DEC_RANGE,
+        Survey::Askap => askap::ASKAP_DEC_RANGE,
+        Survey::Roman => roman::ROMAN_DEC_RANGE,
+        _ => (-90.0, 90.0),
+    }
+}
+
+async fn objects_within(
+    ra: f64,
+    dec: f64,
+    target: &Survey,
+    radius_rad: f64,
+    collection: &Collection<Document>,
+) -> Vec<Document> {
+    let (min_dec, max_dec) = xmatch_dec_range(target);
+    if !(dec >= min_dec && dec <= max_dec) {
+        return Vec::new();
+    }
+    let cursor = collection
+        .find(doc! {
+            "coordinates.radec_geojson": {
+                "$nearSphere": [ra - 180.0, dec],
+                "$maxDistance": radius_rad,
+            },
+        })
+        .projection(doc! { "aliases": 1 })
+        .limit(MAX_SURVEY_MATCHES as i64)
+        .await;
+    let found: Result<Vec<Document>, _> = match cursor {
+        Ok(cursor) => cursor.try_collect().await,
+        Err(e) => Err(e),
+    };
+    match found {
+        Ok(docs) => docs,
+        Err(e) => {
+            error!("Error cross-matching with {}: {}", collection.name(), e);
+            Vec::new()
+        }
+    }
+}
+
+fn add_aliases(ids: &mut Vec<String>, aliases: &Document, survey: &Survey) {
+    let Ok(known) = aliases.get_array(survey.as_str()) else {
+        return;
+    };
+    for id in known.iter().filter_map(Bson::as_str) {
+        if !ids.iter().any(|i| i == id) {
+            ids.push(id.to_string());
+        }
+    }
+}
+
+fn stored_aliases(key: &str) -> Bson {
+    Bson::Document(doc! { "$ifNull": [format!("$aliases.{}", key), []] })
+}
+
+fn aliases_union(first: &Bson, then: &Bson) -> Document {
+    doc! { "$slice": [{ "$concatArrays": [first, { "$filter": {
+        "input": then,
+        "cond": { "$not": [{ "$in": ["$$this", first] }] },
+    } }] }, MAX_SURVEY_MATCHES as i64] }
+}
+
+fn merge_with_stored_aliases(merged: Document, otherwise: Document) -> Document {
+    doc! { "$cond": [
+        { "$eq": [{ "$type": "$aliases" }, "object"] },
+        { "$mergeObjects": ["$aliases", merged] },
+        otherwise,
+    ] }
+}
+
+fn aliases_over_stored(aliases: &Document) -> Document {
+    let mut merged = Document::new();
+    let mut literal = Document::new();
+    for (key, ids) in aliases {
+        let ids = Bson::Document(doc! { "$literal": ids });
+        merged.insert(key, aliases_union(&ids, &stored_aliases(key)));
+        literal.insert(key, ids);
+    }
+    merge_with_stored_aliases(merged, literal)
+}
+
+/// Nearest first, then objects linked through them, then previously known aliases.
+#[instrument(skip_all, fields(survey = %survey))]
+pub async fn find_survey_matches(
+    survey: &Survey,
+    ra: f64,
+    dec: f64,
+    known: Option<&Bson>,
+    targets: [(Survey, &Collection<Document>); 5],
+) -> [Vec<String>; 5] {
+    let found = join_all(targets.iter().map(|(target, collection)| {
+        objects_within(ra, dec, target, xmatch_radius(survey, target), collection)
+    }))
+    .await;
+    let mut matches: [Vec<String>; 5] = Default::default();
+    for (ids, docs) in matches.iter_mut().zip(&found) {
+        ids.extend(
+            docs.iter()
+                .filter_map(|d| d.get_str("_id").ok().map(String::from)),
+        );
+    }
+    let linked = found
+        .iter()
+        .flatten()
+        .filter_map(|d| d.get_document("aliases").ok());
+    let known = match known {
+        Some(Bson::Document(known)) => Some(known),
+        _ => None,
+    };
+    for aliases in linked.chain(known) {
+        for (ids, (target, _)) in matches.iter_mut().zip(&targets) {
+            add_aliases(ids, aliases, target);
+        }
+    }
+    for ids in matches.iter_mut() {
+        ids.truncate(MAX_SURVEY_MATCHES);
+    }
+    matches
+}
+
 pub async fn nearest_match(
     ra: f64,
     dec: f64,
@@ -1179,27 +1346,42 @@ pub trait AlertWorker {
         nearest_match(ra, dec, dec_range, radius_rad, collection).await
     }
 
-    #[instrument(skip(self, collection), fields(xmatch_survey = collection.name()), err)]
-    async fn link_counterpart(
+    #[instrument(skip_all, err)]
+    async fn link_counterparts(
         &self,
-        collection: &Collection<Document>,
-        id: &str,
         object_id: &str,
-        survey: &str,
-        other_survey: &str,
+        survey: &Survey,
+        counterparts: [(&[String], &Collection<Document>, Survey); 5],
     ) -> Result<(), AlertError> {
-        let alias = doc! { "$literal": [object_id] };
-        let unlinked = format!("aliases.{}.0", survey);
-        collection
-            .update_one(
-                doc! { "_id": id, unlinked: { "$exists": false } },
-                vec![doc! { "$set": { "aliases": { "$cond": [
-                    { "$eq": [{ "$type": "$aliases" }, "object"] },
-                    { "$mergeObjects": ["$aliases", { survey: &alias }] },
-                    { other_survey: [], survey: &alias },
-                ] } } }],
-            )
-            .await?;
+        let own = [object_id.to_string()];
+        let mut group: Vec<(&Survey, &[String])> = vec![(survey, &own[..])];
+        group.extend(counterparts.iter().map(|(ids, _, target)| (target, *ids)));
+        for (ids, collection, target) in &counterparts {
+            if ids.is_empty() {
+                continue;
+            }
+            let mut merged = Document::new();
+            let mut new_aliases = Document::new();
+            for other in XMATCH_SURVEYS.iter().filter(|s| *s != target) {
+                let key = other.as_str();
+                let members = group
+                    .iter()
+                    .find(|(s, _)| *s == other)
+                    .map_or(&[][..], |(_, ids)| *ids);
+                let added = Bson::Document(doc! { "$literal": members.to_vec() });
+                merged.insert(key, aliases_union(&stored_aliases(key), &added));
+                new_aliases.insert(key, added);
+            }
+            collection
+                .update_many(
+                    doc! { "_id": { "$in": ids.to_vec() } },
+                    vec![doc! { "$set": {
+                        "aliases": merge_with_stored_aliases(merged, new_aliases),
+                        "version": { "$add": [{ "$ifNull": ["$version", 0] }, 1] },
+                    } }],
+                )
+                .await?;
+        }
         Ok(())
     }
 
@@ -1217,7 +1399,7 @@ pub trait AlertWorker {
         T: Serialize + Send + Sync,
         K: Serialize + Unpin + Send + Sync,
     {
-        lc_set_update.insert("aliases", mongify(&survey_matches));
+        lc_set_update.insert("aliases", aliases_over_stored(&mongify(&survey_matches)));
         lc_set_update.insert("updated_at", now);
         lc_set_update.insert(
             "version",

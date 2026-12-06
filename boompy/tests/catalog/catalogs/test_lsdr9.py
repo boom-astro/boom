@@ -33,7 +33,7 @@ PUBLISHED_SWEEP = [c.upper() for c in SWEEP_COLUMNS] + [
     "BRICKNAME",
     "MASKBITS",
     "DCHISQ",
-    "FLUX_IVAR_W1",
+    "FLUX_IVAR_W4",
     "RA_IVAR",
 ]
 

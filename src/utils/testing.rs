@@ -882,6 +882,7 @@ impl AlertRandomizer {
                 let mut object_id = self.object_id;
                 let mut ra = self.ra;
                 let mut dec = self.dec;
+                let moved = ra.is_some() || dec.is_some();
                 let (payload, schema) = match (self.payload, self.schema) {
                     (Some(payload), Some(schema)) => (payload, schema),
                     _ => {
@@ -956,6 +957,9 @@ impl AlertRandomizer {
                         _ => {}
                     }
                 }
+                if moved {
+                    Self::move_detections(&mut record, ra.unwrap(), dec.unwrap());
+                }
                 let mut writer = Writer::new(&schema, Vec::new());
                 let mut new_record = Record::new(writer.schema()).unwrap();
                 for (key, value) in record {
@@ -976,6 +980,7 @@ impl AlertRandomizer {
                 let mut object_id = self.object_id;
                 let mut ra = self.ra;
                 let mut dec = self.dec;
+                let moved = ra.is_some() || dec.is_some();
                 let (payload, schema) = match (self.payload, self.schema) {
                     (Some(payload), Some(schema)) => (payload, schema),
                     _ => {
@@ -1026,6 +1031,9 @@ impl AlertRandomizer {
                         _ => {}
                     }
                 }
+                if moved {
+                    Self::move_detections(&mut record, ra.unwrap(), dec.unwrap());
+                }
 
                 let mut writer = Writer::new(&schema, Vec::new());
                 let mut new_record = Record::new(writer.schema()).unwrap();
@@ -1048,6 +1056,7 @@ impl AlertRandomizer {
                 let mut object_id = self.object_id;
                 let mut ra = self.ra;
                 let mut dec = self.dec;
+                let moved = ra.is_some() || dec.is_some();
                 let payload = self.payload.unwrap_or_else(|| {
                     fs::read("tests/data/alerts/lsst/7912941781254298.avro").unwrap()
                 });
@@ -1093,6 +1102,9 @@ impl AlertRandomizer {
                     }
                 }
 
+                if moved {
+                    Self::move_detections(&mut record, ra.unwrap(), dec.unwrap());
+                }
                 let mut writer = Writer::new(&schema, Vec::new());
                 let mut new_record = Record::new(&schema).unwrap();
                 for (key, value) in record {
@@ -1147,6 +1159,48 @@ impl AlertRandomizer {
             _ => panic!("Not a long"),
         }
     }
+
+    fn move_detections(record: &mut [(String, Value)], ra: f64, dec: f64) {
+        for (key, value) in record.iter_mut() {
+            if matches!(
+                key.as_str(),
+                "prv_candidates" | "prvCandidates" | "prvDiaSources"
+            ) {
+                Self::set_positions(value, ra, dec);
+            }
+        }
+    }
+
+    fn set_positions(value: &mut Value, ra: f64, dec: f64) {
+        match value {
+            Value::Union(_, inner) => Self::set_positions(inner, ra, dec),
+            Value::Array(items) => {
+                for item in items.iter_mut() {
+                    Self::set_positions(item, ra, dec);
+                }
+            }
+            Value::Record(fields) => {
+                for (key, field) in fields.iter_mut() {
+                    let target = match key.as_str() {
+                        "ra" => ra,
+                        "dec" => dec,
+                        _ => continue,
+                    };
+                    match field {
+                        Value::Double(x) => *x = target,
+                        Value::Union(_, inner) => {
+                            if let Value::Double(x) = inner.as_mut() {
+                                *x = target;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn value_to_f64(value: &Value) -> f64 {
         match value {
             Value::Double(d) => *d,

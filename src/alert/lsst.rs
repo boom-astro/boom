@@ -1,10 +1,11 @@
 use crate::{
     alert::{
+        askap,
         base::{
-            AlertError, AlertWorker, AlertWorkerError, LightcurveJdOnly, ProcessAlertStatus,
-            SchemaRegistry,
+            find_survey_matches, mean_position, AlertError, AlertWorker, AlertWorkerError,
+            LightcurveJdOnly, ProcessAlertStatus, SchemaRegistry,
         },
-        decam, ztf, TimeSeries,
+        decam, roman, winter, ztf, TimeSeries,
     },
     conf::{self, AppConfig, BoomConfigError},
     utils::{
@@ -21,7 +22,7 @@ use apache_avro_macros::serdavro;
 use constcat::concat;
 use flare::Time;
 use hifitime::Epoch;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_with::{serde_as, skip_serializing_none};
 use std::collections::HashMap;
@@ -33,11 +34,6 @@ pub const LSST_DEC_RANGE: (f64, f64) = (-90.0, 33.5);
 pub const LSST_POSITION_UNCERTAINTY: f64 = 0.1; // arcsec
 pub const ALERT_COLLECTION: &str = concat!(STREAM_NAME, "_alerts");
 pub const ALERT_AUX_COLLECTION: &str = concat!(STREAM_NAME, "_alerts_aux");
-
-pub const LSST_ZTF_XMATCH_RADIUS: f64 =
-    (LSST_POSITION_UNCERTAINTY.max(ztf::ZTF_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const LSST_DECAM_XMATCH_RADIUS: f64 =
-    (LSST_POSITION_UNCERTAINTY.max(decam::DECAM_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
 
 pub const LSST_SCHEMA_REGISTRY_URL: &str =
     "https://rubin-alert-schemas.slac.stanford.edu/schema-registry";
@@ -1067,10 +1063,16 @@ where
 #[serdavro]
 #[derive(Debug, Deserialize, Serialize, ToSchema, Default)]
 pub struct LsstAliases {
-    #[serde(rename = "ZTF")]
+    #[serde(rename = "ZTF", default)]
     pub ztf: Vec<String>,
-    #[serde(rename = "DECAM")]
+    #[serde(rename = "DECAM", default)]
     pub decam: Vec<String>,
+    #[serde(rename = "WINTER", default)]
+    pub winter: Vec<String>,
+    #[serde(rename = "ASKAP", default)]
+    pub askap: Vec<String>,
+    #[serde(rename = "ROMAN", default)]
+    pub roman: Vec<String>,
 }
 
 #[skip_serializing_none]
@@ -1115,6 +1117,8 @@ struct AlertAuxForUpdate {
     pub prv_candidates: Vec<LightcurveJdOnly>,
     #[serde(default)]
     pub fp_hists: Vec<LightcurveJdOnly>,
+    #[serde(default)]
+    pub aliases: Option<Bson>,
     pub version: Option<i32>,
 }
 
@@ -1148,35 +1152,73 @@ pub struct LsstAlertWorker {
     alert_aux_collection_update: mongodb::Collection<AlertAuxForUpdate>,
     ztf_alert_aux_collection: mongodb::Collection<Document>,
     decam_alert_aux_collection: mongodb::Collection<Document>,
+    winter_alert_aux_collection: mongodb::Collection<Document>,
+    askap_alert_aux_collection: mongodb::Collection<Document>,
+    roman_alert_aux_collection: mongodb::Collection<Document>,
 }
 
 impl LsstAlertWorker {
-    #[instrument(skip(self), err)]
-    async fn get_survey_matches(&self, ra: f64, dec: f64) -> Result<LsstAliases, AlertError> {
-        let ztf_matches = self
-            .get_matches(
-                ra,
-                dec,
-                ztf::ZTF_DEC_RANGE,
-                LSST_ZTF_XMATCH_RADIUS,
-                &self.ztf_alert_aux_collection,
-            )
-            .await?;
+    async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> LsstAliases {
+        let [ztf, decam, winter, askap, roman] = find_survey_matches(
+            &Survey::Lsst,
+            ra,
+            dec,
+            known,
+            [
+                (Survey::Ztf, &self.ztf_alert_aux_collection),
+                (Survey::Decam, &self.decam_alert_aux_collection),
+                (Survey::Winter, &self.winter_alert_aux_collection),
+                (Survey::Askap, &self.askap_alert_aux_collection),
+                (Survey::Roman, &self.roman_alert_aux_collection),
+            ],
+        )
+        .await;
+        LsstAliases {
+            ztf,
+            decam,
+            winter,
+            askap,
+            roman,
+        }
+    }
 
-        let decam_matches = self
-            .get_matches(
-                ra,
-                dec,
-                decam::DECAM_DEC_RANGE,
-                LSST_DECAM_XMATCH_RADIUS,
-                &self.decam_alert_aux_collection,
-            )
-            .await?;
-
-        Ok(LsstAliases {
-            ztf: ztf_matches,
-            decam: decam_matches,
-        })
+    async fn link_lsst_counterparts(
+        &self,
+        object_id: &str,
+        aliases: &LsstAliases,
+    ) -> Result<(), AlertError> {
+        self.link_counterparts(
+            object_id,
+            &Survey::Lsst,
+            [
+                (
+                    aliases.ztf.as_slice(),
+                    &self.ztf_alert_aux_collection,
+                    Survey::Ztf,
+                ),
+                (
+                    aliases.decam.as_slice(),
+                    &self.decam_alert_aux_collection,
+                    Survey::Decam,
+                ),
+                (
+                    aliases.winter.as_slice(),
+                    &self.winter_alert_aux_collection,
+                    Survey::Winter,
+                ),
+                (
+                    aliases.askap.as_slice(),
+                    &self.askap_alert_aux_collection,
+                    Survey::Askap,
+                ),
+                (
+                    aliases.roman.as_slice(),
+                    &self.roman_alert_aux_collection,
+                    Survey::Roman,
+                ),
+            ],
+        )
+        .await
     }
 
     async fn get_existing_aux(
@@ -1186,7 +1228,9 @@ impl LsstAlertWorker {
         let result = self
             .alert_aux_collection_update
             .find_one(doc! { "_id": object_id })
-            .projection(doc! { "prv_candidates.jd": 1, "fp_hists.jd": 1, "version": 1 })
+            .projection(
+                doc! { "prv_candidates.jd": 1, "fp_hists.jd": 1, "version": 1, "aliases": 1 },
+            )
             .await
             .inspect_err(as_error!())?;
         Ok(result)
@@ -1375,6 +1419,15 @@ impl AlertWorker for LsstAlertWorker {
         let decam_alert_aux_collection: mongodb::Collection<Document> =
             db.collection(&decam::ALERT_AUX_COLLECTION);
 
+        let winter_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&winter::ALERT_AUX_COLLECTION);
+
+        let askap_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&askap::ALERT_AUX_COLLECTION);
+
+        let roman_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&roman::ALERT_AUX_COLLECTION);
+
         let worker = LsstAlertWorker {
             schema_registry: SchemaRegistry::new(
                 Survey::Lsst,
@@ -1390,6 +1443,9 @@ impl AlertWorker for LsstAlertWorker {
             alert_aux_collection_update,
             ztf_alert_aux_collection,
             decam_alert_aux_collection,
+            winter_alert_aux_collection,
+            askap_alert_aux_collection,
+            roman_alert_aux_collection,
         };
         Ok(worker)
     }
@@ -1470,25 +1526,27 @@ impl AlertWorker for LsstAlertWorker {
             return Ok(ProcessAlertStatus::Exists(candid));
         }
 
+        let (match_ra, match_dec) = mean_position(
+            prv_candidates
+                .iter()
+                .map(|p| (p.dia_source.ra, p.dia_source.dec)),
+        )
+        .unwrap_or((ra, dec));
         let survey_matches = Some(
-            self.get_survey_matches(ra, dec)
-                .await
-                .inspect_err(as_error!())?,
-        );
-        if let Some(id) = survey_matches
-            .as_ref()
-            .and_then(|a| a.ztf.first())
-            .filter(|_| ss_object_id.is_none())
-        {
-            self.link_counterpart(
-                &self.ztf_alert_aux_collection,
-                id,
-                &object_id,
-                "LSST",
-                "DECAM",
+            self.get_survey_matches(
+                match_ra,
+                match_dec,
+                existing_alert_aux
+                    .as_ref()
+                    .and_then(|aux| aux.aliases.as_ref())
+                    .filter(|_| ss_object_id.is_none()),
             )
-            .await
-            .inspect_err(as_error!())?;
+            .await,
+        );
+        if let Some(aliases) = survey_matches.as_ref().filter(|_| ss_object_id.is_none()) {
+            self.link_lsst_counterparts(&object_id, aliases)
+                .await
+                .inspect_err(as_error!())?;
         }
 
         // The designation is only known once a diaSource is linked to an ssObject; keep it

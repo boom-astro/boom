@@ -4,12 +4,12 @@ use tracing::{debug, info, instrument, warn};
 
 use crate::alert::AskapCandidate;
 use crate::conf::AppConfig;
-use crate::enrichment::{fetch_alerts, LsstMatch, ZtfMatch};
+use crate::enrichment::fetch_alerts;
 use crate::filter::{
-    aux_lookup, build_loaded_filters, lsst_survey_match, record_filter_result, run_filters,
-    survey_match_projection, uses_field_in_filter, validate_filter_pipeline, watchlist_projections,
-    ztf_survey_match, Alert, AlertHostGalaxy, Filter, FilterError, FilterResults, FilterWorker,
-    FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatches,
+    add_survey_matches, aux_lookup, build_loaded_filters, record_filter_result, run_filters,
+    uses_field_in_filter, validate_filter_pipeline, watchlist_projections, Alert, AlertHostGalaxy,
+    FetchedSurveyMatches, Filter, FilterError, FilterResults, FilterWorker, FilterWorkerError,
+    LoadedFilter, Origin, Photometry, SurveyMatch,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
@@ -49,10 +49,53 @@ impl AskapPhotometry {
     }
 }
 
-#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
-pub struct AskapSurveyMatches {
-    pub ztf: Option<ZtfMatch>,
-    pub lsst: Option<LsstMatch>,
+fn askap_photometry(
+    prv_candidates: &[AskapPhotometry],
+    fp_hists: &[AskapPhotometry],
+) -> Vec<Photometry> {
+    let mut photometry = Vec::new();
+    for (points, origin) in [
+        (prv_candidates, Origin::Alert),
+        (fp_hists, Origin::ForcedPhot),
+    ] {
+        for doc in points {
+            let (flux, flux_err) = doc.to_flux();
+            photometry.push(Photometry {
+                jd: doc.jd,
+                flux,
+                flux_err,
+                band: doc.band(),
+                origin: origin.clone(),
+                programid: 1,
+                survey: Survey::Askap,
+                ra: doc.ra,
+                dec: doc.dec,
+            });
+        }
+    }
+    photometry.sort_by(|a, b| a.jd.partial_cmp(&b.jd).unwrap());
+    photometry
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct AskapMatch {
+    #[serde(rename = "objectId")]
+    pub object_id: String,
+    pub ra: f64,
+    pub dec: f64,
+    #[serde(default)]
+    pub prv_candidates: Vec<AskapPhotometry>,
+    #[serde(default)]
+    pub fp_hists: Vec<AskapPhotometry>,
+}
+
+pub fn askap_survey_match(askap_match: &AskapMatch) -> SurveyMatch {
+    SurveyMatch {
+        object_id: askap_match.object_id.clone(),
+        ra: askap_match.ra,
+        dec: askap_match.dec,
+        photometry: askap_photometry(&askap_match.prv_candidates, &askap_match.fp_hists),
+    }
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -67,13 +110,13 @@ pub struct AskapAlertForFilter {
     #[serde(default)]
     pub fp_hists: Vec<AskapPhotometry>,
     #[serde(default)]
-    pub survey_matches: Option<AskapSurveyMatches>,
+    pub survey_matches: Option<FetchedSurveyMatches>,
     #[serde(default)]
     pub host_galaxy: Option<HostGalaxyAssociation>,
 }
 
 fn create_askap_filter_alert_pipeline() -> Vec<Document> {
-    vec![
+    let mut pipeline = vec![
         doc! {
             "$match": {
                 "_id": {"$in": []}
@@ -94,35 +137,9 @@ fn create_askap_filter_alert_pipeline() -> Vec<Document> {
             }
         },
         doc! {
-            "$addFields": {
-                "ztf_alias": { "$arrayElemAt": [{ "$arrayElemAt": [ "$aux.aliases.ZTF", 0 ] }, 0] },
-                "lsst_alias": { "$arrayElemAt": [{ "$arrayElemAt": [ "$aux.aliases.LSST", 0 ] }, 0] },
-            }
-        },
-        doc! {
-            "$lookup": {
-                "from": "ZTF_alerts_aux",
-                "localField": "ztf_alias",
-                "foreignField": "_id",
-                "as": "ztf_aux"
-            }
-        },
-        doc! {
-            "$lookup": {
-                "from": "LSST_alerts_aux",
-                "localField": "lsst_alias",
-                "foreignField": "_id",
-                "as": "lsst_aux"
-            }
-        },
-        doc! {
             "$project": doc! {
                 "objectId": 1,
                 "candidate": 1,
-                "survey_matches": {
-                    "ztf": survey_match_projection("ztf_aux", true),
-                    "lsst": survey_match_projection("lsst_aux", false),
-                },
                 "host_galaxy": { "$arrayElemAt": ["$aux.host_galaxy", 0] },
                 "prv_candidates": fetch_timeseries_op(
                     "aux.prv_candidates",
@@ -138,27 +155,38 @@ fn create_askap_filter_alert_pipeline() -> Vec<Document> {
                 ),
             }
         },
-        doc! {
-            "$project": doc! {
-                "objectId": 1,
-                "candidate": 1,
-                "prv_candidates.jd": 1,
-                "prv_candidates.flux_peak": 1,
-                "prv_candidates.flux_peak_err": 1,
-                "prv_candidates.frequency": 1,
-                "prv_candidates.ra": 1,
-                "prv_candidates.dec": 1,
-                "fp_hists.jd": 1,
-                "fp_hists.flux_peak": 1,
-                "fp_hists.flux_peak_err": 1,
-                "fp_hists.frequency": 1,
-                "fp_hists.ra": 1,
-                "fp_hists.dec": 1,
-                "survey_matches": 1,
-                "host_galaxy": 1,
-            }
-        },
-    ]
+    ];
+    add_survey_matches(
+        &mut pipeline,
+        &[
+            Survey::Ztf,
+            Survey::Lsst,
+            Survey::Decam,
+            Survey::Winter,
+            Survey::Roman,
+        ],
+    );
+    pipeline.push(doc! {
+        "$project": doc! {
+            "objectId": 1,
+            "candidate": 1,
+            "prv_candidates.jd": 1,
+            "prv_candidates.flux_peak": 1,
+            "prv_candidates.flux_peak_err": 1,
+            "prv_candidates.frequency": 1,
+            "prv_candidates.ra": 1,
+            "prv_candidates.dec": 1,
+            "fp_hists.jd": 1,
+            "fp_hists.flux_peak": 1,
+            "fp_hists.flux_peak_err": 1,
+            "fp_hists.frequency": 1,
+            "fp_hists.ra": 1,
+            "fp_hists.dec": 1,
+            "survey_matches": 1,
+            "host_galaxy": 1,
+        }
+    });
+    pipeline
 }
 
 /// Builds ASKAP Alert packets from the provided filter results.
@@ -205,36 +233,7 @@ pub async fn build_askap_alerts(
         // No real-bogus analog for ASKAP yet.
         let classifications = Vec::new();
 
-        let mut photometry = Vec::new();
-        for doc in alert.prv_candidates.iter() {
-            let (flux, flux_err) = doc.to_flux();
-            photometry.push(Photometry {
-                jd: doc.jd,
-                flux,
-                flux_err,
-                band: doc.band(),
-                origin: Origin::Alert,
-                programid: 1,
-                survey: Survey::Askap,
-                ra: doc.ra,
-                dec: doc.dec,
-            });
-        }
-        for doc in alert.fp_hists.iter() {
-            let (flux, flux_err) = doc.to_flux();
-            photometry.push(Photometry {
-                jd: doc.jd,
-                flux,
-                flux_err,
-                band: doc.band(),
-                origin: Origin::ForcedPhot,
-                programid: 1,
-                survey: Survey::Askap,
-                ra: doc.ra,
-                dec: doc.dec,
-            });
-        }
-        photometry.sort_by(|a, b| a.jd.partial_cmp(&b.jd).unwrap());
+        let photometry = askap_photometry(&alert.prv_candidates, &alert.fp_hists);
 
         let (cutout_science, cutout_template, cutout_difference) =
             match candid_to_cutouts.remove(&candid) {
@@ -242,7 +241,6 @@ pub async fn build_askap_alerts(
                 None => (Vec::new(), Vec::new(), Vec::new()),
             };
 
-        let survey_matches = alert.survey_matches.unwrap_or_default();
         let alert = Alert {
             spectrum: None,
             candid: alert.candid,
@@ -260,11 +258,7 @@ pub async fn build_askap_alerts(
             cutout_template,
             cutout_difference,
             survey: Survey::Askap,
-            survey_matches: SurveyMatches {
-                ztf: survey_matches.ztf.as_ref().map(ztf_survey_match),
-                lsst: survey_matches.lsst.as_ref().map(lsst_survey_match),
-                decam: None,
-            },
+            survey_matches: alert.survey_matches.unwrap_or_default().to_survey_matches(),
             host_galaxy: alert
                 .host_galaxy
                 .as_ref()
