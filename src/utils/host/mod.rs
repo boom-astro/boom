@@ -37,6 +37,7 @@ mod error;
 mod likelihood;
 mod photometry;
 mod prior;
+mod properties;
 mod ps1;
 mod rband;
 mod sersic;
@@ -109,7 +110,6 @@ pub async fn associate_with_photometry(
         db,
     )
     .await;
-    add_stellar_mass(&mut association, config, survey, object_id, db).await;
     attach_photometry(
         &mut association,
         xmatches,
@@ -120,7 +120,111 @@ pub async fn associate_with_photometry(
         db,
     )
     .await;
+    // Stellar mass: Legacy relations, then REGALADE, then NED-LVS. Both catalogs'
+    // masses run ~0.2 dex above SED fits, so they only fill in for a missing Legacy row.
+    add_derived_properties(&mut association, xmatches, config);
+    add_stellar_mass(&mut association, config, survey, object_id, db).await;
+    add_ned_stellar_mass(&mut association, xmatches, config);
     Some(association)
+}
+
+/// The mass from scaling relations on the host's Legacy row; the SFR is NED-LVS's
+/// for its own galaxies, else the Legacy W3 one.
+fn add_derived_properties(
+    association: &mut HostGalaxyAssociation,
+    xmatches: &HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+) {
+    let Some(best) = association.best_host.as_ref() else {
+        return;
+    };
+    let ned = ned_row(best, xmatches, config);
+    let legacy = photometry::legacy_row(best, xmatches, config).map(|(_, row, _)| row);
+    let mass = legacy
+        .and_then(|row| properties::stellar_mass(row, best.z, best.dist_mpc))
+        .map(|e| (e.log_value, e.method.to_string()));
+    let sfr = ned
+        .and_then(|row| ned_star_formation_rate(row, &config.ned_catalog))
+        .or_else(|| {
+            legacy
+                .and_then(|row| properties::star_formation_rate(row, best.z, best.dist_mpc))
+                .map(|e| (e.log_value, e.method.to_string()))
+        });
+    for host in association
+        .best_host
+        .iter_mut()
+        .chain(association.candidates.first_mut())
+    {
+        if let Some((value, method)) = &mass {
+            host.log_mstar = Some(*value);
+            host.log_mstar_method = Some(method.clone());
+        }
+        if let Some((value, method)) = &sfr {
+            host.log_sfr = Some(*value);
+            host.log_sfr_method = Some(method.clone());
+        }
+    }
+}
+
+/// Median offsets of the catalog masses to FrankenBlast's SED fits on 600 supernova hosts.
+const REGALADE_MASS_OFFSET_DEX: f64 = -0.17;
+const NED_LVS_MASS_OFFSET_DEX: f64 = -0.20;
+
+fn add_ned_stellar_mass(
+    association: &mut HostGalaxyAssociation,
+    xmatches: &HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+) {
+    let Some(best) = association.best_host.as_ref() else {
+        return;
+    };
+    if best.log_mstar.is_some() {
+        return;
+    }
+    let Some(value) = ned_row(best, xmatches, config)
+        .and_then(|row| ned_log(row, "Mstar"))
+        .map(|m| m + NED_LVS_MASS_OFFSET_DEX)
+    else {
+        return;
+    };
+    for host in association
+        .best_host
+        .iter_mut()
+        .chain(association.candidates.first_mut())
+    {
+        host.log_mstar = Some(value);
+        host.log_mstar_method = Some(config.ned_catalog.clone());
+    }
+}
+
+/// The host's own NED-LVS row, when NED supplied the host.
+fn ned_row<'a>(
+    best: &StoredHostCandidate,
+    xmatches: &'a HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+) -> Option<&'a Document> {
+    if best.catalog.as_deref() != Some(config.ned_catalog.as_str()) {
+        return None;
+    }
+    let id = best.objname.as_deref()?;
+    xmatches
+        .get(&config.ned_catalog)?
+        .iter()
+        .find(|doc| catalog::opt_objname(doc, "_id").as_deref() == Some(id))
+}
+
+/// NED-LVS masses and SFRs are linear.
+fn ned_log(row: &Document, key: &str) -> Option<f64> {
+    crate::utils::spatial::get_opt_f64_from_doc(row, key)
+        .filter(|v| *v > 0.0)
+        .map(f64::log10)
+}
+
+/// FUV+W4 where NED-LVS has both bands, else W4 alone; the method names the column.
+fn ned_star_formation_rate(row: &Document, catalog: &str) -> Option<(f64, String)> {
+    ["SFR_hybrid", "SFR_W4"]
+        .into_iter()
+        .find_map(|key| ned_log(row, key).map(|value| (value, format!("{catalog}:{key}"))))
 }
 
 /// The alert's DESI cross-match is cut at a projected distance from the transient.
@@ -177,6 +281,7 @@ async fn add_spectrum_at_host_center(
         host.z_type = Some(catalog::SPECTROSCOPIC.to_string());
         host.z_catalog = Some(config.desi_catalog.clone());
         host.z_source_id = catalog::opt_objname(spectrum, "_id");
+        catalog::drop_redshift_distance(&mut host.dist_mpc, &mut host.dist_mpc_method);
     }
 }
 
@@ -194,6 +299,9 @@ async fn add_stellar_mass(
     ) else {
         return;
     };
+    if best.log_mstar.is_some() {
+        return;
+    }
     let (ra, dec, z) = (best.ra, best.dec, best.z);
     let radius = config.stellar_mass_match_arcsec;
     let search = crate::conf::CatalogXmatchConfig {
@@ -211,20 +319,22 @@ async fn add_stellar_mass(
         }
     };
     let found = catalog::stellar_mass_row(&rows, ra, dec, radius, z)
-        .and_then(|row| crate::utils::spatial::get_opt_f64_from_doc(row, "logM"));
+        .and_then(|row| crate::utils::spatial::get_opt_f64_from_doc(row, "logM"))
+        .map(|m| m + REGALADE_MASS_OFFSET_DEX);
     for host in association
         .best_host
         .iter_mut()
         .chain(association.candidates.first_mut())
     {
         host.log_mstar = found;
+        host.log_mstar_method = found.map(|_| catalog.clone());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mongodb::bson::doc;
+    use mongodb::bson::{doc, Bson};
 
     fn enabled_config() -> HostGalaxyConfig {
         HostGalaxyConfig {
@@ -250,7 +360,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_best_host_takes_the_stellar_mass_at_its_redshift() -> anyhow::Result<()> {
+    async fn without_a_legacy_mass_the_host_takes_regalade_at_its_redshift() -> anyhow::Result<()> {
         use crate::utils::enums::Survey;
         use crate::utils::spatial::Coordinates;
 
@@ -278,14 +388,23 @@ mod tests {
                     .build(),
             )
             .await?;
-        let xmatches = HashMap::from([(NED.to_string(), vec![ngc4321()])]);
-        let log_mstar = |config: HostGalaxyConfig| {
-            let (xmatches, db) = (&xmatches, &db);
+        let nmgy = |mag: f64| 10f64.powf(-0.4 * (mag - 22.5));
+        let legacy = doc! {
+            "_id": 1_i64, "ra": ra, "dec": dec, "ebv": 0.02,
+            "flux_g": nmgy(10.5), "flux_ivar_g": 1.0,
+            "flux_r": nmgy(9.9), "flux_ivar_r": 1.0,
+        };
+        let regalade = HostGalaxyConfig {
+            stellar_mass_catalog: Some(catalog.to_string()),
+            ..enabled_config()
+        };
+        let mass = |config: &HostGalaxyConfig, xmatches: HashMap<String, Vec<Document>>| {
+            let (config, db) = (config.clone(), &db);
             async move {
                 let association = associate_with_photometry(
                     ra + 30.0 / 3600.0,
                     dec,
-                    xmatches,
+                    &xmatches,
                     &config,
                     &[],
                     &Survey::Ztf,
@@ -294,20 +413,118 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                HostSummary::from(association.best_host.as_ref().unwrap()).log_mstar
+                let best = HostSummary::from(association.best_host.as_ref().unwrap());
+                (best.log_mstar, best.log_mstar_method)
             }
         };
-        let off = log_mstar(enabled_config()).await;
-        let on = log_mstar(HostGalaxyConfig {
-            stellar_mass_catalog: Some(catalog.to_string()),
-            ..enabled_config()
-        })
+        let ned_only = || HashMap::from([(NED.to_string(), vec![ngc4321()])]);
+        let off = mass(&enabled_config(), ned_only()).await;
+        let on = mass(&regalade, ned_only()).await;
+        let with_legacy = mass(
+            &regalade,
+            HashMap::from([
+                (NED.to_string(), vec![ngc4321()]),
+                (regalade.ls_dr10_catalog.clone(), vec![legacy]),
+            ]),
+        )
         .await;
         db.drop().await?;
 
-        assert_eq!(off, None);
-        assert_eq!(on, Some(10.9), "both duplicates are compared");
+        assert_eq!(off, (None, None));
+        assert_eq!(
+            on,
+            (
+                Some(10.9 + REGALADE_MASS_OFFSET_DEX),
+                Some(catalog.to_string())
+            ),
+            "both duplicates are compared"
+        );
+        assert_eq!(with_legacy.1.as_deref(), Some("bell2003_gr"));
         Ok(())
+    }
+
+    #[test]
+    fn a_ned_host_takes_the_legacy_mass_and_the_ned_lvs_sfr_first() {
+        let config = enabled_config();
+        let mut host = ngc4321();
+        host.insert("Mstar", 7.0e10);
+        host.insert("SFR_W4", 2.0);
+        host.insert("SFR_hybrid", 3.0);
+        let nmgy = |mag: f64| 10f64.powf(-0.4 * (mag - 22.5));
+        let mut legacy = doc! {
+            "_id": 1_i64, "ra": 185.728_75, "dec": 15.822_3, "ebv": 0.02,
+            "flux_g": nmgy(10.5), "flux_ivar_g": 1.0,
+            "flux_r": nmgy(9.9), "flux_ivar_r": 1.0,
+            "flux_w1": nmgy(9.8), "flux_ivar_w1": 1.0,
+            "flux_w3": nmgy(8.9), "flux_ivar_w3": 1.0,
+        };
+        let derive = |host: &Document, legacy: &Document| {
+            let xmatches = HashMap::from([
+                (NED.to_string(), vec![host.clone()]),
+                (config.ls_dr10_catalog.clone(), vec![legacy.clone()]),
+            ]);
+            let mut association =
+                associate_from_xmatches(185.728_75, 15.822_3 + 30.0 / 3600.0, &xmatches, &config)
+                    .unwrap();
+            add_derived_properties(&mut association, &xmatches, &config);
+            add_ned_stellar_mass(&mut association, &xmatches, &config);
+            association
+        };
+
+        let association = derive(&host, &legacy);
+        let best = HostSummary::from(association.best_host.as_ref().unwrap());
+        assert_eq!(best.log_mstar_method.as_deref(), Some("bell2003_gr"));
+        assert_close!(best.log_sfr.unwrap(), 3.0_f64.log10());
+        assert_eq!(best.log_sfr_method.as_deref(), Some("NED:SFR_hybrid"));
+        assert_eq!(association.candidates[0].log_sfr, best.log_sfr);
+
+        legacy.insert("flux_g", -1.0);
+        let best = derive(&host, &legacy).best_host.unwrap();
+        assert_close!(
+            best.log_mstar.unwrap(),
+            7.0e10_f64.log10() + NED_LVS_MASS_OFFSET_DEX
+        );
+        assert_eq!(best.log_mstar_method.as_deref(), Some(NED));
+
+        host.insert("SFR_hybrid", Bson::Null);
+        let best = derive(&host, &legacy).best_host.unwrap();
+        assert_close!(best.log_sfr.unwrap(), 2.0_f64.log10());
+        assert_eq!(best.log_sfr_method.as_deref(), Some("NED:SFR_W4"));
+
+        host.insert("SFR_W4", 0.0);
+        let best = derive(&host, &legacy).best_host.unwrap();
+        assert_eq!(best.log_sfr_method.as_deref(), Some("cluver2017_w3"));
+    }
+
+    #[test]
+    fn the_legacy_photometry_gives_a_mass() {
+        let config = enabled_config();
+        let nmgy = |mag: f64| 10f64.powf(-0.4 * (mag - 22.5));
+        let mut legacy = doc! {
+            "_id": 1_i64, "ra": 185.728_75, "dec": 15.822_3, "ebv": 0.02,
+            "objtype": "SER", "shape_r": 5.0, "shape_e1": 0.0, "shape_e2": 0.0,
+            "sersic": 1.0, "z_phot_median": 0.05, "z_phot_std": 0.01,
+            "flux_g": nmgy(17.0), "flux_ivar_g": 100.0,
+            "flux_r": nmgy(16.4), "flux_ivar_r": 100.0,
+        };
+        let xmatches = HashMap::from([(config.ls_dr10_catalog.clone(), vec![legacy.clone()])]);
+        let mut association =
+            associate_from_xmatches(185.728_75, 15.822_3 + 1.0 / 3600.0, &xmatches, &config)
+                .unwrap();
+        add_derived_properties(&mut association, &xmatches, &config);
+        let best = association.best_host.as_ref().unwrap();
+        assert!(best.z.is_some(), "the Legacy photo-z is the host redshift");
+        assert_eq!(best.log_mstar_method.as_deref(), Some("bell2003_gr"));
+
+        legacy.insert("flux_g", -1.0);
+        let xmatches = HashMap::from([(config.ls_dr10_catalog.clone(), vec![legacy])]);
+        let mut association =
+            associate_from_xmatches(185.728_75, 15.822_3 + 1.0 / 3600.0, &xmatches, &config)
+                .unwrap();
+        add_derived_properties(&mut association, &xmatches, &config);
+        let best = association.best_host.as_ref().unwrap();
+        assert_eq!(best.log_mstar, None);
+        assert_eq!(best.log_mstar_method, None);
     }
 
     #[test]

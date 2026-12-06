@@ -102,8 +102,13 @@ pub fn from_ps1(doc: &Document, catalog: &str, sep_arcsec: f64) -> Option<HostPh
     photometry.has_magnitude().then_some(photometry)
 }
 
-fn nearest(docs: &[Document], ra: f64, dec: f64, max_arcsec: f64) -> Option<(&Document, f64)> {
-    docs.iter()
+fn nearest<'a>(
+    docs: impl IntoIterator<Item = &'a Document>,
+    ra: f64,
+    dec: f64,
+    max_arcsec: f64,
+) -> Option<(&'a Document, f64)> {
+    docs.into_iter()
         .filter_map(|doc| {
             let sep =
                 great_circle_distance(ra, dec, opt_f64(doc, "ra")?, opt_f64(doc, "dec")?) * 3600.0;
@@ -112,11 +117,20 @@ fn nearest(docs: &[Document], ra: f64, dec: f64, max_arcsec: f64) -> Option<(&Do
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-pub fn photometry_from_xmatches(
+/// Legacy marks a Gaia source inside a large galaxy as DUP and gives it no flux;
+/// the galaxy's light is on another row at the same position.
+fn is_duplicate(doc: &Document) -> bool {
+    doc.get_str("objtype")
+        .is_ok_and(|t| t.eq_ignore_ascii_case("DUP"))
+}
+
+/// The host's own Legacy row, or failing that the nearest one to its center,
+/// with the catalog it came from and its separation in arcsec.
+pub(super) fn legacy_row<'a>(
     best: &StoredHostCandidate,
-    xmatches: &HashMap<String, Vec<Document>>,
-    config: &HostGalaxyConfig,
-) -> Option<HostPhotometry> {
+    xmatches: &'a HashMap<String, Vec<Document>>,
+    config: &'a HostGalaxyConfig,
+) -> Option<(&'a str, &'a Document, f64)> {
     let (catalog, rows) = legacy_rows(xmatches, config)?;
     let own_row = (best.catalog.as_deref() == Some(catalog))
         .then_some(best.objname.as_deref())
@@ -127,8 +141,22 @@ pub fn photometry_from_xmatches(
         });
     let (row, sep) = match own_row {
         Some(row) => (row, 0.0),
-        None => nearest(rows, best.ra, best.dec, config.photometry_match_arcsec)?,
+        None => nearest(
+            rows.iter().filter(|doc| !is_duplicate(doc)),
+            best.ra,
+            best.dec,
+            config.photometry_match_arcsec,
+        )?,
     };
+    Some((catalog, row, sep))
+}
+
+pub fn photometry_from_xmatches(
+    best: &StoredHostCandidate,
+    xmatches: &HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+) -> Option<HostPhotometry> {
+    let (catalog, row, sep) = legacy_row(best, xmatches, config)?;
     from_legacy(row, catalog, sep)
 }
 
@@ -251,6 +279,9 @@ mod tests {
             dist_mpc: None,
             dist_mpc_method: None,
             log_mstar: None,
+            log_mstar_method: None,
+            log_sfr: None,
+            log_sfr_method: None,
             a_arcsec: 20.0,
             b_arcsec: 10.0,
             pa_deg: 0.0,
@@ -312,6 +343,15 @@ mod tests {
         let p = photometry_from_xmatches(&on_host, &xmatches, &config).unwrap();
         assert_eq!(p.source_id.as_deref(), Some("2"));
         assert_close!(p.sep_arcsec, 0.0, epsilon = 1e-6);
+
+        let mut placeholder = legacy_row(3, 10.0, 20.0 + 0.5 / 3600.0);
+        placeholder.insert("objtype", "DUP");
+        xmatches
+            .get_mut(&config.ls_dr10_catalog)
+            .unwrap()
+            .insert(0, placeholder);
+        let p = photometry_from_xmatches(&on_host, &xmatches, &config).unwrap();
+        assert_eq!(p.source_id.as_deref(), Some("2"), "DUP rows carry no flux");
 
         let off_footprint = best_host("NED", "NGC 2", 50.0, -10.0);
         assert!(photometry_from_xmatches(&off_footprint, &xmatches, &config).is_none());

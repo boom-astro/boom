@@ -51,7 +51,7 @@ def _fits_table(tmp_path, columns=None, rows=2):
         ):
             # FITS pads character columns out to the declared width.
             data[name] = np.array(["NGC 1234    "[:12]] * rows, dtype="S12")
-        elif name in ("z_qual", "Diam_qual"):
+        elif name in ("z_qual", "Diam_qual", "ET_flag"):
             data[name] = np.array(
                 [True, False][:rows] * (rows // 2 or 1), dtype=bool
             )
@@ -85,7 +85,7 @@ def test_conversion_keeps_types_the_reader_can_coerce(tmp_path):
 
 
 def test_conversion_drops_columns_boom_does_not_store(tmp_path):
-    """NED-LVS publishes ~30 columns and BOOM stores 28; carrying the rest
+    """NED-LVS publishes 84 columns and BOOM stores 33; carrying the rest
     through pandas costs memory for data dropped immediately."""
     extra = [*COLUMNS, "some_unused_column"]
     out = _to_parquet(

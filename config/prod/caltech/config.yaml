@@ -413,7 +413,7 @@ host_galaxy:
   isophote_mag: 25.0 # puts Legacy R_e on the NED-LVS D25 scale
   ps1_catalog: PS1_DR2 # host photometry fallback, queried at the host's position
   photometry_match_arcsec: 2.0
-  stellar_mass_catalog: null # logM of the best host, queried at its center
+  stellar_mass_catalog: null # logM of the best host when its Legacy photometry gives none
   ps1_fallback: {}
 # Moving-object discovery, run once each ZTF night is over by the linker-ztf
 # service, which deploys with the rest of the prod profile.
@@ -560,6 +560,9 @@ crossmatch:
         tMASSphot: 1
         Mstar: 1
         Mstar_unc: 1
+        SFR_W4: 1
+        SFR_hybrid: 1
+        ET_flag: 1
         Diam: 1
         Diam_ba: 1
         Diam_pa: 1
@@ -769,6 +772,8 @@ crossmatch:
         nobs_i: 1
         nobs_z: 1
         flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
         fracflux_w1: 1
     LSDR9:
       radius: 30.0
@@ -809,6 +814,9 @@ crossmatch:
         nobs_g: 1
         nobs_r: 1
         nobs_z: 1
+        flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -900,6 +908,9 @@ crossmatch:
         tMASSphot: 1
         Mstar: 1
         Mstar_unc: 1
+        SFR_W4: 1
+        SFR_hybrid: 1
+        ET_flag: 1
         Diam: 1
         Diam_ba: 1
         Diam_pa: 1
@@ -1109,6 +1120,8 @@ crossmatch:
         nobs_i: 1
         nobs_z: 1
         flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
         fracflux_w1: 1
     LSDR9:
       radius: 30.0
@@ -1149,6 +1162,9 @@ crossmatch:
         nobs_g: 1
         nobs_r: 1
         nobs_z: 1
+        flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -1240,6 +1256,9 @@ crossmatch:
         tMASSphot: 1
         Mstar: 1
         Mstar_unc: 1
+        SFR_W4: 1
+        SFR_hybrid: 1
+        ET_flag: 1
         Diam: 1
         Diam_ba: 1
         Diam_pa: 1
@@ -1449,6 +1468,8 @@ crossmatch:
         nobs_i: 1
         nobs_z: 1
         flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
         fracflux_w1: 1
     LSDR9:
       radius: 30.0
@@ -1489,6 +1510,9 @@ crossmatch:
         nobs_g: 1
         nobs_r: 1
         nobs_z: 1
+        flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -1911,6 +1935,9 @@ crossmatch:
         tMASSphot: 1
         Mstar: 1
         Mstar_unc: 1
+        SFR_W4: 1
+        SFR_hybrid: 1
+        ET_flag: 1
         Diam: 1
         Diam_ba: 1
         Diam_pa: 1
@@ -2120,6 +2147,8 @@ crossmatch:
         nobs_i: 1
         nobs_z: 1
         flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
         fracflux_w1: 1
     LSDR9:
       radius: 30.0
@@ -2160,6 +2189,9 @@ crossmatch:
         nobs_g: 1
         nobs_r: 1
         nobs_z: 1
+        flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
     AllWISE:
       radius: 2.0
       use_distance: false
@@ -2265,6 +2297,9 @@ crossmatch:
         tMASSphot: 1
         Mstar: 1
         Mstar_unc: 1
+        SFR_W4: 1
+        SFR_hybrid: 1
+        ET_flag: 1
         Diam: 1
         Diam_ba: 1
         Diam_pa: 1
@@ -2474,6 +2509,8 @@ crossmatch:
         nobs_i: 1
         nobs_z: 1
         flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
         fracflux_w1: 1
     LSDR9:
       radius: 30.0
@@ -2514,6 +2551,9 @@ crossmatch:
         nobs_g: 1
         nobs_r: 1
         nobs_z: 1
+        flux_ivar_w1: 1
+        flux_ivar_w2: 1
+        flux_ivar_w3: 1
     AllWISE:
       radius: 3.0
       use_distance: false
