@@ -247,7 +247,7 @@ workers:
   decam:
     command_interval: 500
     alert:
-      n_workers: 1
+      n_workers: 3
     enrichment:
       n_workers: 1
     filter:
