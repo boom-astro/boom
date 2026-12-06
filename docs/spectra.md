@@ -116,3 +116,52 @@ that FOURMOST does not have yet.
 Either producer writes `.avro` files with `--output-dir` in place of
 `--bootstrap-servers`; `kafka_producer <survey>` replays files from
 `data/alerts/<survey>/spectra`.
+
+## Flag photometric alerts with archival spectra
+
+The archival object index supplies spectrum coverage to photometric filters.
+The [opt-in crossmatch configuration](examples/archival-spectrum-crossmatch.yaml)
+matches each ZTF or LSST position to the nearest indexed object within 1.5 arcsec.
+The [filter pipeline](examples/archival-spectrum-filter.json) flags
+a positive `spectrum_records` count and adds `has_archival_spectrum` to the
+filter annotations. An unmatched position or an indexed watchlist object with
+zero spectra does not pass. Treat the match as positional in crowded fields
+or for high-proper-motion sources.
+
+1. Stage the public archive object and visit shards and run the
+   [archival catalog ingests](catalogs.md#archival-spectroscopy-updates).
+   Confirm the object catalog is populated before enabling the crossmatch.
+2. Merge the example `crossmatch` entries into the target deployment's
+   overrides and run `make check-configs` before deploying. Apply the entries
+   to the API and the alert workers. The default deployment config leaves
+   this crossmatch disabled.
+3. Use the filter pipeline for one ZTF filter and one LSST filter. Supply the
+   intended ZTF program IDs in `permissions.ZTF`. Check a covered position,
+   a nearby zero-spectrum watchlist object, and a position outside the
+   crossmatch radius before activation.
+4. To seed crossmatches for existing objects, run `reprocess_crossmatch` for
+   ZTF and LSST with `catalogs: [Archival_Spectrum_Objects]` and
+   `skip_existing: true`. After publishing later archival revisions, refresh
+   the same catalog on both surveys with `skip_existing: false`. BOOM stores
+   matches on the alert object at ingestion time, so older empty matches and
+   counts need that refresh. Reprocessing updates the saved matches for
+   future filter evaluations.
+
+### SDSS staging replay
+
+On an isolated deployment with an SDSS topic, run `kafka_consumer sdss` and
+`scheduler sdss`. Publish a small public archive footprint to the staging
+broker using a staging-specific checkpoint:
+
+```sh
+uv run python -m boompy.spectra.release --footprint archival-spectra-footprint.jsonl.gz \
+  --survey SDSS --revision 1 --seen staging-sdss-seen.sqlite \
+  --bootstrap-servers "$STAGING_KAFKA"
+```
+
+Verify that a dated visit appears in `SDSS_alerts`, that an independent visit
+updates `SDSS_alerts_aux.spectra` and enrichment, and that an SDSS spectrum
+filter emits the same FITS locator. Use a validation reference window that
+contains the replayed observation times. Stage the corresponding object index
+before exercising the ZTF and LSST coverage filters. The SDSS event replay
+and the staged object catalog ingestion are distinct inputs to this check.
