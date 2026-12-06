@@ -258,6 +258,7 @@ pub fn galaxy_from_legacy(
 pub const NED: &str = "NED";
 pub(super) const SPECTROSCOPIC: &str = "spectroscopic";
 pub(super) const PHOTOMETRIC: &str = "photometric";
+const Z_INDEPENDENT: &str = "zIndependent";
 pub const LS_DR10: &str = "LSDR10";
 pub const LS_DR9: &str = "LSDR9";
 
@@ -393,6 +394,13 @@ pub(super) fn stellar_mass_row(
         .map(|(doc, ..)| doc)
 }
 
+pub(super) fn drop_redshift_distance(dist_mpc: &mut Option<f64>, method: &mut Option<String>) {
+    if method.as_deref() != Some(Z_INDEPENDENT) {
+        *dist_mpc = None;
+        *method = None;
+    }
+}
+
 pub(super) fn add_spectroscopic_redshift(
     galaxy: &mut GalaxyCandidate,
     spectra: &[Document],
@@ -409,6 +417,7 @@ pub(super) fn add_spectroscopic_redshift(
         galaxy.redshift_type = Some(SPECTROSCOPIC.to_string());
         galaxy.redshift_catalog = Some(config.desi_catalog.clone());
         galaxy.redshift_source_id = opt_objname(doc, "_id");
+        drop_redshift_distance(&mut galaxy.dist_mpc, &mut galaxy.dist_mpc_method);
     }
 }
 

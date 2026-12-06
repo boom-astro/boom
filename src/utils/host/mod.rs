@@ -281,6 +281,7 @@ async fn add_spectrum_at_host_center(
         host.z_type = Some(catalog::SPECTROSCOPIC.to_string());
         host.z_catalog = Some(config.desi_catalog.clone());
         host.z_source_id = catalog::opt_objname(spectrum, "_id");
+        catalog::drop_redshift_distance(&mut host.dist_mpc, &mut host.dist_mpc_method);
     }
 }
 
