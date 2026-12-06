@@ -1,0 +1,24 @@
+# Merge into a deployment's overrides after ingesting archival-spectrum-objects.
+crossmatch:
+  ztf:
+    Archival_Spectrum_Objects:
+      radius: 1.5
+      use_distance: false
+      max_results: 1
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        spectrum_records: 1
+        independent_visits: 1
+  lsst:
+    Archival_Spectrum_Objects:
+      radius: 1.5
+      use_distance: false
+      max_results: 1
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        spectrum_records: 1
+        independent_visits: 1
