@@ -97,7 +97,7 @@ pub enum Reader {
     Regalade,
     EuclidSpe,
     EuclidPhz,
-    /// ZTF SCoPe variable-source classifications, converted from Zenodo CSV zips.
+    /// ZTF SCoPe variable-source classifications, from Zenodo parquet zips.
     Scope,
 }
 
@@ -426,8 +426,8 @@ pub const CATALOGS: &[CatalogDef] = &[
         collection: "SCoPe",
         title: "ZTF SCoPe",
         description: "DNN and XGBoost variable-source classifications across 44 classes for \
-                      ZTF light curves in 635 fields (Zenodo record 18894536), published as \
-                      24 RA-hour CSV zip archives.",
+                      ZTF light curves in 637 fields (Zenodo record 20057104), published as \
+                      24 RA-hour parquet zip archives.",
         reader: Reader::Scope,
         source: Source::Fetched,
         aliases: &[],

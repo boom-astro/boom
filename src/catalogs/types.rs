@@ -2345,7 +2345,7 @@ impl super::arrow::FromRecordBatch for EuclidPhz {
 impl HasCoordinates for EuclidPhz {}
 
 // ---------------------------------------------------------------------------
-// ZTF SCoPe -- parquet converted from Zenodo record 18894536 CSV archives
+// ZTF SCoPe -- parquet from Zenodo record 20057104 archives
 // ---------------------------------------------------------------------------
 
 /// One light-curve row of the ZTF Source Classification Project (SCoPe) catalog.
