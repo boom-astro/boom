@@ -43,6 +43,12 @@ const DIET_SALPETER_TO_CHABRIER_DEX: f64 = -0.093;
 /// not depend on whether it was imaged in i.
 const BELL_ONTO_TAYLOR_DEX: f64 = -0.25;
 
+const TAYLOR_2011_SLOPE: f64 = 0.70;
+const BELL_2003_SLOPE: f64 = 1.097;
+
+/// M/L uncertainty of the color relations, ~0.1 dex (Bell et al. 2003).
+const MAX_COLOR_TERM_ERROR_DEX: f64 = 0.1;
+
 /// Cluver et al. (2014) calibrate W1-W2 (Vega) over this range.
 const W1_W2_RANGE: (f64, f64) = (-0.05, 0.2);
 
@@ -84,6 +90,19 @@ fn flux(doc: &Document, band: &str, ebv: f64) -> Option<f64> {
 
 fn magnitude(doc: &Document, band: &str, ebv: f64) -> Option<f64> {
     flux(doc, band, ebv).map(|f| LS_NANOMAGGY_ZERO_POINT - 2.5 * f.log10())
+}
+
+fn magnitude_error(doc: &Document, band: &str) -> Option<f64> {
+    let flux = opt_f64(doc, &format!("flux_{band}"))?;
+    let ivar = opt_f64(doc, &format!("flux_ivar_{band}"))?;
+    Some(2.5 / std::f64::consts::LN_10 / (flux * ivar.sqrt()))
+}
+
+fn color_is_precise(doc: &Document, blue: &str, red: &str, slope: f64) -> bool {
+    match (magnitude_error(doc, blue), magnitude_error(doc, red)) {
+        (Some(b), Some(r)) => slope * b.hypot(r) <= MAX_COLOR_TERM_ERROR_DEX,
+        _ => false,
+    }
 }
 
 /// Redshift for the K-correction and luminosity distance in Mpc. A
@@ -174,10 +193,13 @@ fn rest_frame(blue: f64, red: f64, z: f64, k_blue: &[&[f64]], k_red: &[&[f64]]) 
 /// Taylor et al. (2011), eq. 7: log M/L_i = -0.68 + 0.70 (g-i).
 fn taylor_2011(doc: &Document, z: f64, dm: f64, ebv: f64) -> Option<Estimate> {
     let (g, i) = (magnitude(doc, "g", ebv)?, magnitude(doc, "i", ebv)?);
+    if !color_is_precise(doc, "g", "i", TAYLOR_2011_SLOPE) {
+        return None;
+    }
     let (gi, k_i) = rest_frame(g, i, z, kcor::G_GI, kcor::I_GI);
     let abs_i = i - dm - k_i;
     Some(Estimate {
-        log_value: -0.68 + 0.70 * gi - 0.4 * (abs_i - SUN_ABS_MAG_I),
+        log_value: -0.68 + TAYLOR_2011_SLOPE * gi - 0.4 * (abs_i - SUN_ABS_MAG_I),
         method: TAYLOR_2011_GI,
     })
 }
@@ -185,10 +207,13 @@ fn taylor_2011(doc: &Document, z: f64, dm: f64, ebv: f64) -> Option<Estimate> {
 /// Bell et al. (2003), table 7: log M/L_r = -0.306 + 1.097 (g-r), on Taylor's scale.
 fn bell_2003(doc: &Document, z: f64, dm: f64, ebv: f64) -> Option<Estimate> {
     let (g, r) = (magnitude(doc, "g", ebv)?, magnitude(doc, "r", ebv)?);
+    if !color_is_precise(doc, "g", "r", BELL_2003_SLOPE) {
+        return None;
+    }
     let (gr, k_r) = rest_frame(g, r, z, kcor::G_GR, kcor::R_GR);
     let abs_r = r - dm - k_r;
     Some(Estimate {
-        log_value: -0.306 + 1.097 * gr - 0.4 * (abs_r - SUN_ABS_MAG_R)
+        log_value: -0.306 + BELL_2003_SLOPE * gr - 0.4 * (abs_r - SUN_ABS_MAG_R)
             + DIET_SALPETER_TO_CHABRIER_DEX
             + BELL_ONTO_TAYLOR_DEX,
         method: BELL_2003_GR,
