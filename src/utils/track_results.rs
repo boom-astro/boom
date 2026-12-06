@@ -14,7 +14,7 @@ use apache_avro::Schema;
 use mongodb::bson::{doc, Document};
 use mongodb::Collection;
 use rdkafka::producer::FutureProducer;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tracing::{info, instrument, warn};
 
 const CURSOR_ID: &str = "linker_results_cursor";
@@ -186,7 +186,7 @@ impl TrackPublisher {
             programids_and_epochs(&alerts, &survey.survey, track_of.keys().copied().collect())
                 .await?;
 
-        let mut latest: HashMap<(&str, &str), Passed> = HashMap::new();
+        let mut passing: HashMap<(&str, &str), Vec<Passed>> = HashMap::new();
         for filter in filters {
             let permitted = filter
                 .permissions
@@ -207,21 +207,17 @@ impl TrackPublisher {
                     else {
                         continue;
                     };
-                    let key = (filter.id.as_str(), track_id);
-                    if latest.get(&key).is_some_and(|kept| kept.jd >= jd) {
-                        continue;
-                    }
                     let mut annotations =
                         doc.get_document("annotations").cloned().unwrap_or_default();
                     annotations.insert("track_id", track_id);
-                    latest.insert(
-                        key,
-                        Passed {
+                    passing
+                        .entry((filter.id.as_str(), track_id))
+                        .or_default()
+                        .push(Passed {
                             jd,
                             candid,
                             annotations: serde_json::to_string(&annotations)?,
-                        },
-                    );
+                        });
                 }
             }
         }
@@ -231,46 +227,74 @@ impl TrackPublisher {
             .map(|filter| (filter.id.as_str(), filter.name.as_str()))
             .collect();
         let passed_at = chrono::Utc::now().timestamp_millis() as f64;
-        let mut results: HashMap<i64, Vec<FilterResults>> = HashMap::new();
-        for ((filter_id, _), passed) in latest {
-            results
-                .entry(passed.candid)
-                .or_default()
-                .push(FilterResults {
-                    filter_id: filter_id.to_string(),
-                    filter_name: names[filter_id].to_string(),
-                    passed_at,
-                    annotations: passed.annotations,
-                });
-        }
+        let mut choices: Vec<((&str, &str), Vec<Passed>)> = passing
+            .into_iter()
+            .map(|(key, mut passed)| {
+                passed.sort_by(|a, b| a.jd.total_cmp(&b.jd));
+                (key, passed)
+            })
+            .collect();
+        let mut unbuildable: HashSet<i64> = HashSet::new();
 
         let topic = format!("{}_alerts_results", survey.survey);
         let mut published = 0;
-        for (candid, filter_results) in results {
-            let built = match survey
-                .build(&HashMap::from([(candid, filter_results)]), &alerts)
-                .await
-            {
-                Ok(built) => built,
-                Err(error) => {
-                    warn!(%error, candid, survey = %survey.survey, "could not build the alert of a track");
-                    continue;
+        while !choices.is_empty() {
+            let mut by_candid: HashMap<i64, Vec<((&str, &str), Vec<Passed>)>> = HashMap::new();
+            for (key, mut passed) in choices.drain(..) {
+                while passed
+                    .last()
+                    .is_some_and(|newest| unbuildable.contains(&newest.candid))
+                {
+                    passed.pop();
                 }
-            };
-            for alert in &built {
-                let delivery =
-                    send_alert_to_kafka(alert, &self.schema, &self.producer, &topic).await?;
-                let failed = match delivery.await {
-                    Ok(Ok(_)) => None,
-                    Ok(Err((error, _))) => Some(error.to_string()),
-                    Err(error) => Some(error.to_string()),
+                if let Some(newest) = passed.last() {
+                    by_candid
+                        .entry(newest.candid)
+                        .or_default()
+                        .push((key, passed));
+                }
+            }
+            for (candid, keys) in by_candid {
+                let filter_results: Vec<FilterResults> = keys
+                    .iter()
+                    .filter_map(|((filter_id, _), passed)| {
+                        passed.last().map(|newest| FilterResults {
+                            filter_id: filter_id.to_string(),
+                            filter_name: names[*filter_id].to_string(),
+                            passed_at,
+                            annotations: newest.annotations.clone(),
+                        })
+                    })
+                    .collect();
+                let built = match survey
+                    .build(&HashMap::from([(candid, filter_results)]), &alerts)
+                    .await
+                {
+                    Ok(built) if !built.is_empty() => built,
+                    outcome => {
+                        if let Err(error) = outcome {
+                            warn!(%error, candid, survey = %survey.survey, "could not build the alert of a track, trying an older one");
+                        }
+                        unbuildable.insert(candid);
+                        choices.extend(keys);
+                        continue;
+                    }
                 };
-                if let Some(error) = failed {
-                    return Err(FilterWorkerError::Kafka(format!(
-                        "could not deliver alert {candid}: {error}"
-                    )));
+                for alert in &built {
+                    let delivery =
+                        send_alert_to_kafka(alert, &self.schema, &self.producer, &topic).await?;
+                    let failed = match delivery.await {
+                        Ok(Ok(_)) => None,
+                        Ok(Err((error, _))) => Some(error.to_string()),
+                        Err(error) => Some(error.to_string()),
+                    };
+                    if let Some(error) = failed {
+                        return Err(FilterWorkerError::Kafka(format!(
+                            "could not deliver alert {candid}: {error}"
+                        )));
+                    }
+                    published += 1;
                 }
-                published += 1;
             }
         }
         Ok(published)
