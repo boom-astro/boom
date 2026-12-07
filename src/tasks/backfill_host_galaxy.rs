@@ -84,6 +84,9 @@ pub struct BackfillHostGalaxyParams {
     /// Only records with a Legacy row lacking r flux and `nobs_r`, re-read from its catalog first.
     #[serde(default)]
     pub refresh_without_r: bool,
+    /// Every record, with Legacy rows missing a projection column re-read from their catalog first.
+    #[serde(default)]
+    pub refresh_missing_columns: bool,
     /// Report what would be written without writing it.
     #[serde(default)]
     pub dry_run: bool,
@@ -112,6 +115,12 @@ impl BackfillHostGalaxyParams {
         if self.no_host_pass && self.refresh_without_r {
             return Err(
                 "no_host_pass needs every record scanned, not refresh_without_r".to_string(),
+            );
+        }
+        if self.refresh_without_r && self.refresh_missing_columns {
+            return Err(
+                "refresh_missing_columns already re-reads the rows refresh_without_r selects"
+                    .to_string(),
             );
         }
         Ok(())
@@ -190,11 +199,29 @@ fn failed(e: impl std::fmt::Display) -> super::TaskError {
     super::TaskError::Failed(e.to_string())
 }
 
+#[derive(Clone, Copy)]
+enum StaleRow {
+    WithoutR,
+    MissingColumns,
+}
+
 #[derive(Clone)]
 struct RowRefresh {
     catalog: String,
     collection: mongodb::Collection<Document>,
     projection: Document,
+    stale: StaleRow,
+}
+
+fn missing_column(row: &Document, projection: &Document) -> bool {
+    projection.iter().any(|(name, include)| {
+        name != "_id"
+            && !matches!(
+                include,
+                Bson::Int32(0) | Bson::Int64(0) | Bson::Boolean(false)
+            )
+            && !row.contains_key(name)
+    })
 }
 
 fn without_r(row: &Document, star_types: &[String]) -> bool {
@@ -227,7 +254,10 @@ async fn refresh_rows(
         };
         let ids: Vec<Bson> = rows
             .iter()
-            .filter(|row| without_r(row, star_types))
+            .filter(|row| match refresh.stale {
+                StaleRow::WithoutR => without_r(row, star_types),
+                StaleRow::MissingColumns => missing_column(row, &refresh.projection),
+            })
             .filter_map(|row| row.get("_id").cloned())
             .collect();
         if ids.is_empty() {
@@ -611,7 +641,13 @@ pub async fn run(
         .get(&params.survey)
         .cloned()
         .unwrap_or_default();
-    let refreshes: Vec<RowRefresh> = if params.refresh_without_r {
+    let refreshing = params.refresh_without_r || params.refresh_missing_columns;
+    let stale = if params.refresh_missing_columns {
+        StaleRow::MissingColumns
+    } else {
+        StaleRow::WithoutR
+    };
+    let refreshes: Vec<RowRefresh> = if refreshing {
         xmatch_configs
             .iter()
             .filter(|xmatch| {
@@ -621,12 +657,13 @@ pub async fn run(
                 catalog: xmatch.catalog.clone(),
                 collection: db.collection(xmatch.collection.as_deref().unwrap_or(&xmatch.catalog)),
                 projection: xmatch.projection.clone(),
+                stale,
             })
             .collect()
     } else {
         Vec::new()
     };
-    if params.refresh_without_r && refreshes.is_empty() {
+    if refreshing && refreshes.is_empty() {
         return Err(super::TaskError::InvalidParams(format!(
             "neither {} nor {} is crossmatched for {}",
             config.ls_dr10_catalog, config.ls_dr9_catalog, params.survey
@@ -770,13 +807,13 @@ pub async fn run(
                 catalog: None,
                 survey: Some(params.survey.to_string().to_lowercase()),
             },
-            if params.refresh_without_r {
+            if refreshing {
                 Operation::Backfill
             } else {
                 Operation::Recompute
             },
             doc! {
-                "field": if params.refresh_without_r {
+                "field": if refreshing {
                     let catalogs: Vec<String> = refreshes
                         .iter()
                         .map(|refresh| format!("cross_matches.{}", refresh.catalog))
@@ -790,6 +827,7 @@ pub async fn run(
                 "unreadable": unreadable as i64,
                 "skip_existing": params.skip_existing,
                 "refresh_without_r": params.refresh_without_r,
+                "refresh_missing_columns": params.refresh_missing_columns,
             },
         )
         .await;
