@@ -857,8 +857,35 @@ crossmatch:
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
-    Euclid_DR1_SPE: null
-    Euclid_DR1_PHZ: null
+    Euclid_DR1_SPE:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        spe_class: 1
+        spe_z: 1
+        spe_z_err: 1
+        spe_z_prob: 1
+        spe_subclass: 1
+        spe_gal_prob: 1
+        spe_qso_prob: 1
+    Euclid_DR1_PHZ:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        phz_median: 1
+        phz_70_int_1: 1
+        phz_70_int_2: 1
+        phz_classification: 1
+        phz_weight: 1
+        flux_vis_unif: 1
   lsst:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -1230,8 +1257,35 @@ crossmatch:
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
-    Euclid_DR1_SPE: null
-    Euclid_DR1_PHZ: null
+    Euclid_DR1_SPE:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        spe_class: 1
+        spe_z: 1
+        spe_z_err: 1
+        spe_z_prob: 1
+        spe_subclass: 1
+        spe_gal_prob: 1
+        spe_qso_prob: 1
+    Euclid_DR1_PHZ:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        phz_median: 1
+        phz_70_int_1: 1
+        phz_70_int_2: 1
+        phz_classification: 1
+        phz_weight: 1
+        flux_vis_unif: 1
   decam:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -1603,8 +1657,35 @@ crossmatch:
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
-    Euclid_DR1_SPE: null
-    Euclid_DR1_PHZ: null
+    Euclid_DR1_SPE:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        spe_class: 1
+        spe_z: 1
+        spe_z_err: 1
+        spe_z_prob: 1
+        spe_subclass: 1
+        spe_gal_prob: 1
+        spe_qso_prob: 1
+    Euclid_DR1_PHZ:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        phz_median: 1
+        phz_70_int_1: 1
+        phz_70_int_2: 1
+        phz_classification: 1
+        phz_weight: 1
+        flux_vis_unif: 1
   argus: {}
   roman:
     LSPSC:
@@ -1969,8 +2050,35 @@ crossmatch:
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
-    Euclid_DR1_SPE: null
-    Euclid_DR1_PHZ: null
+    Euclid_DR1_SPE:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        spe_class: 1
+        spe_z: 1
+        spe_z_err: 1
+        spe_z_prob: 1
+        spe_subclass: 1
+        spe_gal_prob: 1
+        spe_qso_prob: 1
+    Euclid_DR1_PHZ:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        phz_median: 1
+        phz_70_int_1: 1
+        phz_70_int_2: 1
+        phz_classification: 1
+        phz_weight: 1
+        flux_vis_unif: 1
   winter:
     Gaia_DR3:
       radius: 2.0 # 2 arcseconds
@@ -2332,8 +2440,35 @@ crossmatch:
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
-    Euclid_DR1_SPE: null
-    Euclid_DR1_PHZ: null
+    Euclid_DR1_SPE:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        spe_class: 1
+        spe_z: 1
+        spe_z_err: 1
+        spe_z_prob: 1
+        spe_subclass: 1
+        spe_gal_prob: 1
+        spe_qso_prob: 1
+    Euclid_DR1_PHZ:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        phz_median: 1
+        phz_70_int_1: 1
+        phz_70_int_2: 1
+        phz_classification: 1
+        phz_weight: 1
+        flux_vis_unif: 1
     watchlist_wtp:
       radius: 2.75 # 2.75 arcseconds, one WISE pixel
       use_distance: false
@@ -2719,8 +2854,35 @@ crossmatch:
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
-    Euclid_DR1_SPE: null
-    Euclid_DR1_PHZ: null
+    Euclid_DR1_SPE:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        spe_class: 1
+        spe_z: 1
+        spe_z_err: 1
+        spe_z_prob: 1
+        spe_subclass: 1
+        spe_gal_prob: 1
+        spe_qso_prob: 1
+    Euclid_DR1_PHZ:
+      radius: 4.0 # 4 arcseconds, about 30 kpc at z 1-2
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        survey: 1
+        phz_median: 1
+        phz_70_int_1: 1
+        phz_70_int_2: 1
+        phz_classification: 1
+        phz_weight: 1
+        flux_vis_unif: 1
   fritz:
     Gaia_DR3:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
