@@ -1,6 +1,5 @@
 use super::STATS_COLLECTION;
 use crate::api::models::response;
-use crate::api::routes::babamul::{BabamulAcl, BabamulUser};
 use crate::utils::enums::Survey;
 use crate::utils::ingest_stats::{stat_id, INGEST_STATS_COLLECTION};
 use actix_web::{get, web, HttpResponse};
@@ -18,7 +17,13 @@ const PREVIOUS_NIGHT_CACHE_KEY: &str = "live_ingest_previous";
 const LIVE_INGEST_CACHE_SECS: f64 = 60.0;
 const PREVIOUS_NIGHT_CACHE_SECS: f64 = 600.0;
 const BIN_MINUTES: u32 = 10;
-const LIVE_SURVEYS: [Survey; 4] = [Survey::Ztf, Survey::Lsst, Survey::Decam, Survey::Winter];
+const LIVE_SURVEYS: [Survey; 5] = [
+    Survey::Ztf,
+    Survey::Lsst,
+    Survey::Decam,
+    Survey::Winter,
+    Survey::Argus,
+];
 
 static RECOUNT: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
@@ -224,7 +229,6 @@ async fn read_cache(collection: &Collection<LiveIngestCache>, key: &str) -> Opti
 )]
 #[get("/stats/live")]
 pub async fn get_live_ingest(
-    current_user: Option<web::ReqData<BabamulUser>>,
     query: web::Query<LiveIngestQuery>,
     db: web::Data<Database>,
 ) -> HttpResponse {
@@ -232,7 +236,7 @@ pub async fn get_live_ingest(
     let night = query.night;
     let (cache_key, cache_secs) = night.cache();
 
-    let mut live = match read_cache(&stats_collection, cache_key).await {
+    let live = match read_cache(&stats_collection, cache_key).await {
         Some(live) => live,
         None => {
             let _recount = RECOUNT.lock().await;
@@ -265,10 +269,6 @@ pub async fn get_live_ingest(
             }
         }
     };
-
-    if !current_user.is_some_and(|user| user.has_acl(BabamulAcl::Winter)) {
-        live.surveys.retain(|survey| survey.survey != "winter");
-    }
 
     response::ok(
         &format!("live ingest for the night of {}", live.date),

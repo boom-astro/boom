@@ -6,6 +6,7 @@ use crate::utils::enums::Survey;
 use crate::utils::lightcurves::{
     analyze_photometry, prepare_photometry, Band, PerBandProperties, PhotometryMag,
 };
+use crate::utils::microlensing::{self, MicrolensingInput, Observer};
 use apache_avro_derive::AvroSchema;
 use apache_avro_macros::serdavro;
 use mongodb::bson::{doc, Document};
@@ -106,6 +107,20 @@ pub struct RomanAlertProperties {
     pub photstats: PerBandProperties,
 }
 
+/// Alert then forced difference fluxes up to this alert, seen from L2, for the microlensing fit.
+pub fn microlensing_input(alert: &RomanAlertForEnrichment) -> MicrolensingInput {
+    let photometry = alert.prv_candidates.iter().chain(&alert.fp_hists);
+    MicrolensingInput {
+        ra: alert.candidate.dia_source.ra,
+        dec: alert.candidate.dia_source.dec,
+        observer: Observer::SunEarthL2,
+        points: microlensing::flux_points(
+            photometry.map(|p| (p.jd, p.flux, p.flux_err, p.band.as_ref())),
+            alert.candidate.jd,
+        ),
+    }
+}
+
 pub struct RomanEnrichmentWorker {
     input_queue: String,
     output_queue: String,
@@ -125,6 +140,7 @@ impl EnrichmentWorker for RomanEnrichmentWorker {
         let db: mongodb::Database = config.build_db().await?;
         let client = db.client().clone();
         let alert_collection = db.collection("ROMAN_alerts");
+        microlensing::load_ephemeris().await;
 
         let input_queue = "ROMAN_alerts_enrichment_queue".to_string();
         let output_queue = "ROMAN_alerts_filter_queue".to_string();
@@ -174,6 +190,16 @@ impl EnrichmentWorker for RomanEnrichmentWorker {
 
         let now = flare::Time::now().to_jd();
 
+        // CPU-only, so the fits run on the Rayon pool.
+        let microlensing_inputs: Vec<MicrolensingInput> =
+            alerts.iter().map(microlensing_input).collect();
+        let mut microlensing_fits =
+            tokio::task::spawn_blocking(move || microlensing::fit_many(&microlensing_inputs))
+                .await
+                .inspect_err(|e| warn!("microlensing fitting failed for the whole batch: {}", e))
+                .ok()
+                .map(Vec::into_iter);
+
         let mut updates = Vec::new();
         let mut processed_alerts = Vec::new();
         for alert in alerts {
@@ -181,12 +207,14 @@ impl EnrichmentWorker for RomanEnrichmentWorker {
 
             let properties = self.get_alert_properties(&alert).await?;
 
-            let update_alert_document = doc! {
-                "$set": {
-                    "properties": mongify(&properties),
-                    "updated_at": now,
-                }
+            let mut set_doc = doc! {
+                "properties": mongify(&properties),
+                "updated_at": now,
             };
+            if let Some(fit) = microlensing_fits.as_mut().and_then(Iterator::next) {
+                set_doc.insert("microlensing_fit", microlensing::to_bson(fit.as_ref()));
+            }
+            let update_alert_document = doc! { "$set": set_doc };
 
             let update = WriteModel::UpdateOne(
                 UpdateOneModel::builder()

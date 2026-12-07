@@ -1,6 +1,6 @@
 use crate::alert::{
-    LsstCandidate, LsstForcedPhot, LsstObject, LsstPrvCandidate, ZtfCandidate, ZtfForcedPhot,
-    ZtfObject, ZtfPrvCandidate, LSST_ZTF_XMATCH_RADIUS, ZTF_LSST_XMATCH_RADIUS,
+    xmatch_radius, LsstCandidate, LsstForcedPhot, LsstObject, LsstPrvCandidate, ZtfCandidate,
+    ZtfForcedPhot, ZtfObject, ZtfPrvCandidate,
 };
 use crate::api::models::response;
 use crate::api::routes::babamul::surveys::alerts::{EnrichedLsstAlert, EnrichedZtfAlert};
@@ -63,6 +63,8 @@ struct ObjHost {
     z_err: Option<f64>,
     #[serde(default)]
     z_type: Option<String>,
+    z_catalog: Option<String>,
+    z_source_id: Option<String>,
     dist_mpc: Option<f64>,
     dist_mpc_method: Option<String>,
     sep_arcsec: f64,
@@ -80,6 +82,8 @@ impl From<&StoredHostCandidate> for ObjHost {
             z: host.z,
             z_err: host.z_err,
             z_type: host.z_type.clone(),
+            z_catalog: host.z_catalog.clone(),
+            z_source_id: host.z_source_id.clone(),
             dist_mpc: host.dist_mpc,
             dist_mpc_method: host.dist_mpc_method.clone(),
             sep_arcsec: host.sep_arcsec,
@@ -171,10 +175,8 @@ pub async fn get_object(
     current_user: Option<web::ReqData<BabamulUser>>,
     db: web::Data<Database>,
 ) -> HttpResponse {
-    // TODO: implement permissions for Babamul users, so we
-    // can constrain access to certain surveys' datapoints
-    let _current_user = match current_user {
-        Some(user) => user,
+    let ztf_programids = match current_user {
+        Some(user) => user.ztf_programids(),
         None => {
             return HttpResponse::Unauthorized().body("Unauthorized");
         }
@@ -201,7 +203,7 @@ pub async fn get_object(
             let mut alert_cursor = match alerts_collection
                 .find(doc! {
                     "objectId": &object_id,
-                    "candidate.programid": 1, // Babamul only returns public ZTF alerts
+                    "candidate.programid": {"$in": ztf_programids.clone()},
                 })
                 .with_options(find_options_recent)
                 .await
@@ -277,7 +279,7 @@ pub async fn get_object(
                 .find_one(doc! {
                     "coordinates.radec_geojson": {
                         "$nearSphere": [ra - 180.0, dec],
-                        "$maxDistance": ZTF_LSST_XMATCH_RADIUS,
+                        "$maxDistance": xmatch_radius(&Survey::Ztf, &Survey::Lsst),
                     },
                 })
                 .await
@@ -319,21 +321,20 @@ pub async fn get_object(
                 object_id: object_id.clone(),
                 candidate: newest_alert.candidate,
                 properties: newest_alert.properties,
-                // Limit photometry to programid 1 (public ZTF alerts)
                 prv_candidates: aux_entry
                     .prv_candidates
                     .into_iter()
-                    .filter(|c| c.prv_candidate.programid == 1)
+                    .filter(|c| ztf_programids.contains(&c.prv_candidate.programid))
                     .collect(),
                 prv_nondetections: aux_entry
                     .prv_nondetections
                     .into_iter()
-                    .filter(|c| c.prv_candidate.programid == 1)
+                    .filter(|c| ztf_programids.contains(&c.prv_candidate.programid))
                     .collect(),
                 fp_hists: aux_entry
                     .fp_hists
                     .into_iter()
-                    .filter(|c| c.fp_hist.programid == 1)
+                    .filter(|c| ztf_programids.contains(&c.fp_hist.programid))
                     .collect(),
                 classifications: newest_alert.classifications,
                 classifications_history,
@@ -411,7 +412,7 @@ pub async fn get_object(
                 .find_one(doc! {
                     "coordinates.radec_geojson": {
                         "$nearSphere": [ra - 180.0, dec],
-                        "$maxDistance": LSST_ZTF_XMATCH_RADIUS,
+                        "$maxDistance": xmatch_radius(&Survey::Lsst, &Survey::Ztf),
                     },
                 })
                 .await
@@ -434,21 +435,20 @@ pub async fn get_object(
                             object_id: ztf_obj.object_id,
                             ra: ztf_radec.0,
                             dec: ztf_radec.1,
-                            // Limit photometry to programid 1 (public ZTF alerts)
                             prv_candidates: ztf_obj
                                 .prv_candidates
                                 .into_iter()
-                                .filter(|c| c.prv_candidate.programid == 1)
+                                .filter(|c| ztf_programids.contains(&c.prv_candidate.programid))
                                 .collect(),
                             prv_nondetections: ztf_obj
                                 .prv_nondetections
                                 .into_iter()
-                                .filter(|c| c.prv_candidate.programid == 1)
+                                .filter(|c| ztf_programids.contains(&c.prv_candidate.programid))
                                 .collect(),
                             fp_hists: ztf_obj
                                 .fp_hists
                                 .into_iter()
-                                .filter(|c| c.fp_hist.programid == 1)
+                                .filter(|c| ztf_programids.contains(&c.fp_hist.programid))
                                 .collect(),
                             distance_arcsec: flare::spatial::great_circle_distance(
                                 ra,
@@ -1194,8 +1194,7 @@ async fn fetch_object_photometry(
                 .map_err(aux_lookup_error(object_id))?
                 .ok_or_else(not_found)?;
 
-            // Limit photometry to programid 1 (public ZTF alerts), as the object
-            // endpoint does.
+            // Model inputs stay on public ZTF alerts (programid 1).
             Ok((
                 serde_json::json!({
                     "prv_candidates": aux.prv_candidates

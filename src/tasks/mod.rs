@@ -44,6 +44,7 @@ pub mod catalog_ingest;
 pub mod copy_cutouts;
 pub mod enrich_reprocess;
 pub mod export_catalog;
+pub mod hold_tracks_to_precision;
 pub mod link_tracks;
 pub mod migrate_fp_flux;
 pub mod migrate_snr;
@@ -53,6 +54,7 @@ pub mod mpcorb_ingest;
 pub mod prepare_catalog;
 pub mod propagate_orbits;
 pub mod publish_tracks;
+pub mod rematch_aliases;
 pub mod repair_photometry;
 pub mod reprocess_crossmatch;
 pub mod sso_baselines;
@@ -105,9 +107,11 @@ pub enum TaskType {
     BackfillHostGalaxy,
     BackfillHpx,
     BackfillTrackElements,
+    HoldTracksToPrecision,
     PublishTracks,
     RepairPhotometry,
     ReprocessCrossmatch,
+    RematchAliases,
     MigrateSnr,
     MigrateFpFlux,
     MigrateZtfFlux,
@@ -117,7 +121,7 @@ pub enum TaskType {
 }
 
 impl TaskType {
-    pub const ALL: [TaskType; 23] = [
+    pub const ALL: [TaskType; 25] = [
         Self::CatalogIngest,
         Self::StreamKowalskiAlerts,
         Self::CopyCutouts,
@@ -132,9 +136,11 @@ impl TaskType {
         Self::BackfillHostGalaxy,
         Self::BackfillHpx,
         Self::BackfillTrackElements,
+        Self::HoldTracksToPrecision,
         Self::PublishTracks,
         Self::RepairPhotometry,
         Self::ReprocessCrossmatch,
+        Self::RematchAliases,
         Self::MigrateSnr,
         Self::MigrateFpFlux,
         Self::MigrateZtfFlux,
@@ -159,9 +165,11 @@ impl TaskType {
             Self::BackfillHostGalaxy => backfill_host_galaxy::TASK_TYPE,
             Self::BackfillHpx => backfill_hpx::TASK_TYPE,
             Self::BackfillTrackElements => backfill_track_elements::TASK_TYPE,
+            Self::HoldTracksToPrecision => hold_tracks_to_precision::TASK_TYPE,
             Self::PublishTracks => publish_tracks::TASK_TYPE,
             Self::RepairPhotometry => repair_photometry::TASK_TYPE,
             Self::ReprocessCrossmatch => reprocess_crossmatch::TASK_TYPE,
+            Self::RematchAliases => rematch_aliases::TASK_TYPE,
             Self::MigrateSnr => migrate_snr::TASK_TYPE,
             Self::MigrateFpFlux => migrate_fp_flux::TASK_TYPE,
             Self::MigrateZtfFlux => migrate_ztf_flux::TASK_TYPE,
@@ -285,6 +293,19 @@ pub const TASKS: &[TaskSpec] = &[
         params_schema: || schema_of::<backfill_track_elements::BackfillTrackElementsParams>(),
     },
     TaskSpec {
+        id: hold_tracks_to_precision::TASK_TYPE,
+        title: "Hold stored tracks to their survey's astrometric precision",
+        description: "Refit every stored track the way the linker refits a new or extended \
+                      one: detections beyond 5 sigma of their survey's precision are dropped \
+                      one at a time or a night at a time, and a track that would lose more \
+                      than a quarter of its detections, or keep fewer than 4, is deleted. \
+                      Unidentified tracks over two nights are left to the two-night rule. \
+                      Holds the tracks lock one batch at a time. Run with dry_run first.",
+        idempotent: true,
+        destructive: true,
+        params_schema: || schema_of::<hold_tracks_to_precision::HoldTracksToPrecisionParams>(),
+    },
+    TaskSpec {
         id: publish_tracks::TASK_TYPE,
         title: "Publish tracks to the track filters",
         description: "Run the active filters reading `track` over the alerts of the given \
@@ -330,8 +351,9 @@ pub const TASKS: &[TaskSpec] = &[
     TaskSpec {
         id: mpcorb_ingest::TASK_TYPE,
         title: "Refresh MPC orbital elements",
-        description: "Re-download MPCORB and swap it into MPC_orbits. The scheduler does \
-                      this on its own; use this to force a refresh or validate a parse.",
+        description: "Rebuild MPC_orbits from the replicated MPC orbit table, or from MPCORB \
+                      where there is none. The scheduler does this on its own; use this to \
+                      force a refresh or validate a parse.",
         // Staged and swapped atomically, so a rerun replaces wholesale.
         idempotent: true,
         destructive: false,
@@ -462,6 +484,20 @@ pub const TASKS: &[TaskSpec] = &[
         params_schema: || schema_of::<reprocess_crossmatch::ReprocessCrossmatchParams>(),
     },
     TaskSpec {
+        id: rematch_aliases::TASK_TYPE,
+        title: "Rebuild cross-survey aliases",
+        description: "Recompute the aliases linking objects across surveys from their \
+                      positions with the current matching radii, and replace the stored \
+                      ones. The alert workers only ever add aliases, so links made under \
+                      earlier radii stay until this runs. Objects of every survey but ZTF \
+                      are matched against the others, then objects left without a \
+                      counterpart are emptied, which reads all of ZTF_alerts_aux. Run with \
+                      dry_run first.",
+        idempotent: true,
+        destructive: true,
+        params_schema: || schema_of::<rematch_aliases::RematchAliasesParams>(),
+    },
+    TaskSpec {
         id: migrate_snr::TASK_TYPE,
         title: "Recompute signal-to-noise for ZTF and LSST",
         description: "Recompute snr_psf, snr_ap and (for ZTF) apFlux/apFluxErr on alerts \
@@ -579,6 +615,12 @@ pub fn validate_params(task_type: &str, params: &serde_json::Value) -> Result<()
                     .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             parsed.validate().map_err(TaskError::InvalidParams)
         }
+        hold_tracks_to_precision::TASK_TYPE => {
+            let parsed: hold_tracks_to_precision::HoldTracksToPrecisionParams =
+                serde_json::from_value(params.clone())
+                    .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            parsed.validate().map_err(TaskError::InvalidParams)
+        }
         publish_tracks::TASK_TYPE => {
             let parsed: publish_tracks::PublishTracksParams =
                 serde_json::from_value(params.clone())
@@ -626,6 +668,12 @@ pub fn validate_params(task_type: &str, params: &serde_json::Value) -> Result<()
         }
         reprocess_crossmatch::TASK_TYPE => {
             let parsed: reprocess_crossmatch::ReprocessCrossmatchParams =
+                serde_json::from_value(params.clone())
+                    .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            parsed.validate_params().map_err(TaskError::InvalidParams)
+        }
+        rematch_aliases::TASK_TYPE => {
+            let parsed: rematch_aliases::RematchAliasesParams =
                 serde_json::from_value(params.clone())
                     .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             parsed.validate_params().map_err(TaskError::InvalidParams)
@@ -719,6 +767,7 @@ pub fn single_flight_key(
             .and_then(|c| c.as_str())
             .map(|catalog| doc! { "catalog": catalog }),
         backfill_track_elements::TASK_TYPE => Some(doc! {}),
+        hold_tracks_to_precision::TASK_TYPE => Some(doc! {}),
         publish_tracks::TASK_TYPE => Some(doc! {}),
         // One migration of a collection at a time: two concurrent runs would
         // rewrite the same documents with the same pipeline, wasting a large
@@ -787,6 +836,7 @@ pub fn single_flight_key(
                 .map(|survey| doc! { "survey": survey })
                 .unwrap_or_default(),
         ),
+        rematch_aliases::TASK_TYPE => Some(doc! {}),
         // Not keyed by survey, even though it takes one: `all` is the default
         // and rewrites the ZTF and LSST collections both, so a key on the survey
         // string would let an `all` run and a `ztf` run race over the same
@@ -863,6 +913,11 @@ pub async fn dispatch(
                 .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             backfill_track_elements::run(ctx, params).await
         }
+        hold_tracks_to_precision::TASK_TYPE => {
+            let params = hold_tracks_to_precision::HoldTracksToPrecisionParams::deserialize(params)
+                .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            hold_tracks_to_precision::run(ctx, params).await
+        }
         publish_tracks::TASK_TYPE => {
             let params = publish_tracks::PublishTracksParams::deserialize(params)
                 .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
@@ -937,6 +992,11 @@ pub async fn dispatch(
             let params = reprocess_crossmatch::ReprocessCrossmatchParams::deserialize(params)
                 .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             reprocess_crossmatch::run(ctx, params).await
+        }
+        rematch_aliases::TASK_TYPE => {
+            let params = rematch_aliases::RematchAliasesParams::deserialize(params)
+                .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            rematch_aliases::run(ctx, params).await
         }
         migrate_snr::TASK_TYPE => {
             let params = migrate_snr::MigrateSnrParams::deserialize(params)

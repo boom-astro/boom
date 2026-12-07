@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::associate::AssociationResult;
 use super::photometry::HostPhotometry;
+use super::rband::RFlux;
 
 const ARCSEC_PER_RADIAN: f64 = 206_264.806_247_096_36;
 
@@ -22,6 +23,8 @@ pub struct StoredHostCandidate {
     pub orientation_is_nominal: bool,
     /// REX only: band of the S/N and blending cuts, r unless r was not observed.
     pub rex_snr_band: Option<String>,
+    #[serde(default)]
+    pub r_flux: Option<RFlux>,
     pub ra: f64,
     pub dec: f64,
     /// Angular separation from the transient, arcsec.
@@ -41,10 +44,27 @@ pub struct StoredHostCandidate {
     pub z_err: Option<f64>,
     #[serde(default)]
     pub z_type: Option<String>,
+    #[serde(default)]
+    pub z_catalog: Option<String>,
+    #[serde(default)]
+    pub z_source_id: Option<String>,
     /// Adopted distance in Mpc, redshift-independent only when
     /// `dist_mpc_method` says so.
     pub dist_mpc: Option<f64>,
     pub dist_mpc_method: Option<String>,
+    /// log10 of the stellar mass in solar masses: a scaling relation on the
+    /// Legacy photometry, else the stellar-mass catalog's, else NED-LVS's.
+    #[serde(default)]
+    pub log_mstar: Option<f64>,
+    /// The catalog `log_mstar` came from, or the relation that produced it.
+    #[serde(default)]
+    pub log_mstar_method: Option<String>,
+    /// log10 of the star formation rate in solar masses per year: NED-LVS's,
+    /// else one from the Legacy W3 flux.
+    #[serde(default)]
+    pub log_sfr: Option<f64>,
+    #[serde(default)]
+    pub log_sfr_method: Option<String>,
     pub a_arcsec: f64,
     pub b_arcsec: f64,
     pub pa_deg: f64,
@@ -58,8 +78,30 @@ pub struct HostSummary {
     pub name: Option<String>,
     pub catalog: Option<String>,
     pub z: Option<f64>,
+    #[serde(default)]
+    pub z_err: Option<f64>,
+    #[serde(default)]
+    pub z_type: Option<String>,
+    #[serde(default)]
+    pub z_catalog: Option<String>,
+    #[serde(default)]
+    pub z_source_id: Option<String>,
+    #[serde(default)]
+    pub ra: Option<f64>,
+    #[serde(default)]
+    pub dec: Option<f64>,
+    #[serde(default)]
+    pub posterior: Option<f64>,
     pub dist_mpc: Option<f64>,
     pub dist_mpc_method: Option<String>,
+    #[serde(default)]
+    pub log_mstar: Option<f64>,
+    #[serde(default)]
+    pub log_mstar_method: Option<String>,
+    #[serde(default)]
+    pub log_sfr: Option<f64>,
+    #[serde(default)]
+    pub log_sfr_method: Option<String>,
     pub sep_arcsec: f64,
     pub sep_kpc: Option<f64>,
     pub d_dlr: f64,
@@ -71,8 +113,19 @@ impl From<&StoredHostCandidate> for HostSummary {
             name: host.objname.clone(),
             catalog: host.catalog.clone(),
             z: host.z,
+            z_err: host.z_err,
+            z_type: host.z_type.clone(),
+            z_catalog: host.z_catalog.clone(),
+            z_source_id: host.z_source_id.clone(),
+            ra: Some(host.ra),
+            dec: Some(host.dec),
+            posterior: Some(host.posterior),
             dist_mpc: host.dist_mpc,
             dist_mpc_method: host.dist_mpc_method.clone(),
+            log_mstar: host.log_mstar,
+            log_mstar_method: host.log_mstar_method.clone(),
+            log_sfr: host.log_sfr,
+            log_sfr_method: host.log_sfr_method.clone(),
             sep_arcsec: host.sep_arcsec,
             sep_kpc: host.sep_kpc,
             d_dlr: host.d_dlr,
@@ -106,6 +159,7 @@ impl HostGalaxyAssociation {
                 size_is_isophotal: c.galaxy.size_is_isophotal,
                 orientation_is_nominal: c.galaxy.orientation_is_nominal,
                 rex_snr_band: c.galaxy.rex_snr_band.clone(),
+                r_flux: c.galaxy.r_flux.clone(),
                 ra: c.galaxy.ra,
                 dec: c.galaxy.dec,
                 sep_arcsec: c.separation_arcsec,
@@ -122,8 +176,14 @@ impl HostGalaxyAssociation {
                 z: c.galaxy.redshift,
                 z_err: c.galaxy.redshift_err,
                 z_type: c.galaxy.redshift_type.clone(),
+                z_catalog: c.galaxy.redshift_catalog.clone(),
+                z_source_id: c.galaxy.redshift_source_id.clone(),
                 dist_mpc: c.galaxy.dist_mpc,
                 dist_mpc_method: c.galaxy.dist_mpc_method.clone(),
+                log_mstar: None,
+                log_mstar_method: None,
+                log_sfr: None,
+                log_sfr_method: None,
                 a_arcsec: c.galaxy.a_arcsec,
                 b_arcsec: c.galaxy.b_arcsec,
                 pa_deg: c.galaxy.pa_deg,
@@ -168,6 +228,8 @@ mod tests {
             redshift: Some(0.004),
             redshift_err: Some(0.000_1),
             redshift_type: None,
+            redshift_catalog: None,
+            redshift_source_id: None,
             dist_mpc,
             dist_mpc_method: dist_mpc.map(|_| "zIndependent".to_string()),
             mag: None,
@@ -179,6 +241,7 @@ mod tests {
             diam_survey: None,
             orientation_is_nominal: false,
             rex_snr_band: None,
+            r_flux: None,
         }
     }
 

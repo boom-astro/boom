@@ -23,10 +23,10 @@
 
 use boom::conf::{load_dotenv, AppConfig, LinkerConfig};
 use boom::utils::discovery::{
-    associates_known, attach_pass, designations, known_movers, load_unknown, load_window,
-    persist_clusters, persist_fast, persist_fast_tracklets, persist_tracks, recall,
-    reference_epoch, satellites, thor_clusters, track_detections, tracklets_per_night, Stop,
-    ThorSearch,
+    associates_known, attach_pass, designations, known_comets, known_movers, load_unknown,
+    load_window, persist_clusters, persist_comets, persist_fast, persist_fast_tracklets,
+    persist_tracks, recall, reference_epoch, satellites, thor_clusters, track_detections,
+    tracklets_per_night, Stop, ThorSearch,
 };
 use boom::utils::fast::{fast_tracks, lsst_trails, FastSearch};
 use boom::utils::heliolinc::{link_tracklets, Conics, LinkConfig, Track, KM_S_PER_AU_DAY};
@@ -39,7 +39,7 @@ use boom::utils::track_results::TrackPublisher;
 use boom::utils::tracks::{lock_is_held, COUNTERS_COLLECTION};
 use clap::Parser;
 use mongodb::bson::{doc, Document};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
@@ -284,6 +284,29 @@ async fn run_night(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop:
     );
     let mut done = true;
     let mut found: Vec<Vec<i64>> = Vec::new();
+
+    // Rubin does not associate comets, so they would otherwise reach the search as unknowns.
+    if let Some(orbits) = catalog.as_deref().filter(|_| !detections.is_empty()) {
+        if stop.requested() {
+            done = false;
+        } else {
+            let pass = Instant::now();
+            let comets = known_comets(&detections, orbits);
+            let report = persist_comets(db, &comets, &detections, dry_run, stop).await;
+            done &= report.complete();
+            let matched: HashSet<i64> = comets.iter().flat_map(|(_, ids)| ids).copied().collect();
+            detections.retain(|d| !matched.contains(&d.id));
+            info!(
+                comets = comets.len(),
+                detections = matched.len(),
+                stored = report.stored,
+                unchanged = report.unchanged,
+                wrote = report.ran && !dry_run,
+                seconds = pass.elapsed().as_secs_f64(),
+                "known comets pass done"
+            );
+        }
+    }
 
     if cfg.link && !detections.is_empty() && stop.requested() {
         done = false;
@@ -576,6 +599,9 @@ async fn sleep_or_stop(duration: Duration, stop: &Stop, wake: &Notify) -> bool {
         _ = wake.notified() => true,
     }
 }
+
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 #[tokio::main]
 async fn main() {

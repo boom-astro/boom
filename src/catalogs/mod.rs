@@ -36,6 +36,10 @@ use tracing::instrument;
 /// its own right.
 pub const STATE_COLLECTION: &str = "catalog_state";
 
+pub const ARCHIVAL_REPEAT_RV_COLLECTION: &str = "Archival_Repeat_RV_v1";
+pub const ARCHIVAL_SPECTRUM_OBJECTS: &str = "Archival_Spectrum_Objects";
+pub const ARCHIVAL_SPECTRUM_VISITS: &str = "Archival_Spectrum_Visits";
+
 /// The task type whose runs populate these collections.
 const TASK_TYPE_CATALOG_INGEST: &str = crate::tasks::catalog_ingest::TASK_TYPE;
 pub(crate) const PS1_HOSTS_COLLECTION: &str = "PS1_DR2_HOSTS";
@@ -67,6 +71,8 @@ pub enum Reader {
     CatWise2020,
     /// Gaia DR3, read straight from the published gzipped CSV.
     GaiaDr3,
+    /// Gaia DR4, parquet cut down to the stored columns by boompy.
+    GaiaDr4,
     /// GALEX GUVcat_AIS, read straight from the published gzipped CSV.
     Galex,
     /// VSX, fixed-width text.
@@ -77,13 +83,22 @@ pub enum Reader {
     /// Legacy Survey DR9, parquet merged from the published sweep and photo-z
     /// FITS pairs.
     LsDr9,
+    LsDr10,
     /// Legacy Survey point-source scores, staged gzipped JSONL exported from
     /// BOOM's own copy.
     Lspsc,
+    ArchivalRepeatRv,
+    ArchivalSpectrumObjects,
+    ArchivalSpectrumVisits,
     Erass1,
     FiveXmm,
     TwoSxps,
     FourFgl,
+    Regalade,
+    EuclidSpe,
+    EuclidPhz,
+    /// ZTF SCoPe variable-source classifications, from Zenodo parquet zips.
+    Scope,
 }
 
 /// Where a catalog's files come from, which decides whether BOOM may delete
@@ -212,6 +227,17 @@ pub const CATALOGS: &[CatalogDef] = &[
         aliases: &[],
     },
     CatalogDef {
+        id: "gaia-dr4",
+        collection: "Gaia_DR4",
+        title: "Gaia DR4",
+        description: "Astrometry, G/BP/RP photometry, variability flags and DSC class \
+                      probabilities for 2.0 billion sources, read column by column from \
+                      ESA's 2,813 parquet files.",
+        reader: Reader::GaiaDr4,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
         id: "galex",
         collection: "GALEX",
         title: "GALEX GUVcat_AIS",
@@ -255,6 +281,16 @@ pub const CATALOGS: &[CatalogDef] = &[
         aliases: &[],
     },
     CatalogDef {
+        id: "lsdr10",
+        collection: "LSDR10",
+        title: "Legacy Survey DR10.1",
+        description: "Fluxes, Tractor shapes and photo-z posteriors for 2.8 billion sources, \
+                      read from the LSDB HATS mirror one HEALPix partition at a time.",
+        reader: Reader::LsDr10,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
         id: "lsdr9",
         collection: "LSDR9",
         title: "Legacy Survey DR9 (north)",
@@ -276,6 +312,35 @@ pub const CATALOGS: &[CatalogDef] = &[
                       its own copy: run the export_catalog task, stage the result, ingest \
                       it. See docs/catalogs.md.",
         reader: Reader::Lspsc,
+        source: Source::Staged,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "archival-repeat-rv",
+        collection: ARCHIVAL_REPEAT_RV_COLLECTION,
+        title: "Archival repeat radial velocity candidates",
+        description:
+            "Ranked repeat-RV candidates from public LAMOST, SDSS, DESI and 4MOST visit metadata.",
+        reader: Reader::ArchivalRepeatRv,
+        source: Source::Staged,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "archival-spectrum-objects",
+        collection: ARCHIVAL_SPECTRUM_OBJECTS,
+        title: "Archival spectroscopy objects",
+        description:
+            "Versioned source inventory and candidates awaiting spectra, with watchlist gains.",
+        reader: Reader::ArchivalSpectrumObjects,
+        source: Source::Staged,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "archival-spectrum-visits",
+        collection: ARCHIVAL_SPECTRUM_VISITS,
+        title: "Archival spectroscopy visits",
+        description: "Versioned exposure and coadd metadata with archive FITS locators.",
+        reader: Reader::ArchivalSpectrumVisits,
         source: Source::Staged,
         aliases: &[],
     },
@@ -320,6 +385,50 @@ pub const CATALOGS: &[CatalogDef] = &[
         description: "Gamma-ray sources from 14 years of Fermi-LAT, with 95% error ellipses, \
                       fluxes, variability and associations. One table, converted from FITS.",
         reader: Reader::FourFgl,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "regalade",
+        collection: "REGALADE_v2",
+        title: "REGALADE v2",
+        description: "71 million galaxies within 2000 Mpc with distance, redshift, size and \
+                      stellar mass, the mass copied onto an alert's best host. One FITS \
+                      table, fetched in slices of rows.",
+        reader: Reader::Regalade,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "euclid-dr1-spe",
+        collection: "Euclid_DR1_SPE",
+        title: "Euclid DR1 spectroscopic redshifts",
+        description: "Galaxies and QSOs with a reliable NISP grism redshift (rank-0 \
+                      spe_z_prob >= 0.99), Wide Survey and Deep, joined from IRSA's HATS \
+                      tables one classification partition at a time.",
+        reader: Reader::EuclidSpe,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "euclid-dr1-phz",
+        collection: "Euclid_DR1_PHZ",
+        title: "Euclid DR1 photometric redshifts",
+        description: "Photo-z summaries and VIS/NISP fluxes for unflagged galaxies in the \
+                      Euclid Deep Fields, from IRSA's HATS mirror. Wide follows once IRSA \
+                      publishes it.",
+        reader: Reader::EuclidPhz,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "scope",
+        collection: "SCoPe",
+        title: "ZTF SCoPe",
+        description: "DNN and XGBoost variable-source classifications across 44 classes for \
+                      ZTF light curves in 637 fields (Zenodo record 20057104), published as \
+                      24 RA-hour parquet zip archives.",
+        reader: Reader::Scope,
         source: Source::Fetched,
         aliases: &[],
     },
@@ -630,6 +739,12 @@ pub async fn add_catalog(
         params.batch_size,
         params.channel_capacity,
     );
+    let inserter = match def.reader {
+        Reader::ArchivalSpectrumObjects | Reader::ArchivalSpectrumVisits => {
+            inserter.with_versioned_updates()
+        }
+        _ => inserter,
+    };
     let mut report = AddCatalogReport {
         catalog: def.id.to_string(),
         collection: def.collection.to_string(),
@@ -699,8 +814,13 @@ pub async fn add_catalog(
 
         let done_count = (report.chunks_ingested + report.chunks_resumed) as u64;
         ctx.info(format!(
-            "chunk {} done ({}/{}): {} read, {} inserted",
-            chunk.id, done_count, report.chunks_total, ingested.read, ingested.inserted
+            "chunk {} done ({}/{}): {} read, {} inserted, {} updated",
+            chunk.id,
+            done_count,
+            report.chunks_total,
+            ingested.read,
+            ingested.inserted,
+            ingested.updated
         ));
         if ingested.skipped > 0 {
             // Said here as well as in the ledger, because the difference between
@@ -725,6 +845,32 @@ pub async fn add_catalog(
         // catalog should not be servable anyway.
         ctx.info(format!("building indexes on {}", def.collection));
         inserter.create_indexes(true).await?;
+        if def.collection == ARCHIVAL_REPEAT_RV_COLLECTION {
+            crate::utils::db::create_index(
+                &db.collection::<Document>(def.collection),
+                doc! {"pair_sigma": -1, "delta_km_s": -1, "_id": 1},
+                false,
+            )
+            .await
+            .map_err(IngestError::from)?;
+            crate::utils::db::create_index(
+                &db.collection::<Document>(def.collection),
+                doc! {"comparison": 1, "pair_sigma": -1, "delta_km_s": -1, "_id": 1},
+                false,
+            )
+            .await
+            .map_err(IngestError::from)?;
+        }
+        let index = match def.reader {
+            Reader::ArchivalSpectrumObjects => Some(doc! {"lists": 1, "_id": 1}),
+            Reader::ArchivalSpectrumVisits => Some(doc! {"object_id": 1, "mjd": 1, "_id": 1}),
+            _ => None,
+        };
+        if let Some(keys) = index {
+            crate::utils::db::create_index(&inserter.collection(), keys, false)
+                .await
+                .map_err(IngestError::from)?;
+        }
         if !finish_state(&state, def.collection, claim).await? {
             return Err(CatalogError::Preempted {
                 chunk: "the final state write".to_string(),
@@ -865,16 +1011,31 @@ async fn ingest_file(
             Ok(arrow::ingest_parquet::<types::CatWise2020>(inserter, path).await?)
         }
         Reader::GaiaDr3 => Ok(csv::ingest_csv::<types::Gaia>(inserter, path).await?),
+        Reader::GaiaDr4 => Ok(arrow::ingest_parquet::<types::GaiaDr4>(inserter, path).await?),
         Reader::Galex => Ok(csv::ingest_csv::<types::Galex>(inserter, path).await?),
         Reader::Vsx => Ok(ascii::ingest_ascii::<types::Vsx>(inserter, path).await?),
         Reader::PanStarrs => Ok(arrow::ingest_parquet::<types::PanStarrs>(inserter, path).await?),
         Reader::Ps1Hosts => Ok(jsonl::ingest_jsonl::<types::Ps1Host>(inserter, path).await?),
         Reader::LsDr9 => Ok(arrow::ingest_parquet::<types::LsDr9>(inserter, path).await?),
+        Reader::LsDr10 => Ok(arrow::ingest_parquet::<types::LsDr10>(inserter, path).await?),
         Reader::Lspsc => Ok(jsonl::ingest_jsonl::<types::Lspsc>(inserter, path).await?),
+        Reader::ArchivalRepeatRv => {
+            Ok(jsonl::ingest_jsonl::<types::ArchivalRepeatRv>(inserter, path).await?)
+        }
+        Reader::ArchivalSpectrumObjects => {
+            Ok(jsonl::ingest_jsonl::<types::ArchivalSpectrumObject>(inserter, path).await?)
+        }
+        Reader::ArchivalSpectrumVisits => {
+            Ok(jsonl::ingest_jsonl::<types::ArchivalSpectrumVisit>(inserter, path).await?)
+        }
         Reader::Erass1 => Ok(arrow::ingest_parquet::<types::Erass1>(inserter, path).await?),
         Reader::FiveXmm => Ok(arrow::ingest_parquet::<types::FiveXmm>(inserter, path).await?),
         Reader::TwoSxps => Ok(arrow::ingest_parquet::<types::TwoSxps>(inserter, path).await?),
         Reader::FourFgl => Ok(arrow::ingest_parquet::<types::FourFgl>(inserter, path).await?),
+        Reader::Regalade => Ok(arrow::ingest_parquet::<types::Regalade>(inserter, path).await?),
+        Reader::EuclidSpe => Ok(arrow::ingest_parquet::<types::EuclidSpe>(inserter, path).await?),
+        Reader::EuclidPhz => Ok(arrow::ingest_parquet::<types::EuclidPhz>(inserter, path).await?),
+        Reader::Scope => Ok(arrow::ingest_parquet::<types::Scope>(inserter, path).await?),
     }
 }
 
@@ -1038,7 +1199,7 @@ pub enum CatalogHealth {
     Undeclared,
     /// Declared in config, has no definition, and is not meant to have one --
     /// [`WITHOUT_DEFINITIONS`] names it and says why. Kept distinct from
-    /// `undeclared` so the two collections that are deliberately populated
+    /// `undeclared` so the collections that are deliberately populated
     /// elsewhere do not sit on the admin page as permanent typos, which is
     /// exactly how a real typo would stop being noticed.
     External,
@@ -1227,20 +1388,11 @@ pub async fn status(
 ///
 /// Delete an entry when its definition lands. A test requires each of these to
 /// still be undefined, so the list cannot quietly go stale.
-pub const WITHOUT_DEFINITIONS: &[(&str, &str)] = &[
-    (
-        "LSDR10",
-        "Legacy Survey DR10 with photo-z posteriors, fluxes and shape parameters \
-         (z_phot_mean, flux_*, shape_*, objtype, ebv), built outside BOOM with LSDB. A \
-         boompy module reading that HATS catalog the way allwise and panstarrs do would \
-         make this an ordinary definition; nobody has written one yet",
-    ),
-    (
-        "TNS",
-        "the Transient Name Server is a live, credentialed feed rather than an archival \
-         download, kept current by the tns_sync task instead of the catalog ingest path",
-    ),
-];
+pub const WITHOUT_DEFINITIONS: &[(&str, &str)] = &[(
+    "TNS",
+    "the Transient Name Server is a live, credentialed feed rather than an archival \
+     download, kept current by the tns_sync task instead of the catalog ingest path",
+)];
 
 /// Names a crossmatch entry may use without having an ingest definition.
 pub fn is_known_without_definition(collection: &str) -> bool {
@@ -1507,12 +1659,6 @@ mod crossmatch_validation_tests {
 
     #[test]
     fn a_collection_we_cannot_build_is_accepted_by_name() {
-        // TNS is a live credentialed feed and LSDR10 is built outside BOOM;
-        // both are real crossmatch targets and must not fail startup. Named
-        // from `WITHOUT_DEFINITIONS` rather than picked by hand -- `LSPSC`
-        // used to stand in here and proved nothing, because it is a defined
-        // catalog and so passes through `find_by_collection` instead. That
-        // these names stay undefined is asserted separately.
         for name in WITHOUT_DEFINITIONS.iter().map(|(name, _)| *name) {
             assert!(
                 validate_crossmatch(&crossmatch(&[name])).is_ok(),
@@ -1685,7 +1831,17 @@ mod source_tests {
             .collect();
         // lspsc is an export of BOOM's own copy and the DESI DR1 dwarfs are not
         // published: neither can be fetched, and their files must not be deleted.
-        assert_eq!(staged, vec!["desi-dr1-dwarfs", "panstarrs-hosts", "lspsc"]);
+        assert_eq!(
+            staged,
+            vec![
+                "desi-dr1-dwarfs",
+                "panstarrs-hosts",
+                "lspsc",
+                "archival-repeat-rv",
+                "archival-spectrum-objects",
+                "archival-spectrum-visits"
+            ]
+        );
     }
 
     #[test]
@@ -1938,7 +2094,7 @@ mod status_tests {
     /// The collections in `WITHOUT_DEFINITIONS` have no definition on purpose,
     /// and every deployment crossmatches at least one of them.
     ///
-    /// Reported as typos they are two rows of permanent false alarm on the
+    /// Reported as typos they are rows of permanent false alarm on the
     /// admin page, which is how a real typo stops being noticed.
     #[tokio::test]
     async fn a_name_that_is_meant_to_have_no_definition_says_so_instead() {

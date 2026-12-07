@@ -1,0 +1,13 @@
+[
+  {
+    "$match": {
+      "cross_matches.Archival_Spectrum_Objects.spectrum_records": {"$gt": 0}
+    }
+  },
+  {
+    "$project": {
+      "objectId": 1,
+      "annotations.has_archival_spectrum": {"$literal": true}
+    }
+  }
+]

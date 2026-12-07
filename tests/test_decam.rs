@@ -1,6 +1,6 @@
 #![recursion_limit = "512"] // for large bson docs and CutoutStorage's s3 client
 use boom::{
-    alert::{AlertWorker, ProcessAlertStatus, DECAM_LSST_XMATCH_RADIUS, DECAM_ZTF_XMATCH_RADIUS},
+    alert::{xmatch_radius, AlertWorker, ProcessAlertStatus},
     conf::{get_test_cutout_storage, get_test_db},
     enrichment::{EnrichmentWorker, ZtfEnrichmentWorker},
     filter::{
@@ -160,7 +160,7 @@ async fn test_filter_decam_alert_with_ztf_and_lsst_matches() {
     let (ztf_candid, ztf_object_id, _, _, ztf_bytes_content) =
         AlertRandomizer::new_randomized(Survey::Ztf)
             .ra(ra)
-            .dec(dec + 0.9 * DECAM_ZTF_XMATCH_RADIUS.to_degrees())
+            .dec(dec + 0.9 * xmatch_radius(&Survey::Decam, &Survey::Ztf).to_degrees())
             .get()
             .await;
     ztf_worker.process_alert(&ztf_bytes_content).await.unwrap();
@@ -169,7 +169,7 @@ async fn test_filter_decam_alert_with_ztf_and_lsst_matches() {
     let (lsst_candid, lsst_object_id, _, _, lsst_bytes_content) =
         AlertRandomizer::new_randomized(Survey::Lsst)
             .ra(ra)
-            .dec(dec - 0.9 * DECAM_LSST_XMATCH_RADIUS.to_degrees())
+            .dec(dec - 0.9 * xmatch_radius(&Survey::Decam, &Survey::Lsst).to_degrees())
             .get()
             .await;
     lsst_worker
@@ -253,7 +253,7 @@ async fn test_ztf_and_lsst_alerts_carry_their_decam_match() {
     let (ztf_candid, ztf_object_id, _, _, ztf_bytes_content) =
         AlertRandomizer::new_randomized(Survey::Ztf)
             .ra(ra)
-            .dec(dec + 0.9 * DECAM_ZTF_XMATCH_RADIUS.to_degrees())
+            .dec(dec + 0.9 * xmatch_radius(&Survey::Decam, &Survey::Ztf).to_degrees())
             .get()
             .await;
     ztf_worker.process_alert(&ztf_bytes_content).await.unwrap();
@@ -262,7 +262,7 @@ async fn test_ztf_and_lsst_alerts_carry_their_decam_match() {
     let (lsst_candid, lsst_object_id, _, _, lsst_bytes_content) =
         AlertRandomizer::new_randomized(Survey::Lsst)
             .ra(ra)
-            .dec(dec - 0.9 * DECAM_LSST_XMATCH_RADIUS.to_degrees())
+            .dec(dec - 0.9 * xmatch_radius(&Survey::Decam, &Survey::Lsst).to_degrees())
             .get()
             .await;
     lsst_worker
@@ -368,7 +368,7 @@ async fn test_decam_alert_links_a_ztf_object_without_aliases() {
     let (ztf_candid, ztf_object_id, _, _, ztf_bytes_content) =
         AlertRandomizer::new_randomized(Survey::Ztf)
             .ra(ra)
-            .dec(dec + 0.9 * DECAM_ZTF_XMATCH_RADIUS.to_degrees())
+            .dec(dec + 0.9 * xmatch_radius(&Survey::Decam, &Survey::Ztf).to_degrees())
             .get()
             .await;
     ztf_worker.process_alert(&ztf_bytes_content).await.unwrap();
@@ -397,7 +397,7 @@ async fn test_decam_alert_links_a_ztf_object_without_aliases() {
         .unwrap();
     assert_eq!(
         aux.get_document("aliases").unwrap(),
-        &doc! {"LSST": [], "DECAM": [&decam_object_id]}
+        &doc! {"LSST": [], "DECAM": [&decam_object_id], "WINTER": [], "ASKAP": [], "ROMAN": []}
     );
 
     drop_alert_from_collections(decam_candid, &Survey::Decam)

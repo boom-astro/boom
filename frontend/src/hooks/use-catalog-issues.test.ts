@@ -87,11 +87,10 @@ describe("countIssues", () => {
   });
 
   it("does not count a collection that is built outside the ingest path", () => {
-    // LSDR10 and TNS have no definition on purpose, and every deployment
-    // crossmatches at least one of them. Counted, the badge would be lit on
-    // every deployment forever, which is how a real issue goes unread.
+    // TNS has no definition on purpose, and every deployment crossmatches
+    // it. Counted, the badge would be lit on every deployment forever, which
+    // is how a real issue goes unread.
     const { count, label } = countIssues([
-      catalog("LSDR10", "external"),
       catalog("TNS", "external"),
       catalog("2mass", "present"),
     ]);

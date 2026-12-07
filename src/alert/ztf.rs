@@ -1,7 +1,11 @@
 use crate::{
     alert::{
-        base::{AlertError, AlertWorker, AlertWorkerError, ProcessAlertStatus, SchemaCache},
-        decam, lsst, LightcurveJdOnly, TimeSeries,
+        askap,
+        base::{
+            find_survey_matches, mean_position, AlertError, AlertWorker, AlertWorkerError,
+            ProcessAlertStatus, SchemaCache,
+        },
+        decam, lsst, roman, winter, LightcurveJdOnly, TimeSeries,
     },
     conf::{self, AppConfig},
     utils::{
@@ -18,7 +22,7 @@ use apache_avro_derive::AvroSchema;
 use apache_avro_macros::serdavro;
 use constcat::concat;
 use flare::Time;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_with::{serde_as, skip_serializing_none};
 use std::{collections::HashMap, ops::RangeInclusive};
@@ -32,11 +36,6 @@ const ZTF_DIFFMAGLIM_RANGE: RangeInclusive<f32> = 10.0..=30.0;
 pub const ZTF_POSITION_UNCERTAINTY: f64 = 2.;
 pub const ALERT_COLLECTION: &str = concat!(STREAM_NAME, "_alerts");
 pub const ALERT_AUX_COLLECTION: &str = concat!(STREAM_NAME, "_alerts_aux");
-
-pub const ZTF_LSST_XMATCH_RADIUS: f64 =
-    (ZTF_POSITION_UNCERTAINTY.max(lsst::LSST_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
-pub const ZTF_DECAM_XMATCH_RADIUS: f64 =
-    (ZTF_POSITION_UNCERTAINTY.max(decam::DECAM_POSITION_UNCERTAINTY) / 3600.0_f64).to_radians();
 
 fn fid2band(fid: i32) -> Result<Band, AlertError> {
     match fid {
@@ -856,10 +855,16 @@ where
 #[serdavro]
 #[derive(Debug, Deserialize, Serialize, ToSchema, Default)]
 pub struct ZtfAliases {
-    #[serde(rename = "LSST")]
+    #[serde(rename = "LSST", default)]
     pub lsst: Vec<String>,
-    #[serde(rename = "DECAM")]
+    #[serde(rename = "DECAM", default)]
     pub decam: Vec<String>,
+    #[serde(rename = "WINTER", default)]
+    pub winter: Vec<String>,
+    #[serde(rename = "ASKAP", default)]
+    pub askap: Vec<String>,
+    #[serde(rename = "ROMAN", default)]
+    pub roman: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -900,6 +905,8 @@ struct AlertAuxForUpdate {
     pub prv_nondetections: Vec<LightcurveJdOnly>,
     #[serde(default)]
     pub fp_hists: Vec<LightcurveJdOnly>,
+    #[serde(default)]
+    pub aliases: Option<Bson>,
     pub version: Option<i32>,
 }
 
@@ -914,6 +921,9 @@ pub struct ZtfAlertWorker {
     schema_cache: SchemaCache,
     lsst_alert_aux_collection: mongodb::Collection<Document>,
     decam_alert_aux_collection: mongodb::Collection<Document>,
+    winter_alert_aux_collection: mongodb::Collection<Document>,
+    askap_alert_aux_collection: mongodb::Collection<Document>,
+    roman_alert_aux_collection: mongodb::Collection<Document>,
 }
 
 impl ZtfAlertWorker {
@@ -931,31 +941,67 @@ impl ZtfAlertWorker {
         (new_prv_candidates, prv_nondetections)
     }
 
-    #[instrument(skip(self), err)]
-    async fn get_survey_matches(&self, ra: f64, dec: f64) -> Result<ZtfAliases, AlertError> {
-        let lsst_matches = self
-            .get_matches(
-                ra,
-                dec,
-                lsst::LSST_DEC_RANGE,
-                ZTF_LSST_XMATCH_RADIUS,
-                &self.lsst_alert_aux_collection,
-            )
-            .await?;
+    async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> ZtfAliases {
+        let [lsst, decam, winter, askap, roman] = find_survey_matches(
+            &Survey::Ztf,
+            ra,
+            dec,
+            known,
+            [
+                (Survey::Lsst, &self.lsst_alert_aux_collection),
+                (Survey::Decam, &self.decam_alert_aux_collection),
+                (Survey::Winter, &self.winter_alert_aux_collection),
+                (Survey::Askap, &self.askap_alert_aux_collection),
+                (Survey::Roman, &self.roman_alert_aux_collection),
+            ],
+        )
+        .await;
+        ZtfAliases {
+            lsst,
+            decam,
+            winter,
+            askap,
+            roman,
+        }
+    }
 
-        let decam_matches = self
-            .get_matches(
-                ra,
-                dec,
-                decam::DECAM_DEC_RANGE,
-                ZTF_DECAM_XMATCH_RADIUS,
-                &self.decam_alert_aux_collection,
-            )
-            .await?;
-        Ok(ZtfAliases {
-            lsst: lsst_matches,
-            decam: decam_matches,
-        })
+    async fn link_ztf_counterparts(
+        &self,
+        object_id: &str,
+        aliases: &ZtfAliases,
+    ) -> Result<(), AlertError> {
+        self.link_counterparts(
+            object_id,
+            &Survey::Ztf,
+            [
+                (
+                    aliases.lsst.as_slice(),
+                    &self.lsst_alert_aux_collection,
+                    Survey::Lsst,
+                ),
+                (
+                    aliases.decam.as_slice(),
+                    &self.decam_alert_aux_collection,
+                    Survey::Decam,
+                ),
+                (
+                    aliases.winter.as_slice(),
+                    &self.winter_alert_aux_collection,
+                    Survey::Winter,
+                ),
+                (
+                    aliases.askap.as_slice(),
+                    &self.askap_alert_aux_collection,
+                    Survey::Askap,
+                ),
+                (
+                    aliases.roman.as_slice(),
+                    &self.roman_alert_aux_collection,
+                    Survey::Roman,
+                ),
+            ],
+        )
+        .await
     }
 
     async fn get_existing_aux(
@@ -966,7 +1012,7 @@ impl ZtfAlertWorker {
             .alert_aux_collection_update
             .find_one(doc! { "_id": object_id })
             .projection(
-                doc! { "prv_candidates.jd": 1, "prv_nondetections.jd": 1, "fp_hists.jd": 1, "version": 1 },
+                doc! { "prv_candidates.jd": 1, "prv_nondetections.jd": 1, "fp_hists.jd": 1, "version": 1, "aliases": 1 },
             )
             .await
             .inspect_err(as_error!())?;
@@ -1070,31 +1116,32 @@ impl ZtfAlertWorker {
         fp_hists: Vec<ZtfForcedPhot>,
         now: f64,
     ) -> Result<(), AlertError> {
-        let survey_matches = Some(
-            self.get_survey_matches(ra, dec)
-                .await
-                .inspect_err(as_error!())?,
-        );
         let is_sso = prv_candidates
             .last()
             .is_some_and(|p| p.prv_candidate.ssnamenr.is_some());
-        if let Some(id) = survey_matches
-            .as_ref()
-            .and_then(|a| a.lsst.first())
-            .filter(|_| !is_sso)
-        {
-            self.link_counterpart(
-                &self.lsst_alert_aux_collection,
-                id,
-                object_id,
-                "ZTF",
-                "DECAM",
-            )
-            .await
-            .inspect_err(as_error!())?;
-        }
-
         let existing_alert_aux = self.get_existing_aux(object_id).await?;
+        let (match_ra, match_dec) = mean_position(
+            prv_candidates
+                .iter()
+                .filter_map(|p| Some((p.prv_candidate.ra?, p.prv_candidate.dec?))),
+        )
+        .unwrap_or((ra, dec));
+        let survey_matches = Some(
+            self.get_survey_matches(
+                match_ra,
+                match_dec,
+                existing_alert_aux
+                    .as_ref()
+                    .and_then(|aux| aux.aliases.as_ref())
+                    .filter(|_| !is_sso),
+            )
+            .await,
+        );
+        if let Some(aliases) = survey_matches.as_ref().filter(|_| !is_sso) {
+            self.link_ztf_counterparts(object_id, aliases)
+                .await
+                .inspect_err(as_error!())?;
+        }
 
         if let Some(existing) = existing_alert_aux {
             self.update_aux(
@@ -1246,6 +1293,15 @@ impl AlertWorker for ZtfAlertWorker {
         let decam_alert_aux_collection: mongodb::Collection<Document> =
             db.collection(&decam::ALERT_AUX_COLLECTION);
 
+        let winter_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&winter::ALERT_AUX_COLLECTION);
+
+        let askap_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&askap::ALERT_AUX_COLLECTION);
+
+        let roman_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(&roman::ALERT_AUX_COLLECTION);
+
         let worker = ZtfAlertWorker {
             xmatch_configs,
             host_galaxy_config: config.host_galaxy.clone(),
@@ -1256,6 +1312,9 @@ impl AlertWorker for ZtfAlertWorker {
             schema_cache: SchemaCache::default(),
             lsst_alert_aux_collection,
             decam_alert_aux_collection,
+            winter_alert_aux_collection,
+            askap_alert_aux_collection,
+            roman_alert_aux_collection,
             alert_aux_collection_update,
         };
         Ok(worker)

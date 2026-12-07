@@ -153,16 +153,22 @@ still resolves to the same catalog definition.
 | `desi-dr1-dwarfs` | `DESI_DR1_dwarfs` | parquet, from FITS, **staged** | 1 | Dwarf galaxies from DESI DR1 with stellar masses, distances and half-light radii, one row per galaxy. The DESIRT compilation, which is not published: stage `desi_dr1_dwarf_catalog.fits` at `<catalog data path>/staged/desi-dr1-dwarfs/`. Not the public DR1 dwarf value-added catalog. |
 | `catwise2020` | `CatWISE2020` | parquet, from IPAC tables | ~700 files | Mid-infrared W1/W2 photometry and proper motions. |
 | `gaia-dr3` | `Gaia_DR3` | gzipped CSV | ~3400 files | Astrometry, parallaxes, proper motions and G/BP/RP photometry for 1.8 billion sources. |
+| `gaia-dr4` | `Gaia_DR4` | parquet | 2,813 files | Astrometry, G/BP/RP photometry, variability flags and DSC quasar/galaxy/star probabilities for 2.0 billion sources, from ESA's bulk download. Each chunk reads only the stored columns, about a quarter of the file, through the bucket's S3 API. Positions are at epoch J2017.5, DR3's at J2016.0. |
 | `galex` | `GALEX` | gzipped CSV | per release | Ultraviolet FUV/NUV photometry from the All-Sky Imaging Survey. |
 | `vsx` | `VSX` | fixed-width text | 1 | Variability types, magnitudes, epochs and periods for known and suspected variable stars. |
-| `panstarrs` | `PS1_DR2` | parquet | HEALPix partitions | Mean PSF magnitudes in grizy, from the HATS mirror of the DR2 otmo table. Requester-pays S3. Does not include the PS1-STRM `strm_*` columns crossmatch config projects. |
+| `panstarrs` | `PS1_DR2` | parquet | HEALPix partitions | Mean PSF magnitudes in grizy, from the HATS mirror of the DR2 otmo table. Requester-pays S3. Does not include the PS1-STRM `strm_*` columns crossmatch config projects: the production collections got them from `add_ps1_strm` in the archived [boom-catalogs](https://github.com/boom-astro/boom-catalogs) repository, which matches the PS1-STRM files from MAST by `objID` and keeps the highest `uniquePspsOBid` among duplicates. |
 | `panstarrs-hosts` | `PS1_DR2_HOSTS` | gzipped JSONL, **staged** | one per staged file | DR2 stack radii joined to PS1-STRM for the opt-in host fallback. |
+| `lsdr10` | `LSDR10` | parquet | HEALPix partitions | Fluxes, Tractor shapes and photo-z posteriors for 2.8 billion DR10.1 sources, from the LSDB HATS mirror. |
 | `lsdr9` | `LSDR9` | parquet, from FITS pairs | one per `dr9/north` sweep file | Fluxes, Tractor shapes and photo-z posteriors for the BASS+MzLS reduction, which covers the sky DR10's DECam footprint does not reach. Each chunk is one published sweep file merged with its photo-z counterpart. No i-band: DR9 predates it. |
 | `lspsc` | `LSPSC` | gzipped JSONL, **staged** | one per exported chunk | Morphological resolved/unresolved scores for 3.1×10⁹ LS DR10 sources ([Liu et al. 2025](https://arxiv.org/abs/2505.17174)). Upstream is a cone-search API, so BOOM ingests an export of its own copy — see below. |
 | `erass1-main` | `eRASS1_Main` | parquet, from FITS in a tarball | 1 | eROSITA-DE DR1 Main, 930,203 X-ray sources detected in 0.2-2.3 keV, with fluxes, band rates, extent and detection likelihood. German half of the sky only (Galactic longitude 180° to 360°). |
 | `5xmm-dr15` | `5XMM_DR15` | parquet, from FITS | 1 | XMM-Newton serendipitous source table, 818,656 unique sources, with fluxes, hardness ratios, variability and CLASSX classifications. 2 GB decompressed, so it is read memory-mapped. |
 | `2sxps` | `2SXPS` | parquet, from FITS | 1 | Swift-XRT point sources, the 146,768 of the clean subset, with count rates, hardness ratios, fluxes and variability probabilities. |
 | `4fgl-dr4` | `4FGL_DR4` | parquet, from FITS | 1 | Fermi-LAT 14-year catalog, 7,195 gamma-ray sources with 95% error ellipses, fluxes, variability and associations. |
+| `regalade` | `REGALADE_v2` | parquet, from slices of one FITS table | 72 slices of 1M rows | 71.5 million galaxies within 2000 Mpc with distance, redshift, size and stellar mass, compiled for transient host identification ([Tranin et al. 2026](https://arxiv.org/abs/2508.13267)). The mass is copied onto an alert's best host. See below. |
+| `euclid-dr1-spe` | `Euclid_DR1_SPE` | parquet, joined from IRSA's HATS tables | 23 classification partitions (13 Wide, 10 Deep) | Euclid NISP grism redshifts for galaxies and QSOs, reliable ones only. See below. |
+| `euclid-dr1-phz` | `Euclid_DR1_PHZ` | parquet, from IRSA's HATS mirror | 91 Deep partitions | Euclid photometric redshifts and VIS/NISP fluxes for galaxies, Deep fields only for now. See below. |
+| `scope` | `SCoPe` | parquet, in zips | 24 RA-hour archives | ZTF Source Classification Project (SCoPe) DNN and XGBoost classifications across 44 variability classes for ~1.43 billion light curves in 637 ZTF fields ([Zenodo 20057104](https://zenodo.org/records/20057104)). Rows missing a class score are dropped. |
 
 ### Pan-STARRS host fallback
 
@@ -209,13 +215,77 @@ ellipse itself (`Conf_95_SemiMajor`, `Conf_95_SemiMinor`, `Conf_95_PosAng`, in
 degrees) is projected so a filter can test containment. The 90 4FGL sources
 without an ellipse, 81 of them extended, are never matched.
 
+### REGALADE
+
+REGALADE v2 is published as a single 11.6 GB FITS table on Google Drive, linked
+from [htranin/regalade](https://github.com/htranin/regalade). Drive serves byte
+ranges, so a chunk is a slice of a million rows fetched on its own and given a
+FITS header of its own; nothing ever holds the whole file. A deployment can
+fetch its own copy of the same file instead by setting `BOOM_REGALADE_URL`.
+
+Names are not unique: residual duplicates of one galaxy, with different
+distances, are both kept. `_id` is therefore the row's position in the file,
+which is only meaningful for that file, so the downloader pins the table's
+`DATE-HDU` and fails the ingest if the file has been replaced. A new release
+goes in a new collection.
+
+Only what host association needs is stored: `ra`/`dec`, the recommended
+distance `D` (Mpc) and redshift `z`, `ref_z_in` (the redshift's input catalog),
+`R1` (the ellipse's semi-major axis in arcseconds) and `logM`, log10 of the
+stellar mass computed at `D`.
+
+REGALADE is not in the alert crossmatch. When the host's Legacy photometry
+gives no mass, host association takes `logM`, moved 0.17 dex down onto
+FrankenBlast's scale, as the best host's `log_mstar`, in
+`host_galaxy.best_host` and `properties.best_host`, from the rows within 2" of
+the host's center
+(`host_galaxy.stellar_mass_match_arcsec`). Of those rows it takes the one whose
+`z` is closest to the host's redshift, then the nearest, then the first in the
+file. In a sample of 20,000 rows, 9 galaxies had two. The lookup is on when
+`host_galaxy.stellar_mass_catalog` names the collection; each production
+`overrides.yaml` sets it to `null` until the catalog is ingested there.
+
+### Euclid DR1
+
+Both come from IRSA's HATS copy of DR1-Foundation in the public
+`nasa-irsa-euclid-dr1` bucket, read with pyarrow rather than `lsdb` because SPE
+joins four tables partitioned differently. Positions are IRSA's
+`ra_from_object_id`/`dec_from_object_id`, decoded from the MER `object_id`, which
+is also `_id`.
+
+**SPE.** Every MER object has an SPE row, so most of the 875 million are noise.
+`Euclid_DR1_SPE` keeps objects with a spectrum (a classification row) classed
+`galaxy` or `qso` whose rank-0 candidate for that class has `spe_z_prob` of at
+least 0.99 (`MIN_Z_PROB` in `euclid_dr1_spe.py`): about 17% of classified Wide
+objects, 3.7 million in the largest partition. Classified objects carry
+`SPE_ERROR_FLAG` 0, so the quality table is not read. The largest chunk peaks
+at about 3 GB of memory. `object_id` encodes the measured position, so a
+source observed in both Deep and Wide has two ids; a Wide object within 0.3" of
+a kept Deep object is dropped (`TWIN_ARCSEC`), keeping the Deep redshift.
+`spe_z_rel` is stored but is not a probability (median 0.03); cut on
+`spe_z_prob`.
+
+**PHZ.** Rows with `phz_flags` 0 that PHZ accepts as a galaxy and not a star,
+with the median, 70% and 90% intervals, both modes, `phz_weight` and the
+unified VIS/Y/J/H fluxes in µJy. The `fluxerr_*_unif` columns are all zero in
+DR1 and are left out. IRSA has not published the Wide photo-z as HATS yet; once
+it has, add it to `SURVEYS` in `euclid_dr1_phz.py` and drop its Deep twins as
+SPE does.
+
+Both are crossmatched within a fixed 4", about 30 kpc at z 1-2. `use_distance`
+is not used: it converts with 1" = z/0.05 kpc, which holds only at low z and
+would give 0.8-1.7" at Euclid's redshifts. Both are off in the production
+overrides until ingested.
+
+`data/filters/lsst_euclid_nuclear.json` is a starting point for nuclear
+transients with a Euclid redshift: LSST alerts within 0.5" of a reliable SPE
+object, annotated with that object.
+
 ### The two Legacy Survey releases
 
-DR9 and DR10 are separate collections, `LSDR9` and `LSDR10`, and only the first
-is ingested here. DR10.1 is mirrored as a HATS catalog, which is a column
-projection away from being an ordinary definition; DR9 is not, so it comes from
-the NERSC sweeps as FITS and is merged and converted chunk by chunk. `LSDR10`
-has no definition at all and is built outside BOOM — see below.
+DR9 and DR10 are separate collections, `LSDR9` and `LSDR10`. DR10.1 is read
+from its HATS mirror one partition at a time; DR9 has no HATS mirror, so it
+comes from the NERSC sweeps as FITS and is merged and converted chunk by chunk.
 
 Both pack `objid`, `brickid` and `release` into one `_id` with the release in the
 high bits, so the two releases cannot collide even where their footprints
@@ -239,6 +309,40 @@ joined on an id. The ingest checks that before merging them, because a truncated
 download would otherwise attach each source to a different source's redshift and
 nothing downstream could tell.
 
+### Archival repeat radial velocities
+
+The `archival-repeat-rv` staged catalog ingests the ranked output from the
+[archival spectroscopy tools](archival-spectroscopy.md) in boompy. Stage
+`candidates-v1.jsonl.gz` at
+`<catalog data path>/staged/archival-repeat-rv/` and run the catalog ingest
+task. To replace a previous scan, submit it with `drop_existing: true`: the
+staged file keeps the same chunk ID, so a plain re-run skips it as already
+ingested. The archive-wide scan reads the completed LAMOST, SDSS, and DESI
+metadata manifest and optionally a normalized public 4MOST visit export. It
+keeps archive FITS locators, RV frame and exposure duration where available
+for the best pair in each candidate.
+
+Authenticated BOOM users can query `Archival_Repeat_RV_v1` with
+`POST /queries/find` or `POST /queries/cone_search`. For example:
+
+```json
+{
+  "catalog_name": "Archival_Repeat_RV_v1",
+  "filter": {"comparison": "same_pipeline", "survey": "lamost", "n_visits": {"$gte": 3}},
+  "sort": {"pair_sigma": -1, "delta_km_s": -1, "_id": 1},
+  "limit": 100
+}
+```
+
+`pair_sigma` is a ranking statistic based on the visit uncertainties and
+instrument-specific error floors. A cross-survey pair has
+`comparison: "cross_pipeline"` and keeps the signed raw and corrected RV
+difference, calibration ID, and uncertainty components under `cross_pipeline`.
+Use the comparison filter to rank one category at a time.
+
+The catalog is available for direct
+queries and stays outside alert crossmatching.
+
 ### Staged catalogs
 
 A staged catalog is one BOOM ingests but does not fetch: the files are put in
@@ -252,22 +356,18 @@ staged file** — for a fetched catalog the chunk is a cache and deleting it is
 what keeps peak disk at one chunk; for a staged one the files *are* the artifact,
 and rebuilding one is hours of work over hundreds of gigabytes.
 
-Two crossmatch targets have no definition, and are listed in
+One crossmatch target has no definition, and is listed in
 `WITHOUT_DEFINITIONS` in `src/catalogs/mod.rs`. Config load rejects any name
 that is neither defined nor listed there:
 
-- **`LSDR10`** — Legacy Survey DR10 with photo-z posteriors, fluxes and shape
-  parameters, built outside BOOM with LSDB. A boompy module reading that HATS
-  catalog the way `allwise` and `panstarrs` do would make this an ordinary
-  definition; nobody has written one yet.
 - **`TNS`**: a live, credentialed feed rather than an archival download, kept
   current by the `tns_sync` task. See [TNS](#tns).
 
-The admin page lists both, with the reason from `WITHOUT_DEFINITIONS` in place
+The admin page lists it, with the reason from `WITHOUT_DEFINITIONS` in place
 of a title and a state of **Built elsewhere** rather than **Unknown slug**, and
-the drift badge does not count them. The distinction is the point: a name with
-no definition is otherwise reported as a probable typo, and two rows of
-permanent false alarm are how a real typo stops being noticed.
+the drift badge does not count it. The distinction is the point: a name with
+no definition is otherwise reported as a probable typo, and a row of permanent
+false alarm is how a real typo stops being noticed.
 
 ## TNS
 
@@ -587,3 +687,19 @@ treated as "already written", so a record whose `_id` is already present is
 re-ingest safe to repeat; they do not make it a way to refresh data. See
 [Re-ingesting a catalog](#re-ingesting-a-catalog).
 
+
+### Archival spectroscopy updates
+
+The [archival spectroscopy exporter](archival-spectroscopy.md#publish-archival-spectroscopy-indices)
+produces the `archival-spectrum-visits` and `archival-spectrum-objects` staged
+catalogs. It publishes both shard families under the same immutable revision directory in
+`staged/archival-spectroscopy/`. Run `catalog_ingest` for visits, then objects
+after the visits finish. New chunks resume alongside the prior collection
+contents. Rows use stable IDs and only a higher revision can replace an
+existing row, so a replay cannot roll back newer metadata.
+
+Query `Archival_Spectrum_Objects` for watchlist candidates, including candidates
+with zero spectra. Look up `Archival_Spectrum_Visits` by `object_id` for visit
+and coadd metadata, phase or RV gains when supplied, and FITS locators.
+Multiple rows can share a physical visit. Spectral pixels are fetched from the
+archival locators by clients as needed.

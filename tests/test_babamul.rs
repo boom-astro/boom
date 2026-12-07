@@ -298,7 +298,7 @@ async fn create_mock_enriched_lsst_alert_with_matches(
     };
 
     let properties = enrichment_worker
-        .get_alert_properties(&lsst_alert_for_enrichment)
+        .get_alert_properties(&lsst_alert_for_enrichment, None)
         .await
         .unwrap();
 
@@ -1091,8 +1091,19 @@ async fn test_babamul_sends_ztf_alert_with_best_host() {
         name: Some("NGC 4993".to_string()),
         catalog: Some("NED".to_string()),
         z: Some(0.0098),
+        z_err: Some(0.00001),
+        z_type: Some("spectroscopic".into()),
+        z_catalog: Some("DESI_DR1".into()),
+        z_source_id: Some("39627848784286649".into()),
+        ra: Some(197.448),
+        dec: Some(-23.384),
+        posterior: Some(0.95),
         dist_mpc: Some(40.0),
         dist_mpc_method: Some("zIndependent".to_string()),
+        log_mstar: Some(10.4),
+        log_mstar_method: Some("REGALADE_v2".to_string()),
+        log_sfr: None,
+        log_sfr_method: None,
         sep_arcsec: 10.0,
         sep_kpc: Some(2.0),
         d_dlr: 1.0,
@@ -1238,10 +1249,7 @@ async fn test_babamul_lsst_with_ztf_match() {
         fp_hists: vec![ztf_forced_phot],
         cross_matches: None,
         host_galaxy: None,
-        aliases: Some(ZtfAliases {
-            lsst: Vec::new(),
-            decam: Vec::new(),
-        }),
+        aliases: Some(ZtfAliases::default()),
         coordinates: Coordinates::new(180.0, 0.0),
         created_at: now,
         updated_at: now,
@@ -1359,7 +1367,7 @@ async fn test_babamul_lsst_with_ztf_match() {
         host_galaxy: None,
         aliases: Some(LsstAliases {
             ztf: vec![ztf_match_id.clone()],
-            decam: Vec::new(),
+            ..Default::default()
         }),
         coordinates: Coordinates::new(180.0, 0.0),
         created_at: now,
@@ -1598,10 +1606,7 @@ async fn test_babamul_ztf_with_lsst_match() {
         designation: None,
         cross_matches: None,
         host_galaxy: None,
-        aliases: Some(LsstAliases {
-            ztf: Vec::new(),
-            decam: Vec::new(),
-        }),
+        aliases: Some(LsstAliases::default()),
         coordinates: boom::utils::spatial::Coordinates::new(180.0, 0.0),
         created_at: now,
         updated_at: now,

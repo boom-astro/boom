@@ -2,17 +2,131 @@ use mongodb::bson::{doc, Document};
 use std::collections::HashMap;
 use tracing::{debug, info, instrument, warn};
 
+use crate::alert::RomanCandidate;
 use crate::conf::AppConfig;
-use crate::enrichment::{create_roman_alert_pipeline, fetch_alerts, RomanAlertForEnrichment};
+use crate::enrichment::{fetch_alerts, RomanPhotometry};
 use crate::filter::{
-    build_loaded_filters, record_filter_result, run_filter, uses_field_in_filter,
-    validate_filter_pipeline, watchlist_projections, Alert, Classification, Filter, FilterError,
-    FilterResults, FilterWorker, FilterWorkerError, LoadedFilter, Origin, Photometry,
-    SurveyMatches,
+    add_survey_matches, aux_lookup, build_loaded_filters, record_filter_result, run_filters,
+    uses_field_in_filter, validate_filter_pipeline, watchlist_projections, Alert, AlertHostGalaxy,
+    Classification, FetchedSurveyMatches, Filter, FilterError, FilterResults, FilterWorker,
+    FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatch,
 };
 use crate::utils::cutouts::CutoutStorage;
-use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
+use crate::utils::db::{fetch_timeseries_op, get_array_dict_element, get_array_element};
 use crate::utils::enums::Survey;
+use crate::utils::host::HostGalaxyAssociation;
+
+fn roman_photometry(
+    prv_candidates: &[RomanPhotometry],
+    fp_hists: &[RomanPhotometry],
+) -> Vec<Photometry> {
+    let mut photometry = Vec::new();
+    for (points, origin) in [
+        (prv_candidates, Origin::Alert),
+        (fp_hists, Origin::ForcedPhot),
+    ] {
+        for doc in points {
+            let Some(band) = doc.band.as_ref() else {
+                continue;
+            };
+            photometry.push(Photometry {
+                jd: doc.jd,
+                flux: doc.flux,
+                flux_err: doc.flux_err,
+                band: format!("roman{}", band),
+                origin: origin.clone(),
+                programid: 1,
+                survey: Survey::Roman,
+                ra: doc.ra,
+                dec: doc.dec,
+            });
+        }
+    }
+    photometry.sort_by(|a, b| a.jd.partial_cmp(&b.jd).unwrap());
+    photometry
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct RomanMatch {
+    #[serde(rename = "objectId")]
+    pub object_id: String,
+    pub ra: f64,
+    pub dec: f64,
+    #[serde(default)]
+    pub prv_candidates: Vec<RomanPhotometry>,
+    #[serde(default)]
+    pub fp_hists: Vec<RomanPhotometry>,
+}
+
+pub fn roman_survey_match(roman_match: &RomanMatch) -> SurveyMatch {
+    SurveyMatch {
+        object_id: roman_match.object_id.clone(),
+        ra: roman_match.ra,
+        dec: roman_match.dec,
+        photometry: roman_photometry(&roman_match.prv_candidates, &roman_match.fp_hists),
+    }
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct RomanAlertForFilter {
+    #[serde(rename = "_id")]
+    pub candid: i64,
+    #[serde(rename = "objectId")]
+    pub object_id: String,
+    pub candidate: RomanCandidate,
+    #[serde(default)]
+    pub prv_candidates: Vec<RomanPhotometry>,
+    #[serde(default)]
+    pub fp_hists: Vec<RomanPhotometry>,
+    #[serde(default)]
+    pub survey_matches: Option<FetchedSurveyMatches>,
+    #[serde(default)]
+    pub host_galaxy: Option<HostGalaxyAssociation>,
+}
+
+fn create_roman_filter_alert_pipeline() -> Vec<Document> {
+    let mut pipeline = vec![
+        doc! {
+            "$match": {
+                "_id": {"$in": []}
+            }
+        },
+        doc! {
+            "$project": {
+                "objectId": 1,
+                "candidate": 1,
+            }
+        },
+        doc! {
+            "$lookup": {
+                "from": "ROMAN_alerts_aux",
+                "localField": "objectId",
+                "foreignField": "_id",
+                "as": "aux"
+            }
+        },
+        doc! {
+            "$project": doc! {
+                "objectId": 1,
+                "candidate": 1,
+                "host_galaxy": { "$arrayElemAt": ["$aux.host_galaxy", 0] },
+                "prv_candidates": get_array_element("aux.prv_candidates"),
+                "fp_hists": get_array_element("aux.fp_hists"),
+            }
+        },
+    ];
+    add_survey_matches(
+        &mut pipeline,
+        &[
+            Survey::Ztf,
+            Survey::Lsst,
+            Survey::Decam,
+            Survey::Winter,
+            Survey::Askap,
+        ],
+    );
+    pipeline
+}
 
 /// Builds Roman Alert packets from the provided filter results.
 #[instrument(skip_all, err)]
@@ -27,7 +141,7 @@ pub async fn build_roman_alerts(
         return Ok(Vec::new());
     }
 
-    let alerts: Vec<RomanAlertForEnrichment> =
+    let alerts: Vec<RomanAlertForFilter> =
         fetch_alerts(&candids, &alert_pipeline, alert_collection)
             .await
             .map_err(|e| FilterWorkerError::FetchAlertsError(e.to_string()))?;
@@ -82,35 +196,14 @@ pub async fn build_roman_alerts(
             });
         }
 
-        let mut photometry = Vec::new();
-        for (points, origin) in [
-            (alert.prv_candidates.iter(), Origin::Alert),
-            (alert.fp_hists.iter(), Origin::ForcedPhot),
-        ] {
-            for doc in points {
-                let Some(band) = doc.band.as_ref() else {
-                    continue;
-                };
-                photometry.push(Photometry {
-                    jd: doc.jd,
-                    flux: doc.flux,
-                    flux_err: doc.flux_err,
-                    band: format!("roman{}", band),
-                    origin: origin.clone(),
-                    programid: 1,
-                    survey: Survey::Roman,
-                    ra: doc.ra,
-                    dec: doc.dec,
-                });
-            }
-        }
-        photometry.sort_by(|a, b| a.jd.partial_cmp(&b.jd).unwrap());
+        let photometry = roman_photometry(&alert.prv_candidates, &alert.fp_hists);
 
         let cutouts = candid_to_cutouts
             .remove(&candid)
             .ok_or_else(|| FilterWorkerError::MissingCutouts(candid))?;
 
         let alert = Alert {
+            spectrum: None,
             candid: alert.candid,
             object_id: alert.object_id,
             jd: alert.candidate.jd,
@@ -126,12 +219,11 @@ pub async fn build_roman_alerts(
             cutout_template: cutouts.cutout_template,
             cutout_difference: cutouts.cutout_difference,
             survey: Survey::Roman,
-            survey_matches: SurveyMatches {
-                ztf: None,
-                lsst: None,
-                decam: None,
-            },
-            host_galaxy: None,
+            survey_matches: alert.survey_matches.unwrap_or_default().to_survey_matches(),
+            host_galaxy: alert
+                .host_galaxy
+                .as_ref()
+                .and_then(AlertHostGalaxy::from_association),
         };
 
         alerts_output.push(alert);
@@ -149,6 +241,7 @@ pub async fn build_roman_filter_pipeline(
     let use_prv_candidates_index = uses_field_in_filter(filter_pipeline, "prv_candidates");
     let use_fp_hists_index = uses_field_in_filter(filter_pipeline, "fp_hists");
     let use_cross_matches_index = uses_field_in_filter(filter_pipeline, "cross_matches");
+    let use_host_galaxy_index = uses_field_in_filter(filter_pipeline, "host_galaxy");
     let use_aliases_index = uses_field_in_filter(filter_pipeline, "aliases");
 
     let mut aux_add_fields = doc! {
@@ -173,6 +266,12 @@ pub async fn build_roman_filter_pipeline(
             get_array_dict_element("aux.cross_matches"),
         );
     }
+    if use_host_galaxy_index.is_some() {
+        aux_add_fields.insert(
+            "host_galaxy".to_string(),
+            get_array_dict_element("aux.host_galaxy"),
+        );
+    }
     if use_aliases_index.is_some() {
         aux_add_fields.insert("aliases".to_string(), get_array_dict_element("aux.aliases"));
     }
@@ -180,6 +279,7 @@ pub async fn build_roman_filter_pipeline(
     let insert_aux_pipeline = use_prv_candidates_index.is_some()
         || use_fp_hists_index.is_some()
         || use_cross_matches_index.is_some()
+        || use_host_galaxy_index.is_some()
         || use_aliases_index.is_some();
 
     let mut insert_aux_index = usize::MAX;
@@ -190,6 +290,9 @@ pub async fn build_roman_filter_pipeline(
         insert_aux_index = insert_aux_index.min(index);
     }
     if let Some(index) = use_cross_matches_index {
+        insert_aux_index = insert_aux_index.min(index);
+    }
+    if let Some(index) = use_host_galaxy_index {
         insert_aux_index = insert_aux_index.min(index);
     }
     if let Some(index) = use_aliases_index {
@@ -216,6 +319,7 @@ pub async fn build_roman_filter_pipeline(
                 "candidate": 1,
                 "ss_matches": 1,
                 "properties": 1,
+                "microlensing_fit": 1,
                 "coordinates": 1,
             }
         },
@@ -226,14 +330,7 @@ pub async fn build_roman_filter_pipeline(
         let x = mongodb::bson::to_document(&filter_pipeline[i])?;
 
         if insert_aux_pipeline && i == insert_aux_index {
-            pipeline.push(doc! {
-                "$lookup": doc! {
-                    "from": "ROMAN_alerts_aux",
-                    "localField": "objectId",
-                    "foreignField": "_id",
-                    "as": "aux"
-                }
-            });
+            pipeline.push(aux_lookup("ROMAN_alerts_aux", &aux_add_fields));
             pipeline.push(doc! {
                 "$addFields": &aux_add_fields
             });
@@ -283,7 +380,7 @@ impl FilterWorker for RomanFilterWorker {
         .await?;
 
         Ok(RomanFilterWorker {
-            alert_pipeline: create_roman_alert_pipeline(),
+            alert_pipeline: create_roman_filter_alert_pipeline(),
             alert_collection,
             alert_cutout_storage,
             filter_collection,
@@ -334,15 +431,9 @@ impl FilterWorker for RomanFilterWorker {
         let candids: Vec<i64> = alerts.iter().map(|alert| alert.parse().unwrap()).collect();
 
         let mut results_map: HashMap<i64, Vec<FilterResults>> = HashMap::new();
-        for filter in &self.filters {
-            let out_documents = run_filter(
-                &candids,
-                &filter.id,
-                filter.pipeline.clone(),
-                &self.alert_collection,
-            )
-            .await?;
-
+        let filters: Vec<&LoadedFilter> = self.filters.iter().collect();
+        let outputs = run_filters(&candids, &filters, &self.alert_collection).await?;
+        for (filter, out_documents) in filters.into_iter().zip(outputs) {
             record_filter_result(&Survey::Roman, filter, out_documents.len(), candids.len());
             debug!(
                 "{}/{} ROMAN alerts passed filter {}",

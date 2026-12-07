@@ -82,7 +82,11 @@ services:
       - boom
     restart: always
   valkey:
-    image: valkey/valkey:7.2.6
+    image: valkey/valkey:8.1.4
+    command:
+      - valkey-server
+      - --io-threads
+      - "4"
     environment:
       # ALLOW_EMPTY_PASSWORD is recommended only for development.
       - ALLOW_EMPTY_PASSWORD=yes
@@ -661,6 +665,7 @@ services:
       # The migration and reprocessing tasks drive their work through Valkey.
       BOOM_REDIS__HOST: valkey
       BOOM_CATALOG_DATA_PATH: /app/data/catalogs
+      BOOM_REGALADE_URL: ${BOOM_REGALADE_URL:-}
       # Pan-STARRS is in a requester-pays bucket, so fetching it is billed to
       # whoever asks and needs credentials that can pay. Prefixed, and renamed
       # to the plain AWS_* names on boompy's environment alone: those are the
@@ -882,6 +887,37 @@ services:
     command:
       - /app/scheduler
       - askap
+  scheduler-roman:
+    image: ${BOOM_IMAGE:-ghcr.io/boom-astro/boom:latest}
+    pull_policy: ${BOOM_PULL_POLICY:-build}
+    hostname: scheduler-roman
+    restart: always
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        BOOM_GIT_SHA: ${BOOM_GIT_SHA:-}
+    environment:
+      BOOM_DATABASE__PASSWORD: ${BOOM_DATABASE__PASSWORD:?BOOM_DATABASE__PASSWORD must be set}
+      BOOM_CUTOUTS_STORAGE__PASSWORD: ${BOOM_DATABASE__PASSWORD:?BOOM_DATABASE__PASSWORD must be set}
+      BOOM_API__AUTH__SECRET_KEY: ${BOOM_API__AUTH__SECRET_KEY:?BOOM_API__AUTH__SECRET_KEY must be set}
+      BOOM_API__AUTH__ADMIN_PASSWORD: ${BOOM_API__AUTH__ADMIN_PASSWORD:?BOOM_API__AUTH__ADMIN_PASSWORD must be set}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+      BOOM_DATABASE__HOST: mongo
+      BOOM_DATABASE__USERNAME: ${BOOM_DATABASE__USERNAME:-mongoadmin}
+      BOOM_CUTOUTS_STORAGE__USERNAME: ${BOOM_DATABASE__USERNAME:-mongoadmin}
+      BOOM_CUTOUTS_STORAGE__TYPE: mongo
+      BOOM_CUTOUTS_STORAGE__HOST: mongo
+      BOOM_REDIS__HOST: valkey
+    networks:
+      - boom
+    profiles:
+      - prod
+    volumes:
+      - ${BOOM_CONFIG_PATH:-./config.yaml}:/app/config.yaml
+    command:
+      - /app/scheduler
+      - roman
   # Moving-object discovery: once each ZTF night is over, links the last
   # `linker.window_nights` nights of unassociated detections, stores the tracks
   # in ZTF_tracks, and logs the recall on objects IPAC identified. Settings are
@@ -909,7 +945,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: ${BOOM_LINKER_MEM_LIMIT:-48g}
+          memory: ${BOOM_LINKER_MEM_LIMIT:-64g}
     networks:
       - boom
     profiles:
@@ -918,6 +954,38 @@ services:
       - ${BOOM_CONFIG_PATH:-./config.yaml}:/app/config.yaml
     command:
       - /app/linker
+  # Stores GCN events, notices and localizations (LVK, Fermi GBM, IceCube, FRBs). Exits at
+  # once, and stays down, without BOOM_GCN__CLIENT_ID and BOOM_GCN__CLIENT_SECRET.
+  gcn-consumer:
+    image: ${BOOM_IMAGE:-ghcr.io/boom-astro/boom:latest}
+    pull_policy: ${BOOM_PULL_POLICY:-build}
+    hostname: gcn-consumer
+    restart: on-failure
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      # Required secrets - must be set in environment
+      BOOM_DATABASE__PASSWORD: ${BOOM_DATABASE__PASSWORD:?BOOM_DATABASE__PASSWORD must be set}
+      BOOM_CUTOUTS_STORAGE__PASSWORD: ${BOOM_DATABASE__PASSWORD:?BOOM_DATABASE__PASSWORD must be set}
+      BOOM_API__AUTH__SECRET_KEY: ${BOOM_API__AUTH__SECRET_KEY:?BOOM_API__AUTH__SECRET_KEY must be set}
+      BOOM_API__AUTH__ADMIN_PASSWORD: ${BOOM_API__AUTH__ADMIN_PASSWORD:?BOOM_API__AUTH__ADMIN_PASSWORD must be set}
+      BOOM_GCN__CLIENT_ID: ${BOOM_GCN__CLIENT_ID:-}
+      BOOM_GCN__CLIENT_SECRET: ${BOOM_GCN__CLIENT_SECRET:-}
+      # Optional overrides
+      BOOM_DATABASE__HOST: mongo
+      BOOM_DATABASE__USERNAME: ${BOOM_DATABASE__USERNAME:-mongoadmin}
+      BOOM_CUTOUTS_STORAGE__USERNAME: ${BOOM_DATABASE__USERNAME:-mongoadmin}
+      BOOM_CUTOUTS_STORAGE__TYPE: mongo
+      BOOM_CUTOUTS_STORAGE__HOST: mongo
+    networks:
+      - boom
+    profiles:
+      - prod
+    volumes:
+      - ${BOOM_CONFIG_PATH:-./config.yaml}:/app/config.yaml
+    command:
+      - /app/gcn_consumer
   otel-collector: # [^1]
     image: otel/opentelemetry-collector:0.131.1
     restart: always

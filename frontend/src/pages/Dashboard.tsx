@@ -8,7 +8,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { IconInfoCircle, IconRefresh, IconZoomReset } from "@tabler/icons-react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import api, { CollectionEntry, fetchTopics, NightlyStat, type LiveNight, type TopicInfo } from "@/lib/api";
+import api, { CollectionEntry, fetchTopics, NightlyStat, surveysWithAlerts, type LiveNight, type TopicInfo } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch.tsx";
 import { Label } from "@/components/ui/label.tsx";
@@ -19,15 +19,29 @@ import { toast } from "sonner";
 import { useAppStore } from "@/lib/store";
 import { SURVEY_COLORS } from "@/lib/constants";
 
-const SURVEY_ORDER = ["ztf", "lsst", "decam", "winter"] as const;
+const SURVEY_ORDER = ["ztf", "lsst", "decam", "winter", "askap", "argus", "roman", "fourmost"] as const;
 
 type Survey = (typeof SURVEY_ORDER)[number];
 
+function PrivateHatchIcon() {
+  return (
+    <div
+      className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
+      style={{ background: `repeating-linear-gradient(-45deg, rgb(255 255 255 / 0.45) 0 1px, transparent 1px 3px), ${SURVEY_COLORS.ztf}` }}
+    />
+  );
+}
+
 const chartConfig = {
   ztf: { label: "ZTF", color: SURVEY_COLORS.ztf },
+  ztf_private: { label: "ZTF private", icon: PrivateHatchIcon },
   lsst: { label: "LSST", color: SURVEY_COLORS.lsst },
   decam: { label: "DECam", color: SURVEY_COLORS.decam },
   winter: { label: "WINTER", color: SURVEY_COLORS.winter },
+  askap: { label: "ASKAP", color: SURVEY_COLORS.askap },
+  argus: { label: "Argus", color: SURVEY_COLORS.argus },
+  roman: { label: "Roman", color: SURVEY_COLORS.roman },
+  fourmost: { label: "4MOST", color: SURVEY_COLORS.fourmost },
 } satisfies ChartConfig;
 
 const FIRST_NIGHT = "2018-01-01";
@@ -35,17 +49,21 @@ const FIRST_NIGHT = "2018-01-01";
 // The API refuses to recount a longer range in one refresh, except for admins.
 const MAX_REFRESH_MONTHS = 6;
 
-const OBSERVATORIES: Record<Survey, string> = {
+const OBSERVATORIES: Partial<Record<Survey, string>> = {
   ztf: "Palomar",
   lsst: "Cerro Pachón",
   decam: "Cerro Tololo",
   winter: "Palomar",
+  askap: "Murchison",
+  argus: "Texas",
 };
 
 function nightConvention(surveys: readonly Survey[]): string {
-  const sites = surveys.map((s) => `${OBSERVATORIES[s]} for ${chartConfig[s].label}`).join("; ");
+  const sites = surveys.flatMap((s) => OBSERVATORIES[s] ? [`${OBSERVATORIES[s]} for ${chartConfig[s].label}`] : []).join("; ");
+  const utc = surveys.filter((s) => !OBSERVATORIES[s]).map((s) => chartConfig[s].label).join(", ");
   return "Alerts are grouped by observing night, local noon to local noon at the observatory" +
-    (sites ? ` (${sites})` : "") + ". A night is labeled by its evening date.";
+    (sites ? ` (${sites})` : "") + (utc ? `, and noon to noon UTC for ${utc}` : "") +
+    ". A night is labeled by its evening date.";
 }
 
 const ALERT_TYPE_LABELS: Record<string, string> = {
@@ -111,7 +129,7 @@ function formatBytes(bytes: number | undefined): string {
   return `${val < 10 ? val.toFixed(1) : Math.round(val)} ${units[i]}`;
 }
 
-const ALERT_COLLECTION = /^(ZTF|LSST|DECAM|WINTER)_(.+)$/;
+const ALERT_COLLECTION = new RegExp(`^(${SURVEY_ORDER.join("|").toUpperCase()})_(.+)$`);
 
 const isAlertCollection = (name: string) => ALERT_COLLECTION.test(name);
 
@@ -192,7 +210,7 @@ function CollectionsCard({ title, description, collections, formatName, nameClas
 export default function Dashboard() {
   const todayUTC = formatDate(new Date());
 
-  const [surveys, setSurveys] = useState<Set<Survey>>(new Set(SURVEY_ORDER));
+  const [surveys, setSurveys] = useState<Set<Survey>>(() => new Set(SURVEY_ORDER));
   const [startDate, setStartDate] = useState(() => monthsBefore(todayUTC, 1));
   const [endDate, setEndDate] = useState(todayUTC);
   const [statsData, setStatsData] = useState<NightlyStat[]>([]);
@@ -216,6 +234,11 @@ export default function Dashboard() {
   const [chartWidth, setChartWidth] = useState(0);
   const [now, setNow] = useState(Date.now);
   const isAdmin = useAppStore((s) => s.profile?.is_admin === true);
+  const privateKey = `babamul-dashboard-private:${useAppStore((s) => s.profile?.id) ?? "anonymous"}`;
+  const [privateChoices, setPrivateChoices] = useState<Record<string, boolean>>({});
+  const hasPrivateAccess = useAppStore((s) => s.profile?.is_admin === true || (s.profile?.acls?.length ?? 0) > 0);
+  const storedPrivate = localStorage.getItem(privateKey);
+  const showPrivate = privateChoices[privateKey] ?? (storedPrivate === null ? hasPrivateAccess : storedPrivate === "true");
   const [night, setNight] = useState<LiveNight>("current");
   const live = useLiveIngest(true, night);
 
@@ -257,8 +280,8 @@ export default function Dashboard() {
   }, []);
 
   const availableSurveys = useMemo(() =>
-      SURVEY_ORDER.filter((s) => statsData.some((d) => d[s] !== undefined)),
-    [statsData]);
+      SURVEY_ORDER.filter((s) => showPrivate || s !== "winter"),
+    [showPrivate]);
 
   const shownSurveys = useMemo(() =>
       availableSurveys.filter((s) => surveys.has(s)),
@@ -269,12 +292,17 @@ export default function Dashboard() {
         date: d.date,
         windows: d.windows,
         ...Object.fromEntries(shownSurveys.map((s) => [s, d[s]])),
+        ...(showPrivate && shownSurveys.includes("ztf") ? { ztf_private: d.ztf_private } : {}),
       }) as NightlyStat),
-    [statsData, shownSurveys]);
+    [statsData, shownSurveys, showPrivate]);
 
   const chartData = useMemo(() =>
       zoomSlice ? visibleData.slice(zoomSlice[0], zoomSlice[1] + 1) : visibleData,
     [visibleData, zoomSlice]);
+
+  const barSurveys = useMemo(() =>
+      shownSurveys.filter((s) => chartData.some((d) => (d[s] ?? 0) + (s === "ztf" ? d.ztf_private ?? 0 : 0) > 0)),
+    [shownSurveys, chartData]);
 
   // Recharts drops colliding ticks one at a time, leaving the days unevenly spaced.
   const dayTicks = useMemo(() => {
@@ -313,7 +341,7 @@ export default function Dashboard() {
     let nights = 0;
     let peak: { date: string; total: number } | null = null;
     for (const d of visibleData) {
-      const n = SURVEY_ORDER.reduce((sum, s) => sum + (d[s] ?? 0), 0);
+      const n = SURVEY_ORDER.reduce((sum, s) => sum + (d[s] ?? 0), d.ztf_private ?? 0);
       total += n;
       if (n > 0) nights += 1;
       if (!peak || n > peak.total) peak = {date: d.date, total: n};
@@ -321,13 +349,24 @@ export default function Dashboard() {
     return {total, nights, avg: nights ? Math.round(total / nights) : 0, peak};
   }, [visibleData]);
 
+  const withAlerts = useMemo(() => surveysWithAlerts(collections), [collections]);
+
   const catalogs = useMemo(() =>
       collections.filter((c) => !isAlertCollection(c.name)),
     [collections]);
 
   const alertCollections = useMemo(() =>
-      collections.filter((c) => isAlertCollection(c.name)),
-    [collections]);
+      collections.filter((c) => isAlertCollection(c.name) && (showPrivate || !c.name.startsWith("WINTER_"))),
+    [collections, showPrivate]);
+
+  const liveData = useMemo(() =>
+      showPrivate || !live.data ? live.data : { ...live.data, surveys: live.data.surveys.filter((s) => s.survey !== "winter") },
+    [live.data, showPrivate]);
+
+  function setShowPrivate(on: boolean) {
+    setPrivateChoices((choices) => ({ ...choices, [privateKey]: on }));
+    localStorage.setItem(privateKey, String(on));
+  }
 
   async function refreshCaches() {
     setRefreshing(true);
@@ -387,20 +426,31 @@ export default function Dashboard() {
     <div className="px-4 lg:px-6 space-y-4">
       <div className="flex items-center justify-between gap-4">
         <h1 className="text-2xl font-bold">Dashboard</h1>
-        {isLoggedIn && (
+        <div className="flex items-center gap-4">
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="outline" size="sm" onClick={refreshCaches} disabled={busy}>
-                <IconRefresh className={busy ? "animate-spin" : ""} />
-                Refresh
-              </Button>
+              <span className="flex items-center gap-2">
+                <Switch id="show-private" checked={showPrivate} onCheckedChange={setShowPrivate} />
+                <Label htmlFor="show-private" className="text-sm font-normal cursor-pointer">Private</Label>
+              </span>
             </TooltipTrigger>
-            <TooltipContent side="left" className="max-w-xs">
-              Drop the cached stats and recount the collections, the Kafka topics, and the displayed
-              nights{isAdmin ? "" : `, up to the last ${MAX_REFRESH_MONTHS} months`}.
-            </TooltipContent>
+            <TooltipContent side="bottom">Include private ZTF and WINTER alerts</TooltipContent>
           </Tooltip>
-        )}
+          {isLoggedIn && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="outline" size="sm" onClick={refreshCaches} disabled={busy}>
+                  <IconRefresh className={busy ? "animate-spin" : ""} />
+                  Refresh
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="left" className="max-w-xs">
+                Drop the cached stats and recount the collections, the Kafka topics, and the displayed
+                nights{isAdmin ? "" : `, up to the last ${MAX_REFRESH_MONTHS} months`}.
+              </TooltipContent>
+            </Tooltip>
+          )}
+        </div>
       </div>
       {visibleData.length > 0 ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -447,7 +497,16 @@ export default function Dashboard() {
             </div>
             <div className="flex flex-wrap items-center gap-6">
               <div className="flex flex-wrap items-center gap-3">
-                {availableSurveys.map((s) => (
+                {availableSurveys.map((s) => withAlerts && !withAlerts.has(s) ? (
+                  <Tooltip key={s}>
+                    <TooltipTrigger asChild>
+                      <span tabIndex={0}>
+                        <Toggle variant="outline" size="sm" disabled>{chartConfig[s].label}</Toggle>
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">No alerts yet</TooltipContent>
+                  </Tooltip>
+                ) : (
                   <Toggle
                     key={s}
                     variant="outline"
@@ -460,7 +519,7 @@ export default function Dashboard() {
                       backgroundColor: `color-mix(in oklch, ${SURVEY_COLORS[s]} 15%, transparent)`,
                     } : {}}
                   >
-                    {s.toUpperCase()}
+                    {chartConfig[s].label}
                   </Toggle>
                 ))}
               </div>
@@ -495,6 +554,7 @@ export default function Dashboard() {
             <ChartContainer config={chartConfig} className="h-87.5 w-full select-none">
               <BarChart
                 data={chartData}
+                barGap={1}
                 margin={{top: 4, right: 4, bottom: 0, left: 4}}
                 onMouseDown={startZoomSelection}
                 onMouseMove={updateZoomSelection}
@@ -502,6 +562,12 @@ export default function Dashboard() {
                 onMouseLeave={zoomIntoSelection}
                 onDoubleClick={resetZoom}
               >
+                <defs>
+                  <pattern id="ztf-private-hatch" width={3} height={3} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                    <rect width={3} height={3} fill="var(--color-ztf)"/>
+                    <rect width={1} height={3} fill="white" fillOpacity={0.45}/>
+                  </pattern>
+                </defs>
                 <CartesianGrid vertical={false}/>
                 <XAxis
                   dataKey="date"
@@ -532,8 +598,12 @@ export default function Dashboard() {
                   tickFormatter={formatCount}
                 />
                 <ChartTooltip
-                  content={
+                  content={({ active, label, payload }) => (
                     <ChartTooltipContent
+                      active={active}
+                      label={label}
+                      payload={payload?.map((p) =>
+                        p.dataKey === "ztf" ? { ...p, value: p.payload.ztf + (p.payload.ztf_private ?? 0) } : p)}
                       labelFormatter={(_, payload) => {
                         const date: string | undefined = payload?.[0]?.payload?.date;
                         if (!date) return "";
@@ -545,9 +615,12 @@ export default function Dashboard() {
                         );
                       }}
                     />
-                  }
+                  )}
                 />
-                {shownSurveys.map((s) => (
+                {barSurveys.map((s) => s === "ztf" ? [
+                  <Bar key={s} dataKey={s} stackId={s} fill={`var(--color-${s})`}/>,
+                  <Bar key="ztf_private" dataKey="ztf_private" stackId={s} fill="url(#ztf-private-hatch)" radius={[2, 2, 0, 0]}/>,
+                ] : (
                   <Bar key={s} dataKey={s} fill={`var(--color-${s})`} radius={[2, 2, 0, 0]}/>
                 ))}
                 {nowX !== null && (
@@ -593,7 +666,7 @@ export default function Dashboard() {
           {live.error && <p className="text-sm text-destructive">{live.error}</p>}
         </CardHeader>
         <CardContent>
-          <LiveIngest data={live.data} />
+          <LiveIngest data={liveData} />
         </CardContent>
       </Card>
 

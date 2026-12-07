@@ -5,16 +5,14 @@ use tracing::{debug, info, instrument, warn};
 
 use crate::alert::LsstCandidate;
 use crate::conf::AppConfig;
-use crate::enrichment::{
-    create_lsst_alert_pipeline, fetch_alerts, LsstMatch, LsstPhotometry, ZtfMatch,
-};
+use crate::enrichment::{create_lsst_alert_pipeline, fetch_alerts, LsstMatch, LsstPhotometry};
 use crate::filter::{
-    add_decam_survey_match, build_decam_aux_data, build_loaded_filters, build_ztf_aux_data,
-    decam_survey_match, insert_decam_aux_pipeline_if_needed, insert_ztf_aux_pipeline_if_needed,
-    record_filter_result, run_filter, update_aliases_index_multiple, uses_field_in_filter,
-    validate_filter_pipeline, watchlist_projections, ztf_survey_match, Alert, AlertHostGalaxy,
-    Classification, DecamMatch, Filter, FilterError, FilterResults, FilterWorker,
-    FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatch, SurveyMatches,
+    add_survey_matches, aux_lookup, build_decam_aux_data, build_loaded_filters, build_ztf_aux_data,
+    insert_decam_aux_pipeline_if_needed, insert_ztf_aux_pipeline_if_needed, record_filter_result,
+    run_filters, update_aliases_index_multiple, uses_field_in_filter, validate_filter_pipeline,
+    watchlist_projections, without_track_filters, Alert, AlertHostGalaxy, Classification,
+    FetchedSurveyMatches, Filter, FilterError, FilterResults, FilterWorker, FilterWorkerError,
+    LoadedFilter, Origin, Photometry, SurveyMatch,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element};
@@ -149,14 +147,6 @@ pub fn lsst_survey_match(lsst_match: &LsstMatch) -> SurveyMatch {
     }
 }
 
-/// ZTF and DECam objects matched to an LSST alert, with their photometry.
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
-pub struct LsstOutputSurveyMatches {
-    pub ztf: Option<ZtfMatch>,
-    #[serde(default)]
-    pub decam: Option<DecamMatch>,
-}
-
 /// LSST alert as fetched from the database to build the outgoing alert packet.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct LsstAlertForFilter {
@@ -169,12 +159,15 @@ pub struct LsstAlertForFilter {
     pub fp_hists: Vec<LsstPhotometry>,
     #[serde(default)]
     pub host_galaxy: Option<HostGalaxyAssociation>,
-    pub survey_matches: Option<LsstOutputSurveyMatches>,
+    pub survey_matches: Option<FetchedSurveyMatches>,
 }
 
 pub fn create_lsst_filter_alert_pipeline() -> Vec<Document> {
     let mut pipeline = create_lsst_alert_pipeline();
-    add_decam_survey_match(&mut pipeline);
+    add_survey_matches(
+        &mut pipeline,
+        &[Survey::Decam, Survey::Winter, Survey::Askap, Survey::Roman],
+    );
     pipeline
 }
 
@@ -283,23 +276,18 @@ pub async fn build_lsst_alerts(
 
         photometry.sort_by(|a, b| a.jd.partial_cmp(&b.jd).unwrap());
 
-        let mut survey_matches = SurveyMatches {
-            ztf: None,
-            lsst: None,
-            decam: None,
-        };
-        if let Some(ztf_match) = alert.survey_matches.as_ref().and_then(|m| m.ztf.as_ref()) {
-            survey_matches.ztf = Some(ztf_survey_match(ztf_match));
-        }
-        if let Some(decam_match) = alert.survey_matches.as_ref().and_then(|m| m.decam.as_ref()) {
-            survey_matches.decam = Some(decam_survey_match(decam_match));
-        }
+        let survey_matches = alert
+            .survey_matches
+            .as_ref()
+            .map(FetchedSurveyMatches::to_survey_matches)
+            .unwrap_or_default();
 
         let cutouts = candid_to_cutouts
             .remove(&candid)
             .ok_or_else(|| FilterWorkerError::MissingCutouts(candid))?;
 
         let alert = Alert {
+            spectrum: None,
             candid: alert.candid,
             object_id: alert.object_id,
             jd: alert.candidate.jd,
@@ -437,6 +425,7 @@ pub async fn build_lsst_filter_pipeline(
                 "ss_source": 1,
                 "properties": 1,
                 "coordinates": 1,
+                "track": 1,
                 // The threshold a forced epoch had to clear for `isdiffpos` and
                 // `snr_psf` to be set, so a filter can say so rather than
                 // hard-coding the number.
@@ -451,14 +440,7 @@ pub async fn build_lsst_filter_pipeline(
         let x = mongodb::bson::to_document(&filter_pipeline[i])?;
 
         if insert_aux_pipeline && i == insert_aux_index {
-            pipeline.push(doc! {
-                "$lookup": doc! {
-                    "from": "LSST_alerts_aux",
-                    "localField": "objectId",
-                    "foreignField": "_id",
-                    "as": "aux"
-                }
-            });
+            pipeline.push(aux_lookup("LSST_alerts_aux", &aux_add_fields));
             pipeline.push(doc! {
                 "$addFields": &aux_add_fields
             });
@@ -513,13 +495,15 @@ impl FilterWorker for LsstFilterWorker {
         let output_topic = "LSST_alerts_results".to_string();
 
         let watchlist_projections = watchlist_projections(&config, &Survey::Lsst);
-        let filters = build_loaded_filters(
-            &filter_ids,
-            &Survey::Lsst,
-            &filter_collection,
-            &watchlist_projections,
-        )
-        .await?;
+        let filters = without_track_filters(
+            build_loaded_filters(
+                &filter_ids,
+                &Survey::Lsst,
+                &filter_collection,
+                &watchlist_projections,
+            )
+            .await?,
+        );
 
         Ok(LsstFilterWorker {
             alert_pipeline: create_lsst_filter_alert_pipeline(),
@@ -536,13 +520,15 @@ impl FilterWorker for LsstFilterWorker {
 
     async fn refresh_filters(&mut self) -> Result<(), FilterWorkerError> {
         info!("refreshing LSST filters from database");
-        self.filters = build_loaded_filters(
-            &self.filter_ids,
-            &Survey::Lsst,
-            &self.filter_collection,
-            &self.watchlist_projections,
-        )
-        .await?;
+        self.filters = without_track_filters(
+            build_loaded_filters(
+                &self.filter_ids,
+                &Survey::Lsst,
+                &self.filter_collection,
+                &self.watchlist_projections,
+            )
+            .await?,
+        );
         info!(
             "refreshed LSST filters from database; now tracking {} filters",
             self.filters.len()
@@ -577,15 +563,9 @@ impl FilterWorker for LsstFilterWorker {
 
         // run the filters
         let mut results_map: HashMap<i64, Vec<FilterResults>> = HashMap::new();
-        for filter in &self.filters {
-            let out_documents = run_filter(
-                &candids,
-                &filter.id,
-                filter.pipeline.clone(),
-                &self.alert_collection,
-            )
-            .await?;
-
+        let filters: Vec<&LoadedFilter> = self.filters.iter().collect();
+        let outputs = run_filters(&candids, &filters, &self.alert_collection).await?;
+        for (filter, out_documents) in filters.into_iter().zip(outputs) {
             record_filter_result(&Survey::Lsst, filter, out_documents.len(), candids.len());
             debug!(
                 "{}/{} LSST alerts passed filter {}",
@@ -667,5 +647,21 @@ mod host_galaxy_tests {
             .await
             .expect("builds");
         assert!(!format!("{built:?}").contains("aux.host_galaxy"));
+    }
+}
+
+#[cfg(test)]
+mod euclid_filter_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_the_euclid_nuclear_filter_builds_with_cross_matches() {
+        let permissions = HashMap::from([(Survey::Lsst, vec![1])]);
+        let source = include_str!("../../data/filters/lsst_euclid_nuclear.json");
+        let pipeline: Vec<serde_json::Value> = serde_json::from_str(source).expect("valid JSON");
+        let built = build_lsst_filter_pipeline(&pipeline, &permissions)
+            .await
+            .expect("builds");
+        assert!(format!("{built:?}").contains("aux.cross_matches"));
     }
 }

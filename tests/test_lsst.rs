@@ -1,6 +1,6 @@
 #![recursion_limit = "512"] // for large bson docs and CutoutStorage's s3 client
 use boom::{
-    alert::{AlertWorker, ProcessAlertStatus, LSST_ZTF_XMATCH_RADIUS, ZTF_DEC_RANGE},
+    alert::{xmatch_radius, AlertWorker, ProcessAlertStatus, ZTF_DEC_RANGE},
     conf::{get_test_cutout_storage, get_test_db},
     enrichment::{EnrichmentWorker, LsstEnrichmentWorker},
     filter::{alert_to_avro_bytes, load_alert_schema, FilterWorker, LsstFilterWorker},
@@ -100,7 +100,7 @@ async fn test_process_lsst_alert_xmatch() {
     // 1. nearby ZTF alert, LSST alert should have a ZTF alias
     let (_, ztf_object_id, _, _, ztf_bytes_content) = AlertRandomizer::new_randomized(Survey::Ztf)
         .ra(ra)
-        .dec(dec + 0.9 * LSST_ZTF_XMATCH_RADIUS.to_degrees())
+        .dec(dec + 0.9 * xmatch_radius(&Survey::Lsst, &Survey::Ztf).to_degrees())
         .get()
         .await;
     ztf_alert_worker
@@ -248,7 +248,7 @@ async fn test_filter_lsst_alert_with_ztf_match() {
     let mut ztf_worker = ztf_alert_worker().await;
     let (_, ztf_object_id, _, _, ztf_bytes_content) = AlertRandomizer::new_randomized(Survey::Ztf)
         .ra(ra)
-        .dec(dec + 0.9 * LSST_ZTF_XMATCH_RADIUS.to_degrees())
+        .dec(dec + 0.9 * xmatch_radius(&Survey::Lsst, &Survey::Ztf).to_degrees())
         .get()
         .await;
     ztf_worker.process_alert(&ztf_bytes_content).await.unwrap();

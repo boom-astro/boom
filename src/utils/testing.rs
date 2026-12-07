@@ -2,7 +2,7 @@ use crate::{
     alert::{
         alert_temp_queue_name, sanitize_winter_avro, AlertWorker, AskapAlertWorker,
         DecamAlertWorker, LightcurveJdOnly, LsstAlertWorker, RomanAlertWorker, SchemaRegistry,
-        WinterAlertWorker, WinterRawAvroAlert, ZtfAlertWorker,
+        SpectraAlertWorker, SpectralSurvey, WinterAlertWorker, WinterRawAvroAlert, ZtfAlertWorker,
         LSST_SCHEMA_REGISTRY_GITHUB_FALLBACK_URL, LSST_SCHEMA_REGISTRY_URL,
     },
     conf,
@@ -53,6 +53,15 @@ pub async fn askap_alert_worker() -> AskapAlertWorker {
         .await
         .unwrap();
     AskapAlertWorker::new(TEST_CONFIG_FILE).await.unwrap()
+}
+
+pub async fn spectra_alert_worker<S: SpectralSurvey>() -> SpectraAlertWorker<S> {
+    initialize_survey_indexes(&S::SURVEY, &conf::get_test_db().await)
+        .await
+        .unwrap();
+    SpectraAlertWorker::<S>::new(TEST_CONFIG_FILE)
+        .await
+        .unwrap()
 }
 
 pub async fn roman_alert_worker() -> RomanAlertWorker {
@@ -135,6 +144,9 @@ const ZTF_TEST_PIPELINE: &str = "[{\"$match\": {\"candidate.drb\": {\"$gt\": 0.5
 const ZTF_TEST_PIPELINE_PRV_CANDIDATES: &str = "[{\"$match\": {\"prv_candidates.0\": {\"$exists\": true}, \"candidate.drb\": {\"$gt\": 0.5}, \"candidate.ndethist\": {\"$gt\": 1.0}, \"candidate.magpsf\": {\"$lte\": 18.5}}}, {\"$project\": {\"objectId\": 1, \"annotations.mag_now\": {\"$round\": [\"$candidate.magpsf\", 2]}}}]";
 const LSST_TEST_PIPELINE: &str = "[{\"$match\": {\"candidate.reliability\": {\"$gt\": 0.1}, \"candidate.snr\": {\"$gt\": 5.0}, \"candidate.magpsf\": {\"$lte\": 25.0}}}, {\"$project\": {\"objectId\": 1, \"annotations.mag_now\": {\"$round\": [\"$candidate.magpsf\", 2]}}}]";
 const ASKAP_TEST_PIPELINE: &str = "[{\"$match\": {\"candidate.snr\": {\"$gte\": 5.0}, \"candidate.flux_peak\": {\"$gt\": 0.0}}}, {\"$project\": {\"objectId\": 1, \"annotations.flux_now\": {\"$round\": [\"$candidate.flux_peak\", 2]}}}]";
+const SPECTRA_TEST_PIPELINE: &str = "[{\"$match\": {\"candidate.good\": true, \"candidate.snr\": {\"$gte\": 5.0}}}, {\"$project\": {\"objectId\": 1, \"annotations.n_spectra\": \"$properties.n_spectra\"}}]";
+/// One DESI spectrum written with `schemas/spectra/0.1`; reused for every spectral survey.
+pub const SPECTRA_TEST_ALERT: &str = "tests/data/alerts/spectra/alert.avro";
 const WINTER_TEST_PIPELINE: &str = "[{\"$match\": {\"candidate.magpsf\": {\"$lte\": 20.0}}}, {\"$project\": {\"objectId\": 1, \"annotations.mag_now\": {\"$round\": [\"$candidate.magpsf\", 2]}}}]";
 // DECam stores the difference-image magnitude as `magap` (not `magpsf`) and the
 // CNN real-bogus score as `reliability`.
@@ -212,6 +224,9 @@ pub async fn insert_test_filter(
         (Survey::Askap, _) => ASKAP_TEST_PIPELINE,
         (Survey::Argus, _) => return Err("ARGUS has no filters yet".into()),
         (Survey::Roman, _) => ROMAN_TEST_PIPELINE,
+        (Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost, _) => {
+            SPECTRA_TEST_PIPELINE
+        }
     };
 
     insert_custom_test_filter(survey, pipeline).await
@@ -493,7 +508,77 @@ pub fn randomize_object_id(survey: &Survey) -> String {
         Survey::Lsst => format!("{}", rand::rng().random_range(0..i64::MAX)),
         Survey::Askap | Survey::Roman => format!("{}", rng.random_range(0..i64::MAX)),
         Survey::Argus => uuid::Uuid::new_v4().to_string(),
+        Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
+            format!("{}-{}", survey, rng.random_range(0..i64::MAX))
+        }
     }
+}
+
+/// A multi-order (NUNIQ) skymap FITS laid out as BAYESTAR writes it, from
+/// `(uniq, probability per steradian)` rows, so tests need no binary fixture.
+pub fn multiorder_skymap_fits(cells: &[(u64, f64)]) -> Vec<u8> {
+    fn header(cards: &[(&str, String)]) -> Vec<u8> {
+        let mut bytes: Vec<u8> = cards
+            .iter()
+            .flat_map(|(key, value)| format!("{key:<8}= {value:<70}").into_bytes())
+            .collect();
+        bytes.extend(format!("{:<80}", "END").into_bytes());
+        bytes.resize(bytes.len().div_ceil(2880) * 2880, b' ');
+        bytes
+    }
+    let quoted = |s: &str| format!("'{s:<8}'");
+    let order = cells
+        .iter()
+        .map(|&(uniq, _)| (63 - uniq.leading_zeros()) / 2 - 1)
+        .max()
+        .unwrap_or(0);
+
+    let mut fits = header(&[
+        ("SIMPLE", "T".into()),
+        ("BITPIX", "8".into()),
+        ("NAXIS", "0".into()),
+    ]);
+    fits.extend(header(&[
+        ("XTENSION", quoted("BINTABLE")),
+        ("BITPIX", "8".into()),
+        ("NAXIS", "2".into()),
+        ("NAXIS1", "16".into()),
+        ("NAXIS2", cells.len().to_string()),
+        ("PCOUNT", "0".into()),
+        ("GCOUNT", "1".into()),
+        ("TFIELDS", "2".into()),
+        ("TTYPE1", quoted("UNIQ")),
+        ("TFORM1", quoted("K")),
+        ("TTYPE2", quoted("PROBDENSITY")),
+        ("TFORM2", quoted("D")),
+        ("PIXTYPE", quoted("HEALPIX")),
+        ("ORDERING", quoted("NUNIQ")),
+        ("COORDSYS", quoted("C")),
+        ("MOCORDER", order.to_string()),
+    ]));
+    let data_start = fits.len();
+    for &(uniq, density) in cells {
+        fits.extend((uniq as i64).to_be_bytes());
+        fits.extend(density.to_be_bytes());
+    }
+    let data_len = fits.len() - data_start;
+    fits.resize(data_start + data_len.div_ceil(2880) * 2880, 0);
+    fits
+}
+
+/// A multi-order skymap with 95% of its probability in the four order-3 cells
+/// under the order-2 cell containing `(ra_deg, dec_deg)`, and the rest spread
+/// evenly over the other order-2 cells.
+pub fn peaked_multiorder_skymap(ra_deg: f64, dec_deg: f64) -> Vec<u8> {
+    let uniq = |order: u32, ipix: u64| (1u64 << (2 * order + 2)) + ipix;
+    let area = |order: u32| 4.0 * std::f64::consts::PI / (12 * (1u64 << (2 * order))) as f64;
+    let peak = cdshealpix::nested::get(2).hash(ra_deg.to_radians(), dec_deg.to_radians());
+    let mut cells: Vec<(u64, f64)> = (0..192u64)
+        .filter(|&ipix| ipix != peak)
+        .map(|ipix| (uniq(2, ipix), 0.05 / (191.0 * area(2))))
+        .collect();
+    cells.extend((0..4).map(|j| (uniq(3, 4 * peak + j), 0.95 / (4.0 * area(3)))));
+    multiorder_skymap_fits(&cells)
 }
 
 #[derive(Clone, Debug)]
@@ -506,6 +591,7 @@ pub struct AlertRandomizer {
     object_id: Option<String>, // Use String for all, convert as needed
     ra: Option<f64>,
     dec: Option<f64>,
+    candidate_fields: Vec<(String, Value)>,
 }
 
 impl AlertRandomizer {
@@ -527,13 +613,23 @@ impl AlertRandomizer {
             object_id: None,
             ra: None,
             dec: None,
+            candidate_fields: Vec::new(),
         }
     }
 
     pub fn new_randomized(survey: Survey) -> Self {
         let (object_id, payload, schema, schema_registry) = match survey {
             Survey::Argus => panic!("ARGUS test alerts come from alert::argus_mock"),
-            Survey::Ztf | Survey::Decam | Survey::Winter | Survey::Askap | Survey::Roman => {
+            Survey::Ztf
+            | Survey::Decam
+            | Survey::Winter
+            | Survey::Askap
+            | Survey::Roman
+            | Survey::Fritz
+            | Survey::Desi
+            | Survey::Sdss
+            | Survey::Lamost
+            | Survey::Fourmost => {
                 let payload = match survey {
                     Survey::Ztf => {
                         fs::read("tests/data/alerts/ztf/2695378462115010012.avro").unwrap()
@@ -541,6 +637,11 @@ impl AlertRandomizer {
                     Survey::Decam => fs::read("tests/data/alerts/decam/alert.avro").unwrap(),
                     Survey::Askap => fs::read("tests/data/alerts/askap/alert.avro").unwrap(),
                     Survey::Roman => fs::read("tests/data/alerts/roman/alert.avro").unwrap(),
+                    Survey::Fritz
+                    | Survey::Desi
+                    | Survey::Sdss
+                    | Survey::Lamost
+                    | Survey::Fourmost => fs::read(SPECTRA_TEST_ALERT).unwrap(),
                     // The upstream WINTER schema has a duplicate field name; sanitize
                     // it so the strict avro Reader can parse the container.
                     Survey::Winter => {
@@ -584,6 +685,7 @@ impl AlertRandomizer {
             object_id,
             ra,
             dec,
+            candidate_fields: Vec::new(),
         }
     }
 
@@ -615,6 +717,11 @@ impl AlertRandomizer {
     }
     pub fn dec(mut self, dec: f64) -> Self {
         self.dec = Some(dec);
+        self
+    }
+    /// Overrides one `candidate` field; an optional field takes a `Value::Union`.
+    pub fn candidate_field(mut self, key: &str, value: Value) -> Self {
+        self.candidate_fields.push((key.to_string(), value));
         self
     }
     pub fn rand_object_id(mut self) -> Self {
@@ -760,13 +867,22 @@ impl AlertRandomizer {
     pub async fn get(self) -> (i64, String, f64, f64, Vec<u8>) {
         match self.survey {
             Survey::Argus => panic!("ARGUS test alerts come from alert::argus_mock"),
-            Survey::Ztf | Survey::Decam | Survey::Winter | Survey::Askap => {
+            Survey::Ztf
+            | Survey::Decam
+            | Survey::Winter
+            | Survey::Askap
+            | Survey::Fritz
+            | Survey::Desi
+            | Survey::Sdss
+            | Survey::Lamost
+            | Survey::Fourmost => {
                 // Use the same logic for ZTF/Decam/WINTER, just different objectId
                 // prefix (and lowercase `objectid` key for WINTER).
                 let mut candid = self.candid;
                 let mut object_id = self.object_id;
                 let mut ra = self.ra;
                 let mut dec = self.dec;
+                let moved = ra.is_some() || dec.is_some();
                 let (payload, schema) = match (self.payload, self.schema) {
                     (Some(payload), Some(schema)) => (payload, schema),
                     _ => {
@@ -780,6 +896,11 @@ impl AlertRandomizer {
                             Survey::Askap => {
                                 fs::read("tests/data/alerts/askap/alert.avro").unwrap()
                             }
+                            Survey::Fritz
+                            | Survey::Desi
+                            | Survey::Sdss
+                            | Survey::Lamost
+                            | Survey::Fourmost => fs::read(SPECTRA_TEST_ALERT).unwrap(),
                             Survey::Winter => {
                                 let raw = fs::read("tests/data/alerts/winter/alert.avro").unwrap();
                                 sanitize_winter_avro(&raw).unwrap()
@@ -824,10 +945,20 @@ impl AlertRandomizer {
                                     &mut dec,
                                     &mut candid,
                                 );
+                                for (field, new_value) in &self.candidate_fields {
+                                    for (key, value) in candidate_record.iter_mut() {
+                                        if key == field {
+                                            *value = new_value.clone();
+                                        }
+                                    }
+                                }
                             }
                         }
                         _ => {}
                     }
+                }
+                if moved {
+                    Self::move_detections(&mut record, ra.unwrap(), dec.unwrap());
                 }
                 let mut writer = Writer::new(&schema, Vec::new());
                 let mut new_record = Record::new(writer.schema()).unwrap();
@@ -849,6 +980,7 @@ impl AlertRandomizer {
                 let mut object_id = self.object_id;
                 let mut ra = self.ra;
                 let mut dec = self.dec;
+                let moved = ra.is_some() || dec.is_some();
                 let (payload, schema) = match (self.payload, self.schema) {
                     (Some(payload), Some(schema)) => (payload, schema),
                     _ => {
@@ -899,6 +1031,9 @@ impl AlertRandomizer {
                         _ => {}
                     }
                 }
+                if moved {
+                    Self::move_detections(&mut record, ra.unwrap(), dec.unwrap());
+                }
 
                 let mut writer = Writer::new(&schema, Vec::new());
                 let mut new_record = Record::new(writer.schema()).unwrap();
@@ -921,6 +1056,7 @@ impl AlertRandomizer {
                 let mut object_id = self.object_id;
                 let mut ra = self.ra;
                 let mut dec = self.dec;
+                let moved = ra.is_some() || dec.is_some();
                 let payload = self.payload.unwrap_or_else(|| {
                     fs::read("tests/data/alerts/lsst/7912941781254298.avro").unwrap()
                 });
@@ -966,6 +1102,9 @@ impl AlertRandomizer {
                     }
                 }
 
+                if moved {
+                    Self::move_detections(&mut record, ra.unwrap(), dec.unwrap());
+                }
                 let mut writer = Writer::new(&schema, Vec::new());
                 let mut new_record = Record::new(&schema).unwrap();
                 for (key, value) in record {
@@ -1020,6 +1159,48 @@ impl AlertRandomizer {
             _ => panic!("Not a long"),
         }
     }
+
+    fn move_detections(record: &mut [(String, Value)], ra: f64, dec: f64) {
+        for (key, value) in record.iter_mut() {
+            if matches!(
+                key.as_str(),
+                "prv_candidates" | "prvCandidates" | "prvDiaSources"
+            ) {
+                Self::set_positions(value, ra, dec);
+            }
+        }
+    }
+
+    fn set_positions(value: &mut Value, ra: f64, dec: f64) {
+        match value {
+            Value::Union(_, inner) => Self::set_positions(inner, ra, dec),
+            Value::Array(items) => {
+                for item in items.iter_mut() {
+                    Self::set_positions(item, ra, dec);
+                }
+            }
+            Value::Record(fields) => {
+                for (key, field) in fields.iter_mut() {
+                    let target = match key.as_str() {
+                        "ra" => ra,
+                        "dec" => dec,
+                        _ => continue,
+                    };
+                    match field {
+                        Value::Double(x) => *x = target,
+                        Value::Union(_, inner) => {
+                            if let Value::Double(x) = inner.as_mut() {
+                                *x = target;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn value_to_f64(value: &Value) -> f64 {
         match value {
             Value::Double(d) => *d,

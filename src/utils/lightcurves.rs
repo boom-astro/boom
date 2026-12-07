@@ -420,7 +420,7 @@ fn fit_rising_and_fading(
     (fit_segment(&mags[0..=peak]), fit_segment(&mags[peak..]))
 }
 
-/// Fits over the last [`RECENT_WINDOW_DAYS`] only.
+/// Fits over the last 30 days ([`RECENT_WINDOW_DAYS`]) only.
 ///
 /// Present whenever the window holds any detection, so "no recent data" (null)
 /// stays distinguishable from "recent data that cannot be fit" (present, with
@@ -455,10 +455,10 @@ pub struct BandProperties {
     /// current behaviour -- see `recent` for that.
     pub rising: Option<BandRateProperties>,
     pub fading: Option<BandRateProperties>,
-    /// The same fits restricted to the last [`RECENT_WINDOW_DAYS`], or null when
-    /// the window holds no detection in this band.
+    /// The same fits restricted to the last 30 days ([`RECENT_WINDOW_DAYS`]), or
+    /// null when the window holds no detection in this band.
     pub recent: Option<RecentProperties>,
-    /// Like `recent`, over the last [`LAST_DAY_WINDOW_DAYS`].
+    /// Like `recent`, over the last day ([`LAST_DAY_WINDOW_DAYS`]).
     #[serde(default)]
     pub last_day: Option<RecentProperties>,
     #[serde(default)]

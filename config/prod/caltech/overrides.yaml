@@ -17,6 +17,9 @@ kafka:
 linker:
   fast_live_every_minutes: 60
 
+host_galaxy:
+  ps1_fallback: {}
+
 workers:
   ztf:
     alert:
@@ -34,11 +37,14 @@ workers:
       n_workers: 4
   decam:
     alert:
-      n_workers: 1
+      n_workers: 3
     enrichment:
       n_workers: 1
     filter:
       n_workers: 1
+
+gcn:
+  group_id: "boom-gcn-caltech"
 
 # Off until each is ingested on this deployment, see docs/catalogs.md.
 crossmatch:
@@ -63,6 +69,11 @@ crossmatch:
     2SXPS: null
     4FGL_DR4: null
   askap:
+    eRASS1_Main: null
+    5XMM_DR15: null
+    2SXPS: null
+    4FGL_DR4: null
+  roman:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null

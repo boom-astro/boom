@@ -159,6 +159,8 @@ mod tests {
             redshift: None,
             redshift_err: None,
             redshift_type: None,
+            redshift_catalog: None,
+            redshift_source_id: None,
             dist_mpc: None,
             dist_mpc_method: None,
             mag: None,
@@ -170,6 +172,7 @@ mod tests {
             diam_survey: None,
             orientation_is_nominal: false,
             rex_snr_band: None,
+            r_flux: None,
         }
     }
 

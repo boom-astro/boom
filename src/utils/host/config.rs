@@ -91,6 +91,10 @@ pub struct HostGalaxyConfig {
     pub desi_catalog: String,
     /// Largest offset between a spectrum and the galaxy centre, arcsec.
     pub spectrum_match_arcsec: f64,
+    /// Catalog whose `logM` is copied onto the best host, queried at its center.
+    pub stellar_mass_catalog: Option<String>,
+    /// Largest offset between a stellar-mass row and the galaxy center, arcsec.
+    pub stellar_mass_match_arcsec: f64,
 }
 
 impl Default for HostGalaxyConfig {
@@ -120,6 +124,8 @@ impl Default for HostGalaxyConfig {
             ps1_fallback: None,
             desi_catalog: "DESI_DR1".to_string(),
             spectrum_match_arcsec: 1.0,
+            stellar_mass_catalog: None,
+            stellar_mass_match_arcsec: 2.0,
         }
     }
 }

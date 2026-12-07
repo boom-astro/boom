@@ -75,6 +75,7 @@ struct AlertsQuery {
     is_near_brightstar: Option<bool>,
     is_stationary: Option<bool>,
     max_host_dist_mpc: Option<f64>,
+    has_host_spectroscopic_redshift: Option<bool>,
     limit: Option<u32>,
     skip: Option<u64>,
 }
@@ -106,6 +107,7 @@ enum AlertsQueryResult {
         ("is_near_brightstar" = Option<bool>, Query, description = "Whether to filter for candidates near bright stars"),
         ("is_stationary" = Option<bool>, Query, description = "Whether to filter for stationary candidates"),
         ("max_host_dist_mpc" = Option<f64>, Query, description = "Maximum distance in Mpc of the best host galaxy"),
+        ("has_host_spectroscopic_redshift" = Option<bool>, Query, description = "Whether the best host has a positive spectroscopic redshift"),
         ("limit" = Option<u32>, Query, description = "Maximum number of alerts to return (1-100000, default 1000)"),
         ("skip" = Option<u64>, Query, description = "Number of alerts to skip (for pagination)"),
     ),
@@ -123,7 +125,7 @@ pub async fn get_alerts(
     current_user: Option<web::ReqData<BabamulUser>>,
     db: web::Data<Database>,
 ) -> HttpResponse {
-    let _current_user = match current_user {
+    let current_user = match current_user {
         Some(user) => user,
         None => {
             return HttpResponse::Unauthorized().body("Unauthorized");
@@ -142,7 +144,7 @@ pub async fn get_alerts(
     let skip = query.skip.unwrap_or(0);
 
     let mut filter_doc = if survey == Survey::Ztf {
-        doc! {"candidate.programid": 1} // Babamul only returns public ZTF alerts
+        doc! {"candidate.programid": {"$in": current_user.ztf_programids()}}
     } else {
         doc! {}
     };
@@ -264,6 +266,18 @@ pub async fn get_alerts(
             "properties.best_host.dist_mpc",
             doc! { "$lte": max_host_dist_mpc },
         );
+    }
+
+    if let Some(required) = query.has_host_spectroscopic_redshift {
+        let spectroscopic = doc! {
+            "properties.best_host.z_type": "spectroscopic",
+            "properties.best_host.z": { "$gt": 0.0 },
+        };
+        if required {
+            filter_doc.extend(spectroscopic);
+        } else {
+            filter_doc.insert("$nor", vec![spectroscopic]);
+        }
     }
 
     // Sorting on _id makes Mongo walk the _id index over the whole collection.
@@ -481,7 +495,7 @@ pub async fn cone_search_alerts(
     current_user: Option<web::ReqData<BabamulUser>>,
     db: web::Data<Database>,
 ) -> HttpResponse {
-    let _current_user = match current_user {
+    let current_user = match current_user {
         Some(user) => user,
         None => {
             return HttpResponse::Unauthorized().body("Unauthorized");
@@ -509,7 +523,7 @@ pub async fn cone_search_alerts(
     let radius_radians = (radius_arcsec / 3600.0).to_radians();
 
     let mut base_filter_doc = if survey == Survey::Ztf {
-        doc! {"candidate.programid": 1} // Babamul only returns public ZTF alerts
+        doc! {"candidate.programid": {"$in": current_user.ztf_programids()}}
     } else {
         doc! {}
     };
@@ -837,7 +851,7 @@ pub async fn skymap_search_alerts(
     current_user: Option<web::ReqData<BabamulUser>>,
     db: web::Data<Database>,
 ) -> HttpResponse {
-    let _current_user = match current_user {
+    let current_user = match current_user {
         Some(user) => user,
         None => {
             return HttpResponse::Unauthorized().body("Unauthorized");
@@ -972,7 +986,10 @@ pub async fn skymap_search_alerts(
     filter_doc.insert("$or", or_conditions);
 
     if survey == Survey::Ztf {
-        filter_doc.insert("candidate.programid", 1);
+        filter_doc.insert(
+            "candidate.programid",
+            doc! {"$in": current_user.ztf_programids()},
+        );
     }
     if query.min_magpsf.is_some() || query.max_magpsf.is_some() {
         let mut magpsf_filter = Document::new();

@@ -20,7 +20,7 @@ const LATENCY_TICKS: [number, string][] = [
   [3600, "1 h"],
   [36_000, "10 h"],
 ];
-const ORDER = ["ztf", "lsst", "decam", "winter"];
+const ORDER = ["ztf", "lsst", "decam", "winter", "argus"];
 
 const TELESCOPES = SITES.flatMap((site) => site.telescopes.map((telescope) => ({ ...telescope, site })));
 

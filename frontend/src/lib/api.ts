@@ -522,9 +522,17 @@ export async function classifyObject(
 export type NightlyStat = {
   date: string;
   ztf?: number;
+  ztf_private?: number;
   lsst?: number;
   decam?: number;
   winter?: number;
+  askap?: number;
+  argus?: number;
+  roman?: number;
+  desi?: number;
+  sdss?: number;
+  lamost?: number;
+  fourmost?: number;
   windows?: Record<string, { start: string; end: string }>;
 };
 
@@ -585,6 +593,15 @@ export async function fetchCollectionStats(): Promise<CollectionStats> {
   const res = await fetch(`${API_BASE}/stats/collections?count=true&size=true`, { headers: optionalAuthHeaders() });
   await ensureOk(res, "Fetch collection stats");
   return unwrapData<CollectionStats>(await readJson(res), { n_collections: 0, collections: [] });
+}
+
+export function surveysWithAlerts(collections: CollectionEntry[]): Set<string> | null {
+  if (!collections.length) return null;
+  return new Set(
+    collections
+      .filter((c) => c.name.endsWith("_alerts") && (c.count ?? 0) > 0)
+      .map((c) => c.name.slice(0, -"_alerts".length).toLowerCase()),
+  );
 }
 
 export type LiveBin = {

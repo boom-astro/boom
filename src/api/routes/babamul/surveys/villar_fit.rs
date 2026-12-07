@@ -56,9 +56,7 @@ pub async fn get_villar_fit(
     current_user: Option<web::ReqData<BabamulUser>>,
     db: web::Data<Database>,
 ) -> HttpResponse {
-    // TODO: implement permissions for Babamul users, so we
-    // can constrain access to certain surveys' datapoints
-    let _current_user = match current_user {
+    let current_user = match current_user {
         Some(user) => user,
         None => {
             return HttpResponse::Unauthorized().body("Unauthorized");
@@ -101,7 +99,7 @@ pub async fn get_villar_fit(
         match candid_collection
             .find_one(doc! {
                 "objectId": object_id,
-                "candidate.programid": 1, // Babamul only returns public ZTF alerts
+                "candidate.programid": {"$in": current_user.ztf_programids()},
                 // skip alerts the GPU enrichment worker hasn't fitted (yet)
                 "villar_fit": { "$exists": true },
             })
@@ -128,7 +126,7 @@ pub async fn get_villar_fit(
     let alert_doc = match alert_collection
         .find_one(doc! {
             "_id": candid,
-            "candidate.programid": 1, // Babamul only returns public ZTF alerts
+            "candidate.programid": {"$in": current_user.ztf_programids()},
         })
         .projection(doc! { "_id": 1, "villar_fit": 1 })
         .await

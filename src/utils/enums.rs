@@ -34,6 +34,16 @@ pub enum Survey {
     Argus,
     #[serde(alias = "roman")]
     Roman,
+    #[serde(alias = "fritz")]
+    Fritz,
+    #[serde(alias = "desi")]
+    Desi,
+    #[serde(alias = "sdss")]
+    Sdss,
+    #[serde(alias = "lamost")]
+    Lamost,
+    #[serde(alias = "fourmost")]
+    Fourmost,
 }
 
 impl Survey {
@@ -46,11 +56,24 @@ impl Survey {
             Survey::Askap => "ASKAP",
             Survey::Argus => "ARGUS",
             Survey::Roman => "ROMAN",
+            Survey::Fritz => "FRITZ",
+            Survey::Desi => "DESI",
+            Survey::Sdss => "SDSS",
+            Survey::Lamost => "LAMOST",
+            Survey::Fourmost => "FOURMOST",
         }
     }
 
     pub fn alert_input_queue(&self) -> String {
         format!("{}_alerts_packets_queue", self)
+    }
+
+    pub fn enrichment_input_queue(&self) -> String {
+        format!("{}_alerts_enrichment_queue", self)
+    }
+
+    pub fn filter_input_queue(&self) -> String {
+        format!("{}_alerts_filter_queue", self)
     }
 
     fn observatory_timezone(&self) -> Tz {
@@ -60,6 +83,10 @@ impl Survey {
             Survey::Askap => Tz::Australia__Perth,
             Survey::Argus => Tz::America__Chicago,
             Survey::Roman => Tz::UTC,
+            // Spectra arrive from many sites and in bulk releases, so nights are UTC.
+            Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
+                Tz::UTC
+            }
         }
     }
 

@@ -1,10 +1,12 @@
 use config::Config;
+use redis::{aio::MultiplexedConnection, AsyncCommands, FromRedisValue, RedisResult, Script};
 use std::{
     fmt,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 use tokio::sync::mpsc::{error::TryRecvError, Receiver};
 use tracing::{info, instrument, warn};
+use uuid::Uuid;
 
 // checks if a flag is set to true and, if so, exits the program
 pub fn check_exit(flag: Arc<Mutex<bool>>) {
@@ -90,6 +92,65 @@ pub fn should_terminate(receiver: &mut Receiver<WorkerCmd>) -> bool {
         }
         Err(TryRecvError::Empty) => false,
     }
+}
+
+const CLAIM_BATCH: &str = r#"
+-- a retry returns what the attempt whose reply was lost claimed
+local held = redis.call('LRANGE', KEYS[2], 0, -1)
+if #held > 0 then return held end
+local items = {}
+for i = 1, tonumber(ARGV[1]) do
+  local item = redis.call('LMOVE', KEYS[1], KEYS[2], 'RIGHT', 'LEFT')
+  if not item then break end
+  items[i] = item
+end
+return items
+"#;
+
+static CLAIM_BATCH_SCRIPT: LazyLock<Script> = LazyLock::new(|| Script::new(CLAIM_BATCH));
+
+pub fn in_flight_queue_name(input_queue: &str, worker_id: &Uuid) -> String {
+    format!("{input_queue}_in_flight_{worker_id}")
+}
+
+pub async fn claim_batch<T: FromRedisValue>(
+    con: &MultiplexedConnection,
+    input_queue: &str,
+    in_flight_queue: &str,
+    count: usize,
+) -> RedisResult<Vec<T>> {
+    let mut con = con.clone();
+    CLAIM_BATCH_SCRIPT
+        .key(input_queue)
+        .key(in_flight_queue)
+        .arg(count)
+        .invoke_async(&mut con)
+        .await
+}
+
+pub async fn recover_in_flight_queues(
+    con: &mut MultiplexedConnection,
+    input_queue: &str,
+) -> RedisResult<usize> {
+    let mut keys = Vec::new();
+    {
+        let mut iter: redis::AsyncIter<String> =
+            con.scan_match(format!("{input_queue}_in_flight_*")).await?;
+        while let Some(key) = iter.next_item().await {
+            keys.push(key?);
+        }
+    }
+    let mut recovered = 0;
+    for key in keys {
+        loop {
+            let moved: redis::Value = con.rpoplpush(&key, input_queue).await?;
+            if matches!(moved, redis::Value::Nil) {
+                break;
+            }
+            recovered += 1;
+        }
+    }
+    Ok(recovered)
 }
 
 #[cfg(test)]

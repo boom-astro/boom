@@ -87,6 +87,7 @@ where
     }
     let tally = tally?;
     report.inserted = tally.inserted;
+    report.updated = tally.updated;
     report.skipped += tally.skipped;
     Ok(report)
 }
