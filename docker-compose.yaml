@@ -760,7 +760,8 @@ services:
       BOOM_MILVUS__USERNAME: ${BOOM_MILVUS__USERNAME:-}
       BOOM_MILVUS__PASSWORD: ${BOOM_MILVUS__PASSWORD:-}
       BOOM_MILVUS__DATABASE: ${BOOM_MILVUS__DATABASE:-}
-      # The ZTF alert workers write photometry there; see docs/clickhouse.md.
+      # The ZTF alert workers write photometry there, and the enrichment and
+      # filter workers read it; see docs/clickhouse.md.
       BOOM_CLICKHOUSE__URL: ${BOOM_CLICKHOUSE__URL:-http://clickhouse:8123}
       BOOM_CLICKHOUSE__PASSWORD: ${BOOM_CLICKHOUSE__PASSWORD:-}
     networks:

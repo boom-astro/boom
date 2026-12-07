@@ -31,7 +31,10 @@ use crate::utils::mpcorb::{
 };
 use crate::utils::outburst::MAX_SEPARATION_ARCSEC;
 use crate::utils::sso_geometry::OrbitalElements;
-use crate::utils::{enums::Survey, o11y::logging::as_error};
+use crate::utils::{
+    enums::Survey,
+    o11y::logging::{as_error, log_error, WARN},
+};
 
 /// For a filter running on another survey (e.g., LSST), determine if we need to
 /// fetch ZTF auxiliary data (prv_candidates, fp_hists) based on the fields
@@ -1072,7 +1075,13 @@ impl FilterWorker for ZtfFilterWorker {
                 .collect();
             let staged = self.lightcurves.stage(&candids, &history).await?;
             let outputs = run_filters(&candids, &filters, &self.alert_collection).await;
-            self.lightcurves.clear(&staged).await?;
+            if let Err(error) = self.lightcurves.clear(&staged).await {
+                log_error!(
+                    WARN,
+                    error,
+                    "failed to clear staged light curves; the TTL index will remove them"
+                );
+            }
             let outputs = outputs?;
 
             for (filter, out_documents) in filters.into_iter().zip(outputs) {

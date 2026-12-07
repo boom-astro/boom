@@ -196,11 +196,14 @@ fn reaching_queries(
     Ok(Some(queries))
 }
 
+/// Columns of a ClickHouse row that aux points never had.
+const NOT_POINT_FIELDS: [&str; 3] = ["objectId", "_version", "inserted_at"];
+
 /// A ClickHouse row as a point in Mongo, shaped as aux stored it: absent
 /// fields are left out rather than null.
 fn point_document(row: &Map<String, Value>) -> Document {
     row.iter()
-        .filter(|(key, value)| !value.is_null() && *key != "objectId" && *key != "_version")
+        .filter(|(key, value)| !value.is_null() && !NOT_POINT_FIELDS.contains(&key.as_str()))
         .filter_map(|(key, value)| Bson::try_from(value.clone()).ok().map(|v| (key.clone(), v)))
         .collect()
 }
