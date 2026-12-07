@@ -124,6 +124,8 @@ elif args.cutouts_storage_type == "mongo":
     config["cutouts_storage"]["name"] = "boom-benchmarking"
     config["cutouts_storage"]["username"] = "mongoadmin"
     config["cutouts_storage"]["password"] = "mongoadminsecret"
+config["clickhouse"]["url"] = "http://clickhouse:8123"
+config["clickhouse"]["password"] = "boomthroughput"
 config["babamul"]["enabled"] = True
 config["workers"]["ztf"]["alert"]["n_workers"] = args.n_alert_workers
 config["workers"]["ztf"]["enrichment"]["n_workers"] = args.n_enrichment_workers

@@ -42,6 +42,57 @@ services:
       - MONGO_INITDB_ROOT_USERNAME=mongoadmin
       - MONGO_INITDB_ROOT_PASSWORD=mongoadminsecret
     entrypoint: ["/bin/bash", "/mongo-init.sh"]
+  # No volume: each run starts empty and gets aux's history from the backfill.
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    hostname: clickhouse
+    expose:
+      - "8123"
+    environment:
+      CLICKHOUSE_USER: boom
+      CLICKHOUSE_PASSWORD: boomthroughput
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    networks:
+      - boom
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      interval: 10s
+      start_period: 20s
+  task-worker:
+    image: boom-astro/boom:latest
+    pull_policy: never
+    hostname: task-worker
+    command:
+      - /app/task_worker
+    environment:
+      RUST_LOG: error,boom=info
+      OTEL_SDK_DISABLED: "true"
+    networks:
+      - boom
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
+    volumes:
+      - ${BOOM_REPO_ROOT:?Variable not set}/tests/throughput/config.yaml:/app/config.yaml
+  # Copies the restored aux history into ClickHouse, as a deployment would
+  # before reading light curves from there.
+  clickhouse-backfill:
+    image: mongo:8.2
+    depends_on:
+      task-worker:
+        condition: service_started
+    networks:
+      - boom
+    volumes:
+      - ${BOOM_REPO_ROOT:?Variable not set}/tests/throughput/clickhouse-backfill.sh:/clickhouse-backfill.sh
+    environment:
+      - DB_NAME=boom-benchmarking
+    entrypoint: ["/bin/bash", "/clickhouse-backfill.sh"]
   valkey:
     image: valkey/valkey:7.2.6
     environment:
@@ -146,6 +197,8 @@ services:
         condition: service_healthy
       mongo-init:
         condition: service_completed_successfully
+      clickhouse-backfill:
+        condition: service_completed_successfully
     volumes:
       - ${BOOM_REPO_ROOT:?Variable not set}/tests/throughput/config.yaml:/app/config.yaml
   scheduler:
@@ -168,6 +221,8 @@ services:
       broker:
         condition: service_healthy
       mongo-init:
+        condition: service_completed_successfully
+      clickhouse-backfill:
         condition: service_completed_successfully
       valkey:
         condition: service_healthy

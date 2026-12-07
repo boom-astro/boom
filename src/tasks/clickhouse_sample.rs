@@ -17,7 +17,7 @@ use mongodb::{
     Collection,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 use utoipa::ToSchema;
 
@@ -125,9 +125,37 @@ pub struct ObjectRows {
     pub counts: [u64; 3],
     /// Points left out because a field held a type with no column type.
     pub skipped: u64,
+    /// Fields left out for having no column, as `array.field`, with how often.
+    pub dropped: BTreeMap<String, u64>,
 }
 
-pub fn rows_for_object(aux: &Document, version: u64) -> Result<ObjectRows, String> {
+/// Each table's column names, in `ZTF_TABLES` order.
+pub type Columns = [HashSet<String>; 3];
+
+pub async fn table_columns(ch: &ClickhouseClient) -> Result<Columns, ClickhouseError> {
+    let mut columns = Columns::default();
+    for (i, table) in ZTF_TABLES.iter().enumerate() {
+        columns[i] = ch
+            .query(
+                "SELECT name FROM system.columns \
+                 WHERE database = {db:String} AND table = {table:String} FORMAT TabSeparated",
+                &[("db", ch.database()), ("table", table.name)],
+            )
+            .await?
+            .lines()
+            .map(str::to_string)
+            .collect();
+    }
+    Ok(columns)
+}
+
+/// With `columns`, fields that have no column are left out and counted in
+/// `dropped`; without it, they reach ClickHouse, which rejects the insert.
+pub fn rows_for_object(
+    aux: &Document,
+    version: u64,
+    columns: Option<&Columns>,
+) -> Result<ObjectRows, String> {
     let object_id = aux
         .get_str("_id")
         .map_err(|_| "aux document without a string _id".to_string())?;
@@ -145,6 +173,10 @@ pub fn rows_for_object(aux: &Document, version: u64) -> Result<ObjectRows, Strin
             row.insert("objectId".into(), object_id.into());
             row.insert("_version".into(), version.into());
             for (key, value) in point {
+                if columns.is_some_and(|columns| !columns[i].contains(key)) {
+                    *out.dropped.entry(format!("{array}.{key}")).or_default() += 1;
+                    continue;
+                }
                 match bson_to_json(value) {
                     Ok(v) => {
                         row.insert(key.clone(), v);
@@ -163,21 +195,45 @@ pub fn rows_for_object(aux: &Document, version: u64) -> Result<ObjectRows, Strin
     Ok(out)
 }
 
-/// Inserts every point of `docs`, returning points written per table and points skipped.
+/// What one or more calls to [`load_objects`] wrote and left out.
+#[derive(Debug, Default)]
+pub struct Loaded {
+    pub rows: [u64; 3],
+    pub skipped: u64,
+    pub dropped: BTreeMap<String, u64>,
+}
+
+impl Loaded {
+    pub fn add(&mut self, other: Loaded) {
+        for i in 0..3 {
+            self.rows[i] += other.rows[i];
+        }
+        self.skipped += other.skipped;
+        for (field, n) in other.dropped {
+            *self.dropped.entry(field).or_default() += n;
+        }
+    }
+}
+
+/// Inserts every point of `docs` at `version`; `columns` as in [`rows_for_object`].
 pub async fn load_objects(
     ch: &ClickhouseClient,
     docs: &[Document],
-) -> Result<([u64; 3], u64), String> {
+    version: u64,
+    columns: Option<&Columns>,
+) -> Result<Loaded, String> {
     let mut batch: [Vec<u8>; 3] = Default::default();
-    let mut counts = [0u64; 3];
-    let mut skipped = 0;
+    let mut loaded = Loaded::default();
     for aux in docs {
-        let rows = rows_for_object(aux, SAMPLE_VERSION)?;
+        let rows = rows_for_object(aux, version, columns)?;
         for i in 0..3 {
             batch[i].extend_from_slice(&rows.rows[i]);
-            counts[i] += rows.counts[i];
         }
-        skipped += rows.skipped;
+        loaded.add(Loaded {
+            rows: rows.counts,
+            skipped: rows.skipped,
+            dropped: rows.dropped,
+        });
     }
     for (table, rows) in ZTF_TABLES.iter().zip(batch) {
         if !rows.is_empty() {
@@ -186,7 +242,7 @@ pub async fn load_objects(
                 .map_err(|e| format!("{}: {e}", table.name))?;
         }
     }
-    Ok((counts, skipped))
+    Ok(loaded)
 }
 
 /// Tops the sample collection up to `target` objects drawn at random from aux.
@@ -274,13 +330,13 @@ async fn load_sample(
             break;
         };
         after = last.get("_id").cloned();
-        let (batch_counts, batch_skipped) = load_objects(ch, &docs)
+        let batch = load_objects(ch, &docs, SAMPLE_VERSION, None)
             .await
             .map_err(super::TaskError::Failed)?;
         for i in 0..3 {
-            counts[i] += batch_counts[i];
+            counts[i] += batch.rows[i];
         }
-        skipped += batch_skipped;
+        skipped += batch.skipped;
         done += docs.len() as u64;
         ctx.progress(done, total.max(done), "loading ClickHouse")
             .await;
@@ -748,7 +804,7 @@ mod tests {
             ],
             "fp_hists": [ { "jd": 2460603.5, "pid": 7_i64 } ],
         };
-        let rows = rows_for_object(&aux, 9).unwrap();
+        let rows = rows_for_object(&aux, 9, None).unwrap();
         assert_eq!(rows.counts, [2, 0, 1]);
         assert_eq!(rows.skipped, 1);
         let first: serde_json::Value =
@@ -759,6 +815,23 @@ mod tests {
         let second: serde_json::Value =
             serde_json::from_slice(rows.rows[0].split(|b| *b == b'\n').nth(1).unwrap()).unwrap();
         assert!(second["magpsf"].is_null());
+    }
+
+    #[test]
+    fn fields_without_a_column_are_left_out_and_counted() {
+        let aux = doc! {
+            "_id": "ZTF24aaaaaaa",
+            "prv_candidates": [
+                { "jd": 2460600.5, "snr": 12.0 },
+                { "jd": 2460601.5, "snr": 8.0 },
+            ],
+        };
+        let mut columns = Columns::default();
+        columns[0] = ["objectId", "_version", "jd"].map(String::from).into();
+        let rows = rows_for_object(&aux, 9, Some(&columns)).unwrap();
+        assert_eq!(rows.counts, [2, 0, 0]);
+        assert_eq!(rows.dropped.get("prv_candidates.snr"), Some(&2));
+        assert!(!String::from_utf8_lossy(&rows.rows[0]).contains("snr"));
     }
 
     #[test]
@@ -797,10 +870,11 @@ mod tests {
         ch_config.database = format!("{}_sample", ch_config.database);
         let ch = ClickhouseClient::new(&ch_config).unwrap();
         ensure_tables(&ch, &ZTF_TABLES).await.unwrap();
-        let (counts, skipped) = load_objects(&ch, std::slice::from_ref(&aux_doc))
+        let loaded = load_objects(&ch, std::slice::from_ref(&aux_doc), SAMPLE_VERSION, None)
             .await
             .unwrap();
-        assert_eq!(skipped, 0);
+        let counts = loaded.rows;
+        assert_eq!(loaded.skipped, 0);
 
         for (i, table) in ZTF_TABLES.iter().enumerate() {
             let expected = aux_doc.get_array(ARRAYS[i]).map_or(0, |a| a.len()) as u64;

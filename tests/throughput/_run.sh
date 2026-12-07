@@ -140,6 +140,10 @@ docker compose "${COMPOSE_CONFIG[@]}" logs -f scheduler > "$LOGS_DIR/scheduler.l
 BG_PIDS+=($!)
 docker compose "${COMPOSE_CONFIG[@]}" logs -f mongo-init > "$LOGS_DIR/mongo-init.log" &
 BG_PIDS+=($!)
+docker compose "${COMPOSE_CONFIG[@]}" logs -f task-worker > "$LOGS_DIR/task-worker.log" &
+BG_PIDS+=($!)
+docker compose "${COMPOSE_CONFIG[@]}" logs -f clickhouse-backfill > "$LOGS_DIR/clickhouse-backfill.log" &
+BG_PIDS+=($!)
 # Also log stats from containers for later analysis
 docker compose "${COMPOSE_CONFIG[@]}" stats consumer --format json > "$LOGS_DIR/consumer.stats.log" &
 BG_PIDS+=($!)
@@ -306,10 +310,17 @@ const collectionNames = d
 	.getCollectionInfos({ type: "collection" })
 	.map((info) => info.name)
 	.sort();
+// The share of aux that is light curves, to set against ClickHouse below.
+const lightCurveTotals = { _id: null, objects: { $sum: 1 }, bson_bytes: { $sum: { $bsonSize: "$$ROOT" } } };
+for (const a of ["prv_candidates", "prv_nondetections", "fp_hists"]) {
+  lightCurveTotals[a + "_points"] = { $sum: { $size: { $ifNull: ["$" + a, []] } } };
+  lightCurveTotals[a + "_bson_bytes"] = { $sum: { $bsonSize: { v: { $ifNull: ["$" + a, []] } } } };
+}
 const out = {
   generated_at_utc: new Date().toISOString(),
   database: dbName,
-  collections: collectionNames.map(collectionStats)
+  collections: collectionNames.map(collectionStats),
+  aux_light_curves: d.ZTF_alerts_aux.aggregate([{ $group: lightCurveTotals }]).toArray()[0] || null
 };
 print(JSON.stringify(out));
 ' "true"; } | tail -n 1)"
@@ -323,6 +334,23 @@ if [ -n "$MONGO_RESULT" ]; then
 	fi
 	echo "$(current_datetime) - Wrote collection stats to $LOGS_DIR/collection_stats.json"
 fi
+
+echo "$(current_datetime) - Collecting ClickHouse table stats"
+run_clickhouse_query() {
+    docker compose "${COMPOSE_CONFIG[@]}" exec -T clickhouse \
+        clickhouse-client --user boom --password boomthroughput --query "$1"
+}
+# Merged first, so the sizes are those of settled data.
+for table in ztf_prv_candidates ztf_prv_nondetections ztf_fp_hists; do
+    run_clickhouse_query "OPTIMIZE TABLE boom.$table FINAL"
+done
+run_clickhouse_query "
+    SELECT table, sum(rows) AS rows, sum(bytes_on_disk) AS bytes_on_disk,
+           sum(data_compressed_bytes) AS compressed_bytes,
+           sum(data_uncompressed_bytes) AS uncompressed_bytes
+    FROM system.parts WHERE database = 'boom' AND active
+    GROUP BY table ORDER BY table FORMAT JSON" > "$LOGS_DIR/clickhouse_stats.json"
+echo "$(current_datetime) - Wrote ClickHouse table stats to $LOGS_DIR/clickhouse_stats.json"
 
 # -----------------------------
 # Stop all instances
