@@ -2,16 +2,17 @@ use super::STATS_COLLECTION;
 use crate::api::catalogs::is_catalog_name_visible;
 use crate::api::models::response;
 use crate::conf::AppConfig;
+use crate::utils::enums::Survey;
 use actix_web::{get, web, HttpResponse};
 use chrono::Utc;
+use clap::ValueEnum;
 use futures::StreamExt;
 use mongodb::{bson::doc, Collection, Database};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use utoipa::ToSchema;
 
-/// Surveys whose alert collections are reported, and the collections each one owns.
-const ALERT_SURVEYS: [&str; 5] = ["ZTF", "LSST", "DECAM", "WINTER", "ASKAP"];
+/// Collections each survey owns.
 const ALERT_COLLECTION_SUFFIXES: [&str; 3] = ["alerts", "alerts_aux", "alerts_cutouts"];
 
 pub(super) const COLLECTION_STATS_CACHE_KEY: &str = "collection_stats";
@@ -107,7 +108,7 @@ pub async fn get_collection_stats(
         .filter(|name| is_public(name))
         .collect();
     // Named, not prefix-matched, so a leftover dump cannot list itself here.
-    let alert_collections: HashSet<String> = ALERT_SURVEYS
+    let alert_collections: HashSet<String> = Survey::value_variants()
         .iter()
         .flat_map(|survey| {
             ALERT_COLLECTION_SUFFIXES
