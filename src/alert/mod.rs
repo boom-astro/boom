@@ -21,8 +21,9 @@ pub use askap::{
 };
 pub use base::{
     alert_temp_queue_name, deserialize_mjd, deserialize_mjd_option, get_schema_and_startidx,
-    recover_temp_queue, run_alert_worker, xmatch_radius, AlertError, AlertWorker, AlertWorkerError,
-    LightcurveJdOnly, ProcessAlertStatus, SchemaRegistry, SchemaRegistryError, TimeSeries,
+    mean_position, recover_temp_queue, run_alert_worker, survey_ids_within, xmatch_radius,
+    AlertError, AlertWorker, AlertWorkerError, LightcurveJdOnly, ProcessAlertStatus,
+    SchemaRegistry, SchemaRegistryError, TimeSeries, MAX_SURVEY_MATCHES, XMATCH_SURVEYS,
 };
 pub use decam::{
     DecamAlert, DecamAlertWorker, DecamAliases, DecamCandidate, DecamForcedPhot, DecamObject,

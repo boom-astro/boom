@@ -655,7 +655,7 @@ pub const XMATCH_SURVEYS: [Survey; 6] = [
     Survey::Roman,
 ];
 
-const MAX_SURVEY_MATCHES: usize = 10;
+pub const MAX_SURVEY_MATCHES: usize = 10;
 
 /// Matching radius in radians, from the separations measured between each pair of surveys.
 pub fn xmatch_radius(survey: &Survey, other: &Survey) -> f64 {
@@ -698,6 +698,41 @@ fn xmatch_dec_range(survey: &Survey) -> (f64, f64) {
     }
 }
 
+fn within_filter(ra: f64, dec: f64, target: &Survey, radius_rad: f64) -> Option<Document> {
+    let (min_dec, max_dec) = xmatch_dec_range(target);
+    (dec >= min_dec && dec <= max_dec).then(|| {
+        doc! {
+            "coordinates.radec_geojson": {
+                "$nearSphere": [ra - 180.0, dec],
+                "$maxDistance": radius_rad,
+            },
+        }
+    })
+}
+
+pub async fn survey_ids_within(
+    survey: &Survey,
+    ra: f64,
+    dec: f64,
+    target: &Survey,
+    collection: &Collection<Document>,
+) -> Result<Vec<String>, mongodb::error::Error> {
+    let Some(filter) = within_filter(ra, dec, target, xmatch_radius(survey, target)) else {
+        return Ok(Vec::new());
+    };
+    let docs: Vec<Document> = collection
+        .find(filter)
+        .projection(doc! { "_id": 1 })
+        .limit(MAX_SURVEY_MATCHES as i64)
+        .await?
+        .try_collect()
+        .await?;
+    Ok(docs
+        .iter()
+        .filter_map(|d| d.get_str("_id").ok().map(String::from))
+        .collect())
+}
+
 async fn objects_within(
     ra: f64,
     dec: f64,
@@ -705,17 +740,11 @@ async fn objects_within(
     radius_rad: f64,
     collection: &Collection<Document>,
 ) -> Vec<Document> {
-    let (min_dec, max_dec) = xmatch_dec_range(target);
-    if !(dec >= min_dec && dec <= max_dec) {
+    let Some(filter) = within_filter(ra, dec, target, radius_rad) else {
         return Vec::new();
-    }
+    };
     let cursor = collection
-        .find(doc! {
-            "coordinates.radec_geojson": {
-                "$nearSphere": [ra - 180.0, dec],
-                "$maxDistance": radius_rad,
-            },
-        })
+        .find(filter)
         .projection(doc! { "aliases": 1 })
         .limit(MAX_SURVEY_MATCHES as i64)
         .await;

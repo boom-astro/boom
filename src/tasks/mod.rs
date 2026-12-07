@@ -54,6 +54,7 @@ pub mod mpcorb_ingest;
 pub mod prepare_catalog;
 pub mod propagate_orbits;
 pub mod publish_tracks;
+pub mod rematch_aliases;
 pub mod repair_photometry;
 pub mod reprocess_crossmatch;
 pub mod sso_baselines;
@@ -110,6 +111,7 @@ pub enum TaskType {
     PublishTracks,
     RepairPhotometry,
     ReprocessCrossmatch,
+    RematchAliases,
     MigrateSnr,
     MigrateFpFlux,
     MigrateZtfFlux,
@@ -119,7 +121,7 @@ pub enum TaskType {
 }
 
 impl TaskType {
-    pub const ALL: [TaskType; 24] = [
+    pub const ALL: [TaskType; 25] = [
         Self::CatalogIngest,
         Self::StreamKowalskiAlerts,
         Self::CopyCutouts,
@@ -138,6 +140,7 @@ impl TaskType {
         Self::PublishTracks,
         Self::RepairPhotometry,
         Self::ReprocessCrossmatch,
+        Self::RematchAliases,
         Self::MigrateSnr,
         Self::MigrateFpFlux,
         Self::MigrateZtfFlux,
@@ -166,6 +169,7 @@ impl TaskType {
             Self::PublishTracks => publish_tracks::TASK_TYPE,
             Self::RepairPhotometry => repair_photometry::TASK_TYPE,
             Self::ReprocessCrossmatch => reprocess_crossmatch::TASK_TYPE,
+            Self::RematchAliases => rematch_aliases::TASK_TYPE,
             Self::MigrateSnr => migrate_snr::TASK_TYPE,
             Self::MigrateFpFlux => migrate_fp_flux::TASK_TYPE,
             Self::MigrateZtfFlux => migrate_ztf_flux::TASK_TYPE,
@@ -480,6 +484,20 @@ pub const TASKS: &[TaskSpec] = &[
         params_schema: || schema_of::<reprocess_crossmatch::ReprocessCrossmatchParams>(),
     },
     TaskSpec {
+        id: rematch_aliases::TASK_TYPE,
+        title: "Rebuild cross-survey aliases",
+        description: "Recompute the aliases linking objects across surveys from their \
+                      positions with the current matching radii, and replace the stored \
+                      ones. The alert workers only ever add aliases, so links made under \
+                      earlier radii stay until this runs. Objects of every survey but ZTF \
+                      are matched against the others, then objects left without a \
+                      counterpart are emptied, which reads all of ZTF_alerts_aux. Run with \
+                      dry_run first.",
+        idempotent: true,
+        destructive: true,
+        params_schema: || schema_of::<rematch_aliases::RematchAliasesParams>(),
+    },
+    TaskSpec {
         id: migrate_snr::TASK_TYPE,
         title: "Recompute signal-to-noise for ZTF and LSST",
         description: "Recompute snr_psf, snr_ap and (for ZTF) apFlux/apFluxErr on alerts \
@@ -654,6 +672,12 @@ pub fn validate_params(task_type: &str, params: &serde_json::Value) -> Result<()
                     .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             parsed.validate_params().map_err(TaskError::InvalidParams)
         }
+        rematch_aliases::TASK_TYPE => {
+            let parsed: rematch_aliases::RematchAliasesParams =
+                serde_json::from_value(params.clone())
+                    .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            parsed.validate_params().map_err(TaskError::InvalidParams)
+        }
         migrate_snr::TASK_TYPE => {
             let parsed: migrate_snr::MigrateSnrParams = serde_json::from_value(params.clone())
                 .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
@@ -812,6 +836,7 @@ pub fn single_flight_key(
                 .map(|survey| doc! { "survey": survey })
                 .unwrap_or_default(),
         ),
+        rematch_aliases::TASK_TYPE => Some(doc! {}),
         // Not keyed by survey, even though it takes one: `all` is the default
         // and rewrites the ZTF and LSST collections both, so a key on the survey
         // string would let an `all` run and a `ztf` run race over the same
@@ -967,6 +992,11 @@ pub async fn dispatch(
             let params = reprocess_crossmatch::ReprocessCrossmatchParams::deserialize(params)
                 .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             reprocess_crossmatch::run(ctx, params).await
+        }
+        rematch_aliases::TASK_TYPE => {
+            let params = rematch_aliases::RematchAliasesParams::deserialize(params)
+                .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            rematch_aliases::run(ctx, params).await
         }
         migrate_snr::TASK_TYPE => {
             let params = migrate_snr::MigrateSnrParams::deserialize(params)
