@@ -5,6 +5,7 @@ use crate::utils::db::count_alerts_for_night;
 use crate::utils::enums::Survey;
 use actix_web::{get, web, HttpResponse};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
+use clap::ValueEnum;
 use futures::{StreamExt, TryStreamExt};
 use mongodb::{bson::doc, Collection, Database};
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,20 @@ pub struct NightlyStat {
     pub winter: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub askap: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub argus: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roman: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fritz: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desi: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sdss: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lamost: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fourmost: Option<u64>,
     /// The night of each requested survey, keyed like the counts.
     pub windows: BTreeMap<String, NightWindow>,
 }
@@ -91,7 +106,7 @@ fn cache_duration_secs(date: &NaiveDate, today: &NaiveDate) -> f64 {
 /// Get nightly alert counts for a date range.
 ///
 /// Returns the number of alerts processed per night (noon-to-noon JD window).
-/// Without the `survey` query parameter, returns stats for ZTF, LSST, DECam, ASKAP and WINTER.
+/// Without the `survey` query parameter, returns stats for every survey BOOM ingests.
 /// `ztf` counts the public alerts (programid 1) and `ztf_private` the partnership
 /// and Caltech ones (programid 2 and 3).
 /// Results are cached in MongoDB; cache lifetime grows with the age of the night.
@@ -115,15 +130,10 @@ pub async fn get_nightly_stats(
     query: web::Query<StatsQuery>,
     db: web::Data<Database>,
 ) -> HttpResponse {
-    let surveys: Vec<Survey> = query.survey.map(|s| vec![s.into()]).unwrap_or_else(|| {
-        vec![
-            Survey::Ztf,
-            Survey::Lsst,
-            Survey::Decam,
-            Survey::Askap,
-            Survey::Winter,
-        ]
-    });
+    let surveys: Vec<Survey> = query
+        .survey
+        .map(|s| vec![s.into()])
+        .unwrap_or_else(|| Survey::value_variants().to_vec());
 
     let start_date = match NaiveDate::parse_from_str(&query.start_date, "%Y-%m-%d") {
         Ok(d) => d,
@@ -292,6 +302,13 @@ pub async fn get_nightly_stats(
                 decam: count(Survey::Decam),
                 winter: count(Survey::Winter),
                 askap: count(Survey::Askap),
+                argus: count(Survey::Argus),
+                roman: count(Survey::Roman),
+                fritz: count(Survey::Fritz),
+                desi: count(Survey::Desi),
+                sdss: count(Survey::Sdss),
+                lamost: count(Survey::Lamost),
+                fourmost: count(Survey::Fourmost),
                 windows: surveys
                     .iter()
                     .map(|survey| {

@@ -8,6 +8,7 @@ import {
   type GeoProjection,
   type GeoSphere,
 } from "d3-geo";
+import { IconSatelliteFilled } from "@tabler/icons-react";
 import type { LineString } from "geojson";
 import { feature } from "topojson-client";
 import landUrl from "world-atlas/land-110m.json?url";
@@ -18,7 +19,8 @@ import {
   subsolarPoint,
   wrapLongitude,
 } from "@/lib/sun";
-import { type Site } from "@/lib/telescopes";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { type Site, type SpaceTelescope } from "@/lib/telescopes";
 
 const DEG = Math.PI / 180;
 const SPHERE: GeoSphere = { type: "Sphere" };
@@ -41,6 +43,16 @@ const COVER_DIM = 0.55;
 const COVER_SHADE = [2, 6, 23] as const;
 const RIM_WIDTH = 7;
 const PING_WIDTH = 9;
+const FLOW_RAIL_Y = 0;
+const FLOW_CORNER_RADIUS = 10;
+const FLOW_CLEARANCE = 10;
+const LABEL_PLACEMENT = {
+  left: "mr-4 -translate-y-1/2",
+  "upper-left": "mr-1 -mt-1 -translate-y-full",
+  "lower-left": "mr-1 mt-1",
+  "upper-right": "ml-1 -mt-1 -translate-y-full",
+  "lower-right": "ml-1 mt-1",
+};
 
 const PALETTES = {
   dark: {
@@ -55,6 +67,7 @@ const PALETTES = {
     terminator: "rgba(251, 191, 36, 0.45)",
     darkEdge: "rgba(129, 140, 248, 0.55)",
     markerEdge: "rgba(255, 255, 255, 0.9)",
+    idle: "rgba(148, 163, 184, 0.7)",
     flow: "rgba(148, 163, 184, 0.45)",
   },
   light: {
@@ -69,6 +82,7 @@ const PALETTES = {
     terminator: "rgba(217, 119, 6, 0.6)",
     darkEdge: "rgba(129, 140, 248, 0.7)",
     markerEdge: "rgba(255, 255, 255, 0.95)",
+    idle: "rgba(100, 116, 139, 0.7)",
     flow: "rgba(71, 85, 105, 0.4)",
   },
 };
@@ -79,7 +93,7 @@ type LandTopology = Parameters<typeof feature>[0];
 
 type Point = [number, number];
 
-type Flow = { from: Point; control: Point; to: Point; length: number };
+type Flow = { points: Point[]; offsets: number[]; length: number };
 
 type ActiveCoverage = { coverage: Coverage; since: number; endedAt?: number };
 
@@ -152,16 +166,41 @@ function ring(center: [number, number], radius: number): LineString {
   return { type: "LineString", coordinates: geoCircle().center(center).radius(radius)().coordinates[0] };
 }
 
-function flowTo(from: Point, to: Point): Flow {
-  return { from, control: [to[0], from[1]], to, length: Math.hypot(to[0] - from[0], to[1] - from[1]) || 1 };
+function flowTo(from: Point, to: Point, sites: Point[]): Flow {
+  const toward = Math.sign(to[0] - from[0]) || 1;
+  const blocked = (x: number) => sites.some(([sx, sy]) => sy < from[1] && Math.abs(sx - x) < FLOW_CLEARANCE);
+  let lane = from[0];
+  while (blocked(lane)) lane += toward * FLOW_CLEARANCE;
+  const corners: Point[] = [from, [lane, from[1]], [lane, FLOW_RAIL_Y], [to[0], FLOW_RAIL_Y], to];
+  const points: Point[] = [from];
+  for (let i = 1; i < corners.length - 1; i++) {
+    const [prev, corner, next] = [corners[i - 1], corners[i], corners[i + 1]];
+    const r = Math.min(FLOW_CORNER_RADIUS, Math.hypot(corner[0] - prev[0], corner[1] - prev[1]) / 2, Math.hypot(next[0] - corner[0], next[1] - corner[1]) / 2);
+    const cut = (target: Point): Point => {
+      const d = Math.hypot(target[0] - corner[0], target[1] - corner[1]) || 1;
+      return [corner[0] + ((target[0] - corner[0]) / d) * r, corner[1] + ((target[1] - corner[1]) / d) * r];
+    };
+    const [a, b] = [cut(prev), cut(next)];
+    for (let k = 0; k <= 6; k++) {
+      const t = k / 6;
+      const u = 1 - t;
+      points.push([u * u * a[0] + 2 * u * t * corner[0] + t * t * b[0], u * u * a[1] + 2 * u * t * corner[1] + t * t * b[1]]);
+    }
+  }
+  points.push(to);
+  const offsets = [0];
+  for (let i = 1; i < points.length; i++) {
+    offsets.push(offsets[i - 1] + Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]));
+  }
+  return { points, offsets, length: offsets[offsets.length - 1] || 1 };
 }
 
-function alongFlow({ from, control, to }: Flow, t: number): Point {
-  const u = 1 - t;
-  return [
-    u * u * from[0] + 2 * u * t * control[0] + t * t * to[0],
-    u * u * from[1] + 2 * u * t * control[1] + t * t * to[1],
-  ];
+function alongFlow({ points, offsets, length }: Flow, t: number): Point {
+  const d = t * length;
+  let i = 1;
+  while (i < points.length - 1 && offsets[i] < d) i++;
+  const u = Math.min(1, Math.max(0, (d - offsets[i - 1]) / (offsets[i] - offsets[i - 1] || 1)));
+  return [points[i - 1][0] + (points[i][0] - points[i - 1][0]) * u, points[i - 1][1] + (points[i][1] - points[i - 1][1]) * u];
 }
 
 function fitProjection(width: number): { projection: GeoProjection; height: number } {
@@ -263,7 +302,7 @@ function buildScene(width: number, land: GeoPermissibleObjects, sites: Site[], p
     points,
     hub,
     lift: Math.ceil(Math.max(0, -hub[1])),
-    flows: points.map((point) => flowTo(point, hub)),
+    flows: points.map((point) => flowTo(point, hub, points)),
     night: layer(palette.nightOcean, palette.nightGrid, palette.nightLand),
     day: layer(palette.dayOcean, palette.dayGrid, palette.dayLand),
     work: createCanvas(Math.round(width * dpr), Math.round(height * dpr)),
@@ -415,9 +454,11 @@ function computeCoverage(scene: Scene, layer: CoverageLayer, ms: number) {
   layer.computedAt = ms;
 }
 
-export default function NightMap({ sites, sending, timeRef, hubRef, coverages, onSelect }: {
+export default function NightMap({ sites, satellites, sending, idle, timeRef, hubRef, coverages, onSelect }: {
   sites: Site[];
+  satellites: SpaceTelescope[];
   sending: ReadonlySet<string>;
+  idle: ReadonlySet<string>;
   timeRef: React.RefObject<number>;
   hubRef: React.RefObject<HTMLElement | null>;
   coverages: Coverage[];
@@ -425,8 +466,12 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const flowCanvasRef = useRef<HTMLCanvasElement>(null);
   const coverageRef = useRef<ActiveCoverage[]>([]);
   const sendingRef = useRef(sending);
+  const idleRef = useRef(idle);
+  const l2LabelRef = useRef<HTMLDivElement>(null);
+  const l2IconRef = useRef<HTMLDivElement>(null);
   const [land, setLand] = useState<GeoPermissibleObjects | null>(null);
 
   useEffect(() => {
@@ -445,6 +490,10 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
   useEffect(() => {
     sendingRef.current = sending;
   }, [sending]);
+
+  useEffect(() => {
+    idleRef.current = idle;
+  }, [idle]);
 
   useEffect(() => {
     let cancelled = false;
@@ -468,11 +517,14 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
   useEffect(() => {
     const container = containerRef.current;
     const view = canvasRef.current;
-    if (!land || !container || !view) return;
+    const flowView = flowCanvasRef.current;
+    if (!land || !container || !view || !flowView) return;
     const ctx = view.getContext("2d")!;
+    const flowCtx = flowView.getContext("2d")!;
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let palette = PALETTES.dark;
     let colors: string[][] = [];
+    let satelliteColors: string[] = [];
     let scene: Scene | null = null;
     const layers = new Map<Coverage, CoverageLayer>();
     let paintedAt = Number.NaN;
@@ -483,6 +535,7 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
       if (width < 50) return;
       palette = document.documentElement.classList.contains("dark") ? PALETTES.dark : PALETTES.light;
       colors = sites.map((site) => site.telescopes.map((telescope) => resolveColor(container, telescope.color)));
+      satelliteColors = satellites.map((telescope) => resolveColor(container, telescope.color));
       const box = container.getBoundingClientRect();
       const logo = hubRef.current?.getBoundingClientRect();
       const hub: Point = logo
@@ -494,34 +547,38 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
       view.height = scene.base.height + Math.round(scene.lift * scene.dpr);
       view.style.height = `${scene.height + scene.lift}px`;
       view.style.marginTop = `${-scene.lift}px`;
+      flowView.width = view.width;
+      flowView.height = view.height;
+      flowView.style.height = view.style.height;
+      flowView.style.top = view.style.marginTop;
       paintedAt = Number.NaN;
     };
 
     function paintFlow(flow: Flow, siteColors: string[], now: number) {
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = palette.flow;
-      ctx.lineWidth = 0.75;
-      ctx.setLineDash([2, 3]);
-      ctx.beginPath();
-      ctx.moveTo(...flow.from);
-      ctx.quadraticCurveTo(...flow.control, ...flow.to);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      flowCtx.globalAlpha = 1;
+      flowCtx.strokeStyle = palette.flow;
+      flowCtx.lineWidth = 0.75;
+      flowCtx.setLineDash([2, 3]);
+      flowCtx.beginPath();
+      flowCtx.moveTo(...flow.points[0]);
+      for (const point of flow.points.slice(1)) flowCtx.lineTo(...point);
+      flowCtx.stroke();
+      flowCtx.setLineDash([]);
       if (reducedMotion) return;
       const travelMs = (flow.length / FLOW_PX_PER_SECOND) * 1000;
       const dots = Math.max(2, Math.round(flow.length / FLOW_DOT_SPACING));
       siteColors.forEach((color, j) => {
-        ctx.fillStyle = color;
+        flowCtx.fillStyle = color;
         for (let k = 0; k < dots; k++) {
           const t = (now / travelMs + (k + j / siteColors.length) / dots) % 1;
           const [x, y] = alongFlow(flow, t);
-          ctx.globalAlpha = Math.min(1, t * 8, (1 - t) * 8);
-          ctx.beginPath();
-          ctx.arc(x, y, 1.3, 0, 2 * Math.PI);
-          ctx.fill();
+          flowCtx.globalAlpha = Math.min(1, t * 8, (1 - t) * 8);
+          flowCtx.beginPath();
+          flowCtx.arc(x, y, 1.3, 0, 2 * Math.PI);
+          flowCtx.fill();
         }
       });
-      ctx.globalAlpha = 1;
+      flowCtx.globalAlpha = 1;
     }
 
     function paintCoverages(scene: Scene, shown: { layer: CoverageLayer; active: ActiveCoverage }[], now: number) {
@@ -580,34 +637,34 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
       }
       cover.canvas.getContext("2d")!.putImageData(cover.pixels, 0, 0);
 
-      const path = geoPath(scene.projection, ctx);
-      ctx.save();
-      ctx.beginPath();
+      const path = geoPath(scene.projection, flowCtx);
+      flowCtx.save();
+      flowCtx.beginPath();
       path(SPHERE);
-      ctx.clip();
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(cover.canvas, 0, 0, cover.canvas.width * cover.cell, cover.canvas.height * cover.cell);
-      ctx.restore();
+      flowCtx.clip();
+      flowCtx.imageSmoothingQuality = "high";
+      flowCtx.drawImage(cover.canvas, 0, 0, cover.canvas.width * cover.cell, cover.canvas.height * cover.cell);
+      flowCtx.restore();
 
-      ctx.lineWidth = 1;
-      ctx.setLineDash([4, 3]);
+      flowCtx.lineWidth = 1;
+      flowCtx.setLineDash([4, 3]);
       for (const { layer, reveal, fade } of waves) {
         if (!layer.limits.length) continue;
-        ctx.globalAlpha = 0.9 * reveal * fade;
-        ctx.strokeStyle = layer.color;
-        ctx.beginPath();
+        flowCtx.globalAlpha = 0.9 * reveal * fade;
+        flowCtx.strokeStyle = layer.color;
+        flowCtx.beginPath();
         layer.limits.forEach((limit) => path(limit));
-        ctx.stroke();
+        flowCtx.stroke();
       }
-      ctx.setLineDash([]);
-      ctx.globalAlpha = 1;
+      flowCtx.setLineDash([]);
+      flowCtx.globalAlpha = 1;
     }
 
     function paintSites(scene: Scene, now: number) {
       const active = sites.map((site) => sendingRef.current.has(site.id));
       active.forEach((on, i) => on && paintFlow(scene.flows[i], colors[i], now));
 
-      sites.forEach((_, i) => {
+      sites.forEach((site, i) => {
         const [x, y] = scene.points[i];
         const siteColors = colors[i];
         const intensity = active[i] ? 1 : 0;
@@ -627,7 +684,7 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
         ctx.globalAlpha = 1;
         const slice = (2 * Math.PI) / siteColors.length;
         siteColors.forEach((color, k) => {
-          ctx.fillStyle = color;
+          ctx.fillStyle = idleRef.current.has(site.telescopes[k].id) ? palette.idle : color;
           ctx.beginPath();
           ctx.moveTo(x, y);
           ctx.arc(x, y, 5, -Math.PI / 2 + k * slice, -Math.PI / 2 + (k + 1) * slice);
@@ -655,6 +712,40 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
       return layer;
     }
 
+    function paintL2(scene: Scene, ms: number) {
+      const label = l2LabelRef.current;
+      const icon = l2IconRef.current;
+      if (!label || !icon) return;
+      const sun = subsolarPoint(ms);
+      const lat = -sun.lat;
+      const at = scene.projection([wrapLongitude(sun.lon + 180), lat]);
+      if (!at) return;
+      const [x, y] = at;
+      const active = satellites.findIndex((telescope) => !idleRef.current.has(telescope.id));
+      const color = active < 0 ? palette.idle : satelliteColors[active];
+      const track: LineString = { type: "LineString", coordinates: Array.from({ length: 181 }, (_, i) => [i * 2 - 180, lat]) };
+      ctx.setLineDash([2, 5]);
+      ctx.globalAlpha = 0.7;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      geoPath(scene.projection, ctx)(track);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      icon.style.left = `${x}px`;
+      icon.style.top = `${y}px`;
+      icon.style.color = color;
+      icon.style.visibility = "visible";
+
+      const flip = x > scene.width * 0.8;
+      label.style.left = flip ? "" : `${x}px`;
+      label.style.right = flip ? `${scene.width - x}px` : "";
+      label.style.margin = flip ? "0 14px 0 0" : "0 0 0 14px";
+      label.style.top = `${y}px`;
+      label.style.visibility = "visible";
+    }
+
     function frame(now: number) {
       raf = requestAnimationFrame(frame);
       if (!scene) return;
@@ -669,6 +760,9 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
       ctx.drawImage(scene.base, 0, lift);
       ctx.globalCompositeOperation = "source-over";
       ctx.setTransform(scene.dpr, 0, 0, scene.dpr, 0, lift);
+      flowCtx.setTransform(1, 0, 0, 1, 0, 0);
+      flowCtx.clearRect(0, 0, flowCtx.canvas.width, flowCtx.canvas.height);
+      flowCtx.setTransform(scene.dpr, 0, 0, scene.dpr, 0, lift);
 
       const active = coverageRef.current.filter((entry) => entry.endedAt === undefined || now - entry.endedAt <= FADE_MS);
       if (active.length !== coverageRef.current.length) coverageRef.current = active;
@@ -682,6 +776,7 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
       }
 
       paintSites(scene, now);
+      paintL2(scene, ms);
     }
 
     rebuild();
@@ -702,20 +797,70 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
       resizeObserver.disconnect();
       themeObserver.disconnect();
     };
-  }, [land, sites, timeRef, hubRef]);
+  }, [land, sites, satellites, timeRef, hubRef]);
 
   return (
     <div ref={containerRef} className="relative flow-root">
       <canvas ref={canvasRef} className="pointer-events-none block w-full" style={{ aspectRatio: "1000 / 520" }} />
-      {labels.map(({ site, left, top }) => (
-        <div
-          key={site.id}
-          className="absolute mr-4 hidden -translate-y-1/2 sm:block"
-          style={{ right: `${100 - left}%`, top: `${top}%` }}
-        >
-          <div className="bg-background/80 text-foreground rounded-md border px-1 py-1 text-[11px] leading-tight shadow-lg backdrop-blur-sm">
-            <div className="px-1 font-medium">{site.name}</div>
-            {site.telescopes.map((telescope) => {
+      <canvas ref={flowCanvasRef} className="pointer-events-none absolute inset-x-0 top-0 z-1 w-full" />
+      {satellites.length > 0 && (
+        <div ref={l2IconRef} className="pointer-events-none invisible absolute -translate-1/2 drop-shadow">
+          <IconSatelliteFilled className="size-4" />
+        </div>
+      )}
+      {labels.map(({ site, left, top }) => {
+        const placement = site.label ?? "left";
+        const siteIdle = site.telescopes.every((telescope) => idle.has(telescope.id));
+        const shortName = site.name.replace(/( National)? Observatory$/, "");
+        return (
+          <div
+            key={site.id}
+            className={`absolute hidden sm:block ${LABEL_PLACEMENT[placement]}`}
+            style={placement.endsWith("right") ? { left: `${left}%`, top: `${top}%` } : { right: `${100 - left}%`, top: `${top}%` }}
+          >
+            <div
+              className={`bg-background/80 rounded-md border px-1 py-1 text-[11px] leading-tight shadow-lg backdrop-blur-sm ${siteIdle ? "text-muted-foreground" : "text-foreground"}`}
+            >
+              {shortName === site.name ? (
+                <div className="px-1 font-medium">{site.name}</div>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <div className="px-1 font-medium">{shortName}</div>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">{site.name}</TooltipContent>
+                </Tooltip>
+              )}
+              {site.telescopes.map((telescope) => {
+                const selected = coverages.some((coverage) => coverage.id === `${site.id}-${telescope.id}`);
+                return (
+                  <button
+                    key={telescope.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => onSelect(`${site.id}-${telescope.id}`)}
+                    className={`hover:bg-accent mt-0.5 flex w-full cursor-pointer items-center gap-1 rounded px-1 py-0.5 transition-colors${idle.has(telescope.id) ? " text-muted-foreground" : ""}`}
+                    style={selected ? { backgroundColor: `color-mix(in oklch, ${telescope.color} 22%, transparent)` } : undefined}
+                  >
+                    <span
+                      className="size-1.5 rounded-full"
+                      style={{ backgroundColor: idle.has(telescope.id) ? "var(--muted-foreground)" : telescope.color }}
+                    />
+                    {telescope.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+      {satellites.length > 0 && (
+        <div ref={l2LabelRef} className="invisible absolute hidden -translate-y-1/2 sm:block">
+          <div
+            className={`bg-background/80 rounded-md border px-1 py-1 text-[11px] leading-tight shadow-lg backdrop-blur-sm ${satellites.every((telescope) => idle.has(telescope.id)) ? "text-muted-foreground" : "text-foreground"}`}
+          >
+            <div className="px-1 font-medium">{satellites[0].orbit}</div>
+            {satellites.map((telescope) => {
               const selected = coverages.some((coverage) => coverage.id === telescope.id);
               return (
                 <button
@@ -723,17 +868,20 @@ export default function NightMap({ sites, sending, timeRef, hubRef, coverages, o
                   type="button"
                   aria-pressed={selected}
                   onClick={() => onSelect(telescope.id)}
-                  className="hover:bg-accent mt-0.5 flex w-full cursor-pointer items-center gap-1 rounded px-1 py-0.5 transition-colors"
+                  className={`hover:bg-accent mt-0.5 flex w-full cursor-pointer items-center gap-1 rounded px-1 py-0.5 transition-colors${idle.has(telescope.id) ? " text-muted-foreground" : ""}`}
                   style={selected ? { backgroundColor: `color-mix(in oklch, ${telescope.color} 22%, transparent)` } : undefined}
                 >
-                  <span className="size-1.5 rounded-full" style={{ backgroundColor: telescope.color }} />
+                  <span
+                    className="size-1.5 rounded-full"
+                    style={{ backgroundColor: idle.has(telescope.id) ? "var(--muted-foreground)" : telescope.color }}
+                  />
                   {telescope.name}
                 </button>
               );
             })}
           </div>
         </div>
-      ))}
+      )}
     </div>
   );
 }

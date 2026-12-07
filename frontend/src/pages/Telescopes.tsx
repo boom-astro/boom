@@ -3,16 +3,26 @@ import { IconClock, IconInfoCircle, IconMoonStars, IconSun, IconSunset2 } from "
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import NightMap from "@/components/telescopes/NightMap";
 import NightTimeline from "@/components/telescopes/NightTimeline";
 import boomLogo from "@/assets/boom-logo.png";
-import api, { type NightlyStat } from "@/lib/api";
+import api, { surveysWithAlerts, type NightlyStat } from "@/lib/api";
 import { sendingSurveys, useLiveIngest } from "@/lib/liveIngest";
 import { CATALOG_COLORS, CATALOGS, type Coverage } from "@/lib/coverage";
 import { nextCrossing, skyState, sunAltitudeAt, type SkyState } from "@/lib/sun";
-import { formatClock, NIGHT_COLOR, SITES, type Site, type Telescope } from "@/lib/telescopes";
+import {
+  formatClock,
+  NIGHT_COLOR,
+  SITES,
+  SPACE_TELESCOPES,
+  SPECTRA_RELEASES,
+  type Site,
+  type Telescope,
+} from "@/lib/telescopes";
 
 const DAY_MS = 86_400_000;
 const MAX_SELECTED = 2;
@@ -30,21 +40,29 @@ const OBSERVING_CONVENTION =
 
 const NIGHT_CONVENTION =
   "Alerts are grouped by observing night, local noon to local noon at the observatory. " +
-  "A night is labeled by its evening date.";
+  "A night is labeled by its evening date. Roman and the spectroscopic surveys use noon to noon UTC.";
 
 const COVERAGE_CONVENTION =
-  "Click a telescope or a catalog to show the sky it covers, and a second one to compare them. " +
-  "The map shades the places where " +
-  "that part of the sky is overhead at the selected time, so footprints that follow right ascension " +
-  "drift west as the Earth turns.";
+  "Click one to show the sky it covers, and a second one to compare. " +
+  "The shading marks where on Earth that sky is overhead at the selected time.";
 
 const TELESCOPES = SITES.flatMap((site) => site.telescopes.map((telescope) => ({ site, telescope })));
 
+const ALL_TELESCOPES = [
+  ...new Map([...TELESCOPES.map(({ telescope }) => telescope), ...SPACE_TELESCOPES].map((telescope) => [telescope.id, telescope])).values(),
+];
+
 const COVERAGES = new Map<string, Coverage>([
-  ...TELESCOPES.map(({ site, telescope }): [string, Coverage] => [telescope.id, {
-    id: telescope.id,
+  ...TELESCOPES.map(({ site, telescope }): [string, Coverage] => [`${site.id}-${telescope.id}`, {
+    id: `${site.id}-${telescope.id}`,
     color: telescope.color,
     origin: [site.lon, site.lat],
+    footprint: telescope.footprint,
+  }]),
+  ...SPACE_TELESCOPES.map((telescope): [string, Coverage] => [telescope.id, {
+    id: telescope.id,
+    color: telescope.color,
+    origin: null,
     footprint: telescope.footprint,
   }]),
   ...CATALOGS.map((catalog): [string, Coverage] => [catalog.id, {
@@ -53,7 +71,15 @@ const COVERAGES = new Map<string, Coverage>([
     origin: null,
     footprint: catalog.footprint,
   }]),
+  ...SPECTRA_RELEASES.map((release): [string, Coverage] => [release.id, {
+    id: release.id,
+    color: release.color,
+    origin: null,
+    footprint: release.footprint,
+  }]),
 ]);
+
+const RELEASE_IDS = new Set<string>(SPECTRA_RELEASES.map((release) => release.id));
 
 const utcFormat = new Intl.DateTimeFormat("en-US", {
   timeZone: "UTC",
@@ -165,14 +191,43 @@ function CoverageChip({ name, color, detail, selected, onClick }: {
   );
 }
 
+function LegendLabel({ label, hint }: { label: string; hint: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="text-muted-foreground mr-1 cursor-help text-xs">
+          {label}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="max-w-xs">{hint}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 type Selection = { id: string; color: string };
 
-function CoverageLegend({ selected, onSelect }: { selected: Selection[]; onSelect: (id: string) => void }) {
+function CoverageLegend({ telescopes, selected, onSelect, showReleases, onShowReleases }: {
+  telescopes: typeof TELESCOPES;
+  selected: Selection[];
+  onSelect: (id: string) => void;
+  showReleases: boolean;
+  onShowReleases: (show: boolean) => void;
+}) {
   return (
     <div className="mt-4 space-y-2">
       <div className="flex flex-wrap items-center gap-1.5 sm:hidden">
         <span className="text-muted-foreground mr-1 text-xs">Telescopes</span>
-        {TELESCOPES.map(({ telescope }) => (
+        {telescopes.map(({ site, telescope }) => (
+          <CoverageChip
+            key={`${site.id}-${telescope.id}`}
+            name={telescope.name}
+            color={telescope.color}
+            detail={`${telescope.survey} · ${telescope.extent}`}
+            selected={selected.some((selection) => selection.id === `${site.id}-${telescope.id}`)}
+            onClick={() => onSelect(`${site.id}-${telescope.id}`)}
+          />
+        ))}
+        {SPACE_TELESCOPES.map((telescope) => (
           <CoverageChip
             key={telescope.id}
             name={telescope.name}
@@ -184,10 +239,7 @@ function CoverageLegend({ selected, onSelect }: { selected: Selection[]; onSelec
         ))}
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-muted-foreground mr-1 flex items-center gap-1 text-xs">
-          Crossmatched catalogs
-          <InfoTooltip>{COVERAGE_CONVENTION}</InfoTooltip>
-        </span>
+        <LegendLabel label="Crossmatched catalogs" hint={`Catalogs BOOM crossmatches each alert with. ${COVERAGE_CONVENTION}`} />
         {CATALOGS.map((catalog) => (
           <CoverageChip
             key={catalog.id}
@@ -199,7 +251,50 @@ function CoverageLegend({ selected, onSelect }: { selected: Selection[]; onSelec
           />
         ))}
       </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <LegendLabel
+          label="Spectroscopic releases"
+          hint={`Spectra from each survey's public data release. ${COVERAGE_CONVENTION}`}
+        />
+        {SPECTRA_RELEASES.map((release) => (
+          <CoverageChip
+            key={release.id}
+            name={release.name}
+            color={release.color}
+            detail={`${release.description} · ${release.extent}`}
+            selected={selected.some((selection) => selection.id === release.id)}
+            onClick={() => onSelect(release.id)}
+          />
+        ))}
+        <span className="ml-2 flex items-center gap-2">
+          <Switch id="show-releases" size="sm" checked={showReleases} onCheckedChange={onShowReleases} />
+          <Label htmlFor="show-releases" className="text-muted-foreground cursor-pointer text-xs font-normal">
+            Telescopes on the map
+          </Label>
+        </span>
+      </div>
     </div>
+  );
+}
+
+function TelescopeCell({ telescope, idle }: {
+  telescope: Pick<Telescope, "name" | "survey" | "instrument" | "color">;
+  idle: boolean;
+}) {
+  return (
+    <TableCell>
+      <div className="flex items-start gap-2">
+        <span className="mt-1.5 size-2.5 shrink-0 rounded-full" style={{ backgroundColor: telescope.color }} />
+        <div>
+          <div className="font-medium">
+            {telescope.name}
+            <span className="text-muted-foreground ml-2 text-xs font-normal">{telescope.survey}</span>
+          </div>
+          <div className="text-muted-foreground text-xs">{telescope.instrument}</div>
+          {idle && <div className="text-muted-foreground text-xs italic">No alerts yet</div>}
+        </div>
+      </div>
+    </TableCell>
   );
 }
 
@@ -239,7 +334,20 @@ function Legend() {
 export default function Telescopes() {
   const { timeRef, time, live, goLive, seek } = useClock();
   const [nights, setNights] = useState<NightlyStat[]>([]);
+  const [withAlerts, setWithAlerts] = useState<Set<string> | null>(null);
   const [selected, setSelected] = useState<Selection[]>([]);
+  const [showReleases, setShowReleases] = useState(false);
+  const sites = useMemo(() => showReleases ? SITES : SITES
+    .map((site) => ({ ...site, telescopes: site.telescopes.filter((telescope) => !RELEASE_IDS.has(telescope.id)) }))
+    .filter((site) => site.telescopes.length > 0), [showReleases]);
+  const telescopes = sites.flatMap((site) => site.telescopes.map((telescope) => ({ site, telescope })));
+  const toggleReleases = useCallback((show: boolean) => {
+    setShowReleases(show);
+    if (!show) {
+      setSelected((current) => current.filter((selection) => !TELESCOPES.some(({ site, telescope }) =>
+        RELEASE_IDS.has(telescope.id) && selection.id === `${site.id}-${telescope.id}`)));
+    }
+  }, []);
   const hubRef = useRef<HTMLDivElement>(null);
   const ingest = useLiveIngest(true);
   const sending = useMemo(() => {
@@ -270,8 +378,17 @@ export default function Telescopes() {
     return () => clearInterval(id);
   }, []);
 
+  useEffect(() => {
+    api.fetchCollectionStats().then((stats) => setWithAlerts(surveysWithAlerts(stats.collections))).catch(() => {});
+  }, []);
+
+  const idle = useMemo(
+    () => new Set(ALL_TELESCOPES.filter((telescope) => withAlerts && !withAlerts.has(telescope.id)).map((telescope) => telescope.id)),
+    [withAlerts],
+  );
+
   const now = Date.now();
-  const alerts = (telescope: Telescope, nightsAgo: number) => {
+  const alerts = (telescope: Pick<Telescope, "id">, nightsAgo: number) => {
     const tonight = nights.findIndex((night) => {
       const window = night.windows?.[telescope.id];
       return window !== undefined && Date.parse(window.start) <= now && now < Date.parse(window.end);
@@ -282,8 +399,18 @@ export default function Telescopes() {
   const states = new Map(SITES.map((site) => [site.id, siteState(site, time)]));
   const changes = new Map(SITES.map((site) => [site.id, nextCrossing(time, site.lat, site.lon)]));
   const receiving = sending.size > 0;
-  const counted = TELESCOPES.filter(({ telescope }) => alerts(telescope, 0) !== undefined);
-  const tonight = counted.reduce((n, { telescope }) => n + (alerts(telescope, 0) ?? 0), 0);
+  const countCells = (telescope: Pick<Telescope, "id">) => [0, 1].map((nightsAgo) => {
+    const count = alerts(telescope, nightsAgo);
+    return (
+      <TableCell key={nightsAgo} className="text-right tabular-nums">
+        {count !== undefined ? count.toLocaleString() : "-"}
+      </TableCell>
+    );
+  });
+
+  const counted = ALL_TELESCOPES.filter((telescope) =>
+    (showReleases || !RELEASE_IDS.has(telescope.id)) && alerts(telescope, 0) !== undefined);
+  const tonight = counted.reduce((n, telescope) => n + (alerts(telescope, 0) ?? 0), 0);
 
   return (
     <div className="px-4 lg:px-6 space-y-4">
@@ -300,14 +427,22 @@ export default function Telescopes() {
         </CardHeader>
         <CardContent>
           <NightMap
-            sites={SITES}
+            sites={sites}
+            satellites={SPACE_TELESCOPES}
             sending={sending}
+            idle={idle}
             timeRef={timeRef}
             hubRef={hubRef}
             coverages={coverages}
             onSelect={select}
           />
-          <CoverageLegend selected={selected} onSelect={select} />
+          <CoverageLegend
+            telescopes={telescopes}
+            selected={selected}
+            onSelect={select}
+            showReleases={showReleases}
+            onShowReleases={toggleReleases}
+          />
         </CardContent>
       </Card>
 
@@ -332,7 +467,7 @@ export default function Telescopes() {
           </div>
         </CardHeader>
         <CardContent>
-          <NightTimeline sites={SITES} timeRef={timeRef} time={time} onSeek={seek} />
+          <NightTimeline sites={sites} timeRef={timeRef} time={time} onSeek={seek} />
         </CardContent>
       </Card>
 
@@ -343,7 +478,7 @@ export default function Telescopes() {
             <InfoTooltip>{NIGHT_CONVENTION}</InfoTooltip>
           </CardTitle>
           <CardDescription>
-            {TELESCOPES.length} telescopes at {SITES.length} observatories
+            {telescopes.length} telescopes at {sites.length} observatories, and {SPACE_TELESCOPES.length} in space
           </CardDescription>
           {counted.length > 0 && (
             <CardAction className="text-right">
@@ -366,28 +501,12 @@ export default function Telescopes() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {TELESCOPES.map(({ site, telescope }) => {
+              {telescopes.map(({ site, telescope }) => {
                 const state = states.get(site.id)!;
                 const change = changes.get(site.id);
                 return (
-                  <TableRow key={telescope.id}>
-                    <TableCell>
-                      <div className="flex items-start gap-2">
-                        <span
-                          className="mt-1.5 size-2.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: telescope.color }}
-                        />
-                        <div>
-                          <div className="font-medium">
-                            {telescope.name}
-                            <span className="text-muted-foreground ml-2 text-xs font-normal">
-                              {telescope.survey}
-                            </span>
-                          </div>
-                          <div className="text-muted-foreground text-xs">{telescope.instrument}</div>
-                        </div>
-                      </div>
-                    </TableCell>
+                  <TableRow key={`${site.id}-${telescope.id}`} className={idle.has(telescope.id) ? "opacity-50" : undefined}>
+                    <TelescopeCell telescope={telescope} idle={idle.has(telescope.id)} />
                     <TableCell>
                       <div>{site.name}</div>
                       <div className="text-muted-foreground text-xs">{site.place}</div>
@@ -406,17 +525,23 @@ export default function Telescopes() {
                         </>
                       ) : "-"}
                     </TableCell>
-                    {[0, 1].map((nightsAgo) => {
-                      const count = alerts(telescope, nightsAgo);
-                      return (
-                        <TableCell key={nightsAgo} className="text-right tabular-nums">
-                          {count !== undefined ? count.toLocaleString() : "-"}
-                        </TableCell>
-                      );
-                    })}
+                    {countCells(telescope)}
                   </TableRow>
                 );
               })}
+              {SPACE_TELESCOPES.map((telescope) => (
+                <TableRow key={telescope.id} className={idle.has(telescope.id) ? "opacity-50" : undefined}>
+                  <TelescopeCell telescope={telescope} idle={idle.has(telescope.id)} />
+                  <TableCell>
+                    <div>{telescope.orbit}</div>
+                    <div className="text-muted-foreground text-xs">Space</div>
+                  </TableCell>
+                  <TableCell>-</TableCell>
+                  <TableCell>-</TableCell>
+                  <TableCell>-</TableCell>
+                  {countCells(telescope)}
+                </TableRow>
+              ))}
             </TableBody>
           </Table>
         </CardContent>
