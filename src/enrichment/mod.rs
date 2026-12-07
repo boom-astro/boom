@@ -30,8 +30,8 @@ pub use winter::{
 };
 pub use ztf::{
     attach_photometry, create_ztf_alert_pipeline, deserialize_ztf_alert_lightcurve,
-    deserialize_ztf_forced_lightcurve, project_aux_photometry, ztf_alert_properties_without_sso,
-    ZtfAlertClassifications, ZtfAlertForEnrichment, ZtfAlertProperties, ZtfEnrichmentWorker,
-    ZtfForcedPhotometry, ZtfMatch, ZtfPhotometry, ZtfSsoAssociation, ZtfSubsetWorker,
-    ZtfSurveyMatches,
+    deserialize_ztf_forced_lightcurve, fetch_ztf_lightcurves, project_aux_photometry,
+    ztf_alert_properties_without_sso, ZtfAlertClassifications, ZtfAlertForEnrichment,
+    ZtfAlertProperties, ZtfEnrichmentWorker, ZtfForcedPhotometry, ZtfLightcurve, ZtfMatch,
+    ZtfPhotometry, ZtfSsoAssociation, ZtfSubsetWorker, ZtfSurveyMatches,
 };

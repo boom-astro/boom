@@ -9,6 +9,7 @@ mod shared_aux;
 pub mod simulation;
 mod winter;
 mod ztf;
+mod ztf_lightcurves;
 
 pub use argus::{build_argus_filter_pipeline, ArgusFilterWorker};
 pub use askap::{build_askap_filter_pipeline, AskapFilterWorker};

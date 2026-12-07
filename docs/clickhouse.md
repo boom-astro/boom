@@ -2,9 +2,9 @@
 
 ClickHouse is being evaluated as the store for alert photometry: the
 per-point time series that live as arrays in each survey's Mongo aux
-collection. The ZTF alert worker writes each alert's points to both, and the
-enrichment workers read the light curve from ClickHouse, one query per table
-for the whole batch. Filters, the simulator and the API still read it from
+collection. The ZTF alert worker writes each alert's points to both. The
+enrichment and filter workers read the light curve from ClickHouse; the
+simulator, the API and cross-survey matches still read it from
 `ZTF_alerts_aux`.
 
 | Mongo (`ZTF_alerts_aux`) | ClickHouse table        |
@@ -33,6 +33,25 @@ earliest alert is the one to keep, because only that one carries `drb`.
 
 Inserts reject unknown keys, so a field in aux without a column fails loudly
 (in `loads_a_processed_alerts_points`, for one) rather than being dropped.
+
+## How filters read it
+
+A filter is a Mongo aggregation, so its light curve has to be in Mongo while
+it runs. For each batch, the ZTF filter worker:
+
+1. Runs the stages each filter has ahead of its first read of
+   `prv_candidates`, `prv_nondetections` or `fp_hists`, to find the alerts
+   that get that far. Filters whose stages there are all `$match` share one
+   query.
+2. Reads those alerts' objects from ClickHouse, only the series some filter
+   reads and only from 365 days before the earliest alert.
+3. Writes each alert's points from its 365-day window into
+   `ZTF_filter_lightcurves`, keyed by candid.
+4. Runs the filters, which `$lookup` that collection instead of aux for
+   history, then deletes the batch's documents. A TTL index on `created_at`
+   removes any left by a worker that died mid-batch.
+
+Output alerts read their full light curve from ClickHouse directly.
 
 ## Comparing it with MongoDB
 

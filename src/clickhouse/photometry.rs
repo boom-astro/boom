@@ -89,27 +89,31 @@ struct Keyed<T> {
     point: T,
 }
 
-/// Several objects' rows in `table`, oldest first, keyed by `objectId`.
-/// A row that does not deserialize as `T` is skipped, and the count logged.
+/// Several objects' rows in `table` from `min_jd` on, oldest first, keyed by
+/// `objectId`. A row that does not deserialize as `T` is skipped, and the
+/// count logged.
 pub async fn objects_points<T: DeserializeOwned>(
     ch: &ClickhouseClient,
     table: &Table,
     object_ids: &[&str],
+    min_jd: Option<f64>,
 ) -> Result<HashMap<String, Vec<T>>, ClickhouseError> {
     let mut points: HashMap<String, Vec<T>> = HashMap::new();
     if object_ids.is_empty() {
         return Ok(points);
     }
     let oids = array_param(object_ids);
+    let min_jd = min_jd.unwrap_or(f64::NEG_INFINITY).to_string();
     let body = ch
         .query(
             &format!(
-                "SELECT * FROM {} FINAL WHERE objectId IN {{oids:Array(String)}} \
+                "SELECT * FROM {} FINAL \
+                 WHERE objectId IN {{oids:Array(String)}} AND jd >= {{min_jd:Float64}} \
                  ORDER BY objectId, jd \
                  FORMAT JSONEachRow SETTINGS output_format_json_quote_64bit_integers = 0",
                 ch.qualified(table.name)
             ),
-            &[("oids", oids.as_str())],
+            &[("oids", oids.as_str()), ("min_jd", min_jd.as_str())],
         )
         .await?;
     let mut skipped = 0usize;

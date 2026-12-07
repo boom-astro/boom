@@ -29,12 +29,13 @@ pub(crate) fn aux_lookup(from: &str, aux_add_fields: &Document) -> Document {
     }
 }
 
+/// The aux lookup, or for ZTF the staged light curves standing in for it.
 fn is_aux_lookup(stage: &Document) -> bool {
     stage.get_document("$lookup").is_ok_and(|lookup| {
-        lookup.get_str("as").is_ok_and(|name| name == "aux")
-            && lookup
-                .get_str("localField")
-                .is_ok_and(|field| field == "objectId")
+        matches!(
+            (lookup.get_str("as"), lookup.get_str("localField")),
+            (Ok("aux"), Ok("objectId")) | (Ok("lc"), Ok("_id"))
+        )
     })
 }
 

@@ -2,7 +2,7 @@ use crate::alert::{Candidate, ZtfCandidate};
 use crate::clickhouse::{
     photometry::objects_points,
     schema::{ZTF_FP_HISTS, ZTF_PRV_CANDIDATES, ZTF_PRV_NONDETECTIONS},
-    ClickhouseClient,
+    ClickhouseClient, ClickhouseError,
 };
 use crate::conf::AppConfig;
 use crate::enrichment::{
@@ -373,27 +373,60 @@ pub fn project_aux_photometry(pipeline: &mut [Document]) {
     }
 }
 
-/// Fills each alert's light curve from ClickHouse, one query per table.
+/// An object's light curve as read from ClickHouse.
+#[derive(Debug, Clone, Default)]
+pub struct ZtfLightcurve {
+    pub prv_candidates: Vec<ZtfPhotometry>,
+    pub prv_nondetections: Vec<ZtfPhotometry>,
+    pub fp_hists: Vec<ZtfPhotometry>,
+}
+
+/// Several objects' light curves, one query per table.
+#[instrument(skip_all, err)]
+pub async fn fetch_ztf_lightcurves(
+    ch: &ClickhouseClient,
+    object_ids: &[&str],
+) -> Result<HashMap<String, ZtfLightcurve>, ClickhouseError> {
+    let mut ids = object_ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let (mut detections, mut nondetections, mut forced) = tokio::try_join!(
+        objects_points::<ZtfAlertPhotometry>(ch, &ZTF_PRV_CANDIDATES, &ids, None),
+        objects_points::<ZtfAlertPhotometry>(ch, &ZTF_PRV_NONDETECTIONS, &ids, None),
+        objects_points::<ZtfForcedPhotometry>(ch, &ZTF_FP_HISTS, &ids, None),
+    )?;
+    Ok(ids
+        .into_iter()
+        .map(|id| {
+            let lightcurve = ZtfLightcurve {
+                prv_candidates: convert_photometry(detections.remove(id), "ZtfAlertPhotometry"),
+                prv_nondetections: convert_photometry(
+                    nondetections.remove(id),
+                    "ZtfAlertPhotometry",
+                ),
+                fp_hists: convert_photometry(forced.remove(id), "ZtfForcedPhotometry"),
+            };
+            (id.to_string(), lightcurve)
+        })
+        .collect())
+}
+
+/// Fills each alert's light curve from ClickHouse.
 #[instrument(skip_all, err)]
 pub async fn attach_photometry(
     ch: &ClickhouseClient,
     alerts: &mut [ZtfAlertForEnrichment],
 ) -> Result<(), EnrichmentWorkerError> {
-    let mut ids: Vec<&str> = alerts.iter().map(|a| a.object_id.as_str()).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    let (detections, nondetections, forced) = tokio::try_join!(
-        objects_points::<ZtfAlertPhotometry>(ch, &ZTF_PRV_CANDIDATES, &ids),
-        objects_points::<ZtfAlertPhotometry>(ch, &ZTF_PRV_NONDETECTIONS, &ids),
-        objects_points::<ZtfForcedPhotometry>(ch, &ZTF_FP_HISTS, &ids),
-    )?;
+    let ids: Vec<&str> = alerts.iter().map(|a| a.object_id.as_str()).collect();
+    let lightcurves = fetch_ztf_lightcurves(ch, &ids).await?;
     for alert in alerts.iter_mut() {
-        let id = alert.object_id.as_str();
-        alert.prv_candidates =
-            convert_photometry(detections.get(id).cloned(), "ZtfAlertPhotometry");
-        alert.prv_nondetections =
-            convert_photometry(nondetections.get(id).cloned(), "ZtfAlertPhotometry");
-        alert.fp_hists = convert_photometry(forced.get(id).cloned(), "ZtfForcedPhotometry");
+        let lightcurve = lightcurves
+            .get(&alert.object_id)
+            .cloned()
+            .unwrap_or_default();
+        alert.prv_candidates = lightcurve.prv_candidates;
+        alert.prv_nondetections = lightcurve.prv_nondetections;
+        alert.fp_hists = lightcurve.fp_hists;
     }
     Ok(())
 }

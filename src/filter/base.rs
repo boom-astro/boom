@@ -1160,6 +1160,8 @@ pub enum FilterWorkerError {
     CutoutStorageError(#[from] CutoutStorageError),
     #[error("failed to fetch alerts: {0}")]
     FetchAlertsError(String),
+    #[error("clickhouse error")]
+    Clickhouse(#[from] crate::clickhouse::ClickhouseError),
 }
 
 #[async_trait::async_trait]

@@ -45,7 +45,7 @@ impl SurveyResults {
             Survey::Lsst => build_lsst_alerts(results, pipeline, alerts, cutouts).await,
             Survey::Decam => build_decam_alerts(results, pipeline, alerts, cutouts).await,
             Survey::Winter => build_winter_alerts(results, pipeline, alerts, cutouts).await,
-            _ => build_ztf_alerts(results, pipeline, alerts, cutouts).await,
+            _ => build_ztf_alerts(results, pipeline, alerts, cutouts, None).await,
         }
     }
 }

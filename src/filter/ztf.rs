@@ -3,11 +3,15 @@ use std::collections::{HashMap, HashSet};
 use tracing::{debug, info, instrument, warn};
 
 use crate::alert::ZtfCandidate;
+use crate::clickhouse::ClickhouseClient;
 use crate::conf::AppConfig;
 use crate::enrichment::{
     create_ztf_alert_pipeline, deserialize_ztf_alert_lightcurve, deserialize_ztf_forced_lightcurve,
-    fetch_alerts, project_aux_photometry, LsstMatch, ZtfAlertClassifications, ZtfMatch,
-    ZtfPhotometry,
+    fetch_alerts, fetch_ztf_lightcurves, project_aux_photometry, LsstMatch,
+    ZtfAlertClassifications, ZtfMatch, ZtfPhotometry,
+};
+use crate::filter::ztf_lightcurves::{
+    read_filters_history_from_lightcurves, HistoryRead, LightcurveStager,
 };
 use crate::filter::{
     add_decam_survey_match, aux_lookup, build_decam_aux_data, build_loaded_filters,
@@ -210,20 +214,27 @@ pub struct ZtfAlertEnriched {
     pub object_id: String,
     pub candidate: ZtfCandidate,
     pub classifications: Option<ZtfAlertClassifications>,
-    #[serde(deserialize_with = "deserialize_ztf_alert_lightcurve")]
+    /// Read off the aux document, or filled from ClickHouse by `build_ztf_alerts`.
+    #[serde(default, deserialize_with = "deserialize_ztf_alert_lightcurve")]
     pub prv_candidates: Vec<ZtfPhotometry>,
-    #[serde(deserialize_with = "deserialize_ztf_alert_lightcurve")]
+    #[serde(default, deserialize_with = "deserialize_ztf_alert_lightcurve")]
     pub prv_nondetections: Vec<ZtfPhotometry>,
-    #[serde(deserialize_with = "deserialize_ztf_forced_lightcurve")]
+    #[serde(default, deserialize_with = "deserialize_ztf_forced_lightcurve")]
     pub fp_hists: Vec<ZtfPhotometry>,
     pub survey_matches: Option<ZtfOutputSurveyMatches>,
     #[serde(default)]
     pub host_galaxy: Option<HostGalaxyAssociation>,
 }
 
+/// Reads the light curve off the aux document.
 pub fn ztf_results_pipeline() -> Vec<Document> {
-    let mut pipeline = create_ztf_alert_pipeline(true);
+    let mut pipeline = ztf_results_pipeline_without_photometry();
     project_aux_photometry(&mut pipeline);
+    pipeline
+}
+
+fn ztf_results_pipeline_without_photometry() -> Vec<Document> {
+    let mut pipeline = create_ztf_alert_pipeline(true);
     add_decam_survey_match(&mut pipeline);
     pipeline
 }
@@ -235,6 +246,7 @@ pub fn ztf_results_pipeline() -> Vec<Document> {
 /// * `alert_pipeline` - The MongoDB aggregation pipeline to fetch alert data, which should be pre-populated with the necessary lookups for auxiliary data.
 /// * `alert_collection` - The MongoDB collection containing ZTF alert documents.
 /// * `alert_cutout_storage` - The storage for ZTF alert cutouts.
+/// * `photometry` - Where to read light curves from, if `alert_pipeline` does not project them.
 
 ///
 /// # Returns
@@ -245,15 +257,27 @@ pub async fn build_ztf_alerts(
     alert_pipeline: &Vec<Document>,
     alert_collection: &mongodb::Collection<Document>,
     alert_cutout_storage: &CutoutStorage,
+    photometry: Option<&ClickhouseClient>,
 ) -> Result<Vec<Alert>, FilterWorkerError> {
     let candids: Vec<i64> = alerts_with_filter_results.keys().cloned().collect();
     if candids.is_empty() {
         return Ok(Vec::new());
     }
 
-    let alerts: Vec<ZtfAlertEnriched> = fetch_alerts(&candids, &alert_pipeline, alert_collection)
-        .await
-        .map_err(|e| FilterWorkerError::FetchAlertsError(e.to_string()))?;
+    let mut alerts: Vec<ZtfAlertEnriched> =
+        fetch_alerts(&candids, &alert_pipeline, alert_collection)
+            .await
+            .map_err(|e| FilterWorkerError::FetchAlertsError(e.to_string()))?;
+    if let Some(photometry) = photometry {
+        let object_ids: Vec<&str> = alerts.iter().map(|a| a.object_id.as_str()).collect();
+        let mut lightcurves = fetch_ztf_lightcurves(photometry, &object_ids).await?;
+        for alert in alerts.iter_mut() {
+            let lightcurve = lightcurves.remove(&alert.object_id).unwrap_or_default();
+            alert.prv_candidates = lightcurve.prv_candidates;
+            alert.prv_nondetections = lightcurve.prv_nondetections;
+            alert.fp_hists = lightcurve.fp_hists;
+        }
+    }
 
     if alerts.len() != candids.len() {
         let nb_total = candids.len();
@@ -542,6 +566,9 @@ fn sso_history_lookup(ztf_permissions: &Vec<i32>, window_days: f64) -> Document 
     }
 }
 
+/// How far back, in days, a filter sees an alert's light curve.
+pub(crate) const HISTORY_WINDOW_DAYS: i32 = 365;
+
 pub async fn build_ztf_filter_pipeline(
     filter_pipeline: &Vec<serde_json::Value>,
     permissions: &HashMap<Survey, Vec<i32>>,
@@ -583,7 +610,7 @@ pub async fn build_ztf_filter_pipeline(
             fetch_timeseries_op(
                 "aux.prv_candidates",
                 "candidate.jd",
-                365,
+                HISTORY_WINDOW_DAYS,
                 Some(vec![doc! {
                     "$in": [
                         "$$x.programid",
@@ -599,7 +626,7 @@ pub async fn build_ztf_filter_pipeline(
             fetch_timeseries_op(
                 "aux.prv_nondetections",
                 "candidate.jd",
-                365,
+                HISTORY_WINDOW_DAYS,
                 Some(vec![doc! {
                     "$in": [
                         "$$x.programid",
@@ -615,7 +642,7 @@ pub async fn build_ztf_filter_pipeline(
             fetch_timeseries_op(
                 "aux.fp_hists",
                 "candidate.jd",
-                365,
+                HISTORY_WINDOW_DAYS,
                 Some(vec![doc! {
                     "$in": [
                         "$$x.programid",
@@ -756,6 +783,10 @@ const SSO_HISTORY_ANNOTATION: &str = "sso_history";
 
 pub struct ZtfFilterWorker {
     alert_pipeline: Vec<Document>,
+    photometry: ClickhouseClient,
+    lightcurves: LightcurveStager,
+    /// How each filter that reads the light curve reads it, by filter id.
+    history_reads: HashMap<String, HistoryRead>,
     alert_collection: mongodb::Collection<Document>,
     /// MPC orbital elements, used to derive geometry for history points that
     /// pre-date enrichment writing it.
@@ -893,6 +924,8 @@ impl FilterWorker for ZtfFilterWorker {
         let mpc_orbits = db.collection(ORBITS_COLLECTION);
         let filter_collection = db.collection("filters");
         let alert_cutout_storage = config.build_cutout_storage(&Survey::Ztf).await?;
+        let photometry = ClickhouseClient::new(&config.clickhouse)?;
+        let lightcurves = LightcurveStager::new(photometry.clone(), &db).await?;
 
         let input_queue = "ZTF_alerts_filter_queue".to_string();
         let output_topic = "ZTF_alerts_results".to_string();
@@ -905,7 +938,8 @@ impl FilterWorker for ZtfFilterWorker {
             &watchlist_projections,
         )
         .await?;
-        let filters = without_track_filters(filters);
+        let mut filters = without_track_filters(filters);
+        let history_reads = read_filters_history_from_lightcurves(&mut filters);
 
         // Create a hashmap of filters per programid (permissions)
         let mut filters_by_permission: HashMap<i32, Vec<String>> = HashMap::new();
@@ -919,7 +953,10 @@ impl FilterWorker for ZtfFilterWorker {
         }
 
         Ok(ZtfFilterWorker {
-            alert_pipeline: ztf_results_pipeline(),
+            alert_pipeline: ztf_results_pipeline_without_photometry(),
+            photometry,
+            lightcurves,
+            history_reads,
             alert_collection,
             mpc_orbits,
             alert_cutout_storage,
@@ -942,7 +979,8 @@ impl FilterWorker for ZtfFilterWorker {
             &self.watchlist_projections,
         )
         .await?;
-        let filters = without_track_filters(filters);
+        let mut filters = without_track_filters(filters);
+        let history_reads = read_filters_history_from_lightcurves(&mut filters);
 
         let mut filters_by_permission: HashMap<i32, Vec<String>> = HashMap::new();
         for filter in &filters {
@@ -956,6 +994,7 @@ impl FilterWorker for ZtfFilterWorker {
 
         self.filters = filters;
         self.filters_by_permission = filters_by_permission;
+        self.history_reads = history_reads;
 
         info!(
             "refreshed ZTF filters from database; now tracking {} filters",
@@ -1027,7 +1066,14 @@ impl FilterWorker for ZtfFilterWorker {
                 .iter()
                 .filter(|filter| filter_ids_with_perms.contains(&filter.id))
                 .collect();
-            let outputs = run_filters(&candids, &filters, &self.alert_collection).await?;
+            let history: Vec<(&LoadedFilter, &HistoryRead)> = filters
+                .iter()
+                .filter_map(|filter| self.history_reads.get(&filter.id).map(|r| (*filter, r)))
+                .collect();
+            let staged = self.lightcurves.stage(&candids, &history).await?;
+            let outputs = run_filters(&candids, &filters, &self.alert_collection).await;
+            self.lightcurves.clear(&staged).await?;
+            let outputs = outputs?;
 
             for (filter, out_documents) in filters.into_iter().zip(outputs) {
                 record_filter_result(&Survey::Ztf, filter, out_documents.len(), candids.len());
@@ -1075,6 +1121,7 @@ impl FilterWorker for ZtfFilterWorker {
                 &self.alert_pipeline,
                 &self.alert_collection,
                 &self.alert_cutout_storage,
+                Some(&self.photometry),
             )
             .await?;
             alerts_output.extend(alerts);

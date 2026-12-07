@@ -442,6 +442,53 @@ async fn test_enrich_ztf_alert_missing_cutout() {
 }
 
 #[tokio::test]
+async fn test_filter_reads_the_light_curve_from_clickhouse() {
+    let mut alert_worker = ztf_alert_worker().await;
+    let (candid, object_id, _, _, bytes_content) =
+        AlertRandomizer::new_randomized(Survey::Ztf).get().await;
+    let status = alert_worker.process_alert(&bytes_content).await.unwrap();
+    assert_eq!(status, ProcessAlertStatus::Added(candid));
+
+    let mut enrichment_worker = ZtfEnrichmentWorker::new(TEST_CONFIG_FILE, None)
+        .await
+        .unwrap();
+    let enrichment_output = enrichment_worker.process_alerts(&[candid]).await.unwrap();
+
+    // The filter needs prv_candidates, so it can only pass by reading ClickHouse.
+    let db = get_test_db().await;
+    db.collection::<Document>("ZTF_alerts_aux")
+        .update_one(
+            doc! { "_id": &object_id },
+            doc! { "$unset": { "prv_candidates": "", "prv_nondetections": "", "fp_hists": "" } },
+        )
+        .await
+        .unwrap();
+
+    let filter_id = insert_test_filter(&Survey::Ztf, true).await.unwrap();
+    let mut filter_worker = ZtfFilterWorker::new(TEST_CONFIG_FILE, Some(vec![filter_id.clone()]))
+        .await
+        .unwrap();
+    let result = filter_worker.process_alerts(&enrichment_output).await;
+    remove_test_filter(&filter_id, &Survey::Ztf).await.unwrap();
+
+    let alerts_output = result.unwrap();
+    assert_eq!(alerts_output.len(), 1);
+    assert_eq!(alerts_output[0].candid, candid);
+    assert_eq!(alerts_output[0].photometry.len(), 21);
+
+    let staged = db
+        .collection::<Document>("ZTF_filter_lightcurves")
+        .count_documents(doc! { "_id": candid })
+        .await
+        .unwrap();
+    assert_eq!(staged, 0, "staged light curves are cleared after the batch");
+
+    drop_alert_from_collections(candid, &Survey::Ztf)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn test_filter_ztf_alert() {
     let mut alert_worker = ztf_alert_worker().await;
 
@@ -573,15 +620,20 @@ async fn test_filter_ztf_alert_skips_non_finite_photometry() {
         AlertRandomizer::new_randomized(Survey::Ztf).get().await;
     alert_worker.process_alert(&bytes_content).await.unwrap();
 
-    get_test_db()
-        .await
-        .collection::<Document>("ZTF_alerts_aux")
-        .update_one(
-            doc! {"_id": &object_id},
-            doc! {"$set": {"prv_nondetections.0.psfFluxErr": f64::INFINITY}},
-        )
-        .await
-        .unwrap();
+    // A newer version of the first non-detection replaces it under `FINAL`.
+    let config = AppConfig::from_path(TEST_CONFIG_FILE).unwrap();
+    let ch = ClickhouseClient::new(&config.clickhouse).unwrap();
+    let table = ch.qualified("ztf_prv_nondetections");
+    ch.query(
+        &format!(
+            "INSERT INTO {table} SELECT * REPLACE \
+             (toFloat64('inf') AS psfFluxErr, _version + 1 AS _version) \
+             FROM {table} FINAL WHERE objectId = {{oid:String}} ORDER BY jd LIMIT 1"
+        ),
+        &[("oid", object_id.as_str())],
+    )
+    .await
+    .unwrap();
 
     let filter_id = insert_test_filter(&Survey::Ztf, true).await.unwrap();
     let mut filter_worker = ZtfFilterWorker::new(TEST_CONFIG_FILE, Some(vec![filter_id.clone()]))
