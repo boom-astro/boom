@@ -19,6 +19,9 @@ export const SURVEY_COLORS = {
   decam: "var(--chart-3)",
   winter: "var(--chart-4)",
   askap: "var(--chart-5)",
+  argus: "var(--argus)",
+  roman: "var(--roman)",
+  fourmost: "var(--fourmost)",
 } as const;
 export type Survey = (typeof SURVEYS)[number];
 

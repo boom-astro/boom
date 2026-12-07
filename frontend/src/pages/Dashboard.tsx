@@ -8,7 +8,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { IconInfoCircle, IconRefresh, IconZoomReset } from "@tabler/icons-react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import api, { CollectionEntry, fetchTopics, NightlyStat, type LiveNight, type TopicInfo } from "@/lib/api";
+import api, { CollectionEntry, fetchTopics, NightlyStat, surveysWithAlerts, type LiveNight, type TopicInfo } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch.tsx";
 import { Label } from "@/components/ui/label.tsx";
@@ -19,7 +19,7 @@ import { toast } from "sonner";
 import { useAppStore } from "@/lib/store";
 import { SURVEY_COLORS } from "@/lib/constants";
 
-const SURVEY_ORDER = ["ztf", "lsst", "decam", "winter", "askap"] as const;
+const SURVEY_ORDER = ["ztf", "lsst", "decam", "winter", "askap", "argus", "roman", "fourmost"] as const;
 
 type Survey = (typeof SURVEY_ORDER)[number];
 
@@ -39,6 +39,9 @@ const chartConfig = {
   decam: { label: "DECam", color: SURVEY_COLORS.decam },
   winter: { label: "WINTER", color: SURVEY_COLORS.winter },
   askap: { label: "ASKAP", color: SURVEY_COLORS.askap },
+  argus: { label: "Argus", color: SURVEY_COLORS.argus },
+  roman: { label: "Roman", color: SURVEY_COLORS.roman },
+  fourmost: { label: "4MOST", color: SURVEY_COLORS.fourmost },
 } satisfies ChartConfig;
 
 const FIRST_NIGHT = "2018-01-01";
@@ -46,18 +49,21 @@ const FIRST_NIGHT = "2018-01-01";
 // The API refuses to recount a longer range in one refresh, except for admins.
 const MAX_REFRESH_MONTHS = 6;
 
-const OBSERVATORIES: Record<Survey, string> = {
+const OBSERVATORIES: Partial<Record<Survey, string>> = {
   ztf: "Palomar",
   lsst: "Cerro Pachón",
   decam: "Cerro Tololo",
   winter: "Palomar",
   askap: "Murchison",
+  argus: "Texas",
 };
 
 function nightConvention(surveys: readonly Survey[]): string {
-  const sites = surveys.map((s) => `${OBSERVATORIES[s]} for ${chartConfig[s].label}`).join("; ");
+  const sites = surveys.flatMap((s) => OBSERVATORIES[s] ? [`${OBSERVATORIES[s]} for ${chartConfig[s].label}`] : []).join("; ");
+  const utc = surveys.filter((s) => !OBSERVATORIES[s]).map((s) => chartConfig[s].label).join(", ");
   return "Alerts are grouped by observing night, local noon to local noon at the observatory" +
-    (sites ? ` (${sites})` : "") + ". A night is labeled by its evening date.";
+    (sites ? ` (${sites})` : "") + (utc ? `, and noon to noon UTC for ${utc}` : "") +
+    ". A night is labeled by its evening date.";
 }
 
 const ALERT_TYPE_LABELS: Record<string, string> = {
@@ -123,7 +129,7 @@ function formatBytes(bytes: number | undefined): string {
   return `${val < 10 ? val.toFixed(1) : Math.round(val)} ${units[i]}`;
 }
 
-const ALERT_COLLECTION = /^(ZTF|LSST|DECAM|WINTER|ASKAP)_(.+)$/;
+const ALERT_COLLECTION = new RegExp(`^(${SURVEY_ORDER.join("|").toUpperCase()})_(.+)$`);
 
 const isAlertCollection = (name: string) => ALERT_COLLECTION.test(name);
 
@@ -274,8 +280,8 @@ export default function Dashboard() {
   }, []);
 
   const availableSurveys = useMemo(() =>
-      SURVEY_ORDER.filter((s) => (showPrivate || s !== "winter") && statsData.some((d) => d[s] !== undefined)),
-    [statsData, showPrivate]);
+      SURVEY_ORDER.filter((s) => showPrivate || s !== "winter"),
+    [showPrivate]);
 
   const shownSurveys = useMemo(() =>
       availableSurveys.filter((s) => surveys.has(s)),
@@ -342,6 +348,8 @@ export default function Dashboard() {
     }
     return {total, nights, avg: nights ? Math.round(total / nights) : 0, peak};
   }, [visibleData]);
+
+  const withAlerts = useMemo(() => surveysWithAlerts(collections), [collections]);
 
   const catalogs = useMemo(() =>
       collections.filter((c) => !isAlertCollection(c.name)),
@@ -489,7 +497,16 @@ export default function Dashboard() {
             </div>
             <div className="flex flex-wrap items-center gap-6">
               <div className="flex flex-wrap items-center gap-3">
-                {availableSurveys.map((s) => (
+                {availableSurveys.map((s) => withAlerts && !withAlerts.has(s) ? (
+                  <Tooltip key={s}>
+                    <TooltipTrigger asChild>
+                      <span tabIndex={0}>
+                        <Toggle variant="outline" size="sm" disabled>{chartConfig[s].label}</Toggle>
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">No alerts yet</TooltipContent>
+                  </Tooltip>
+                ) : (
                   <Toggle
                     key={s}
                     variant="outline"
@@ -502,7 +519,7 @@ export default function Dashboard() {
                       backgroundColor: `color-mix(in oklch, ${SURVEY_COLORS[s]} 15%, transparent)`,
                     } : {}}
                   >
-                    {s.toUpperCase()}
+                    {chartConfig[s].label}
                   </Toggle>
                 ))}
               </div>
