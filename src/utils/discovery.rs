@@ -1765,6 +1765,7 @@ async fn persist(
 pub async fn load_targets(
     db: &mongodb::Database,
     since_jd: f64,
+    until_jd: f64,
 ) -> Result<(Vec<Target>, HashSet<i64>), DiscoveryError> {
     let mut cursor = db
         .collection::<StoredTrack>(TRACKS_COLLECTION)
@@ -1787,7 +1788,11 @@ pub async fn load_targets(
         .collect();
     let fitted: Vec<&StoredTrack> = stored
         .iter()
-        .filter(|t| t.orbit.is_some() && t.bound_fit.as_deref() == Some(BoundFit::Good.as_str()))
+        .filter(|t| {
+            t.first_jd <= until_jd
+                && t.orbit.is_some()
+                && t.bound_fit.as_deref() == Some(BoundFit::Good.as_str())
+        })
         .collect();
     let wanted: Vec<Member> = fitted.iter().flat_map(|t| t.member_keys()).collect();
     let positions = load_positions(db, &wanted).await?;
@@ -1860,7 +1865,8 @@ pub async fn attach_pass(
     dry_run: bool,
     stop: &Stop,
 ) -> Result<AttachReport, DiscoveryError> {
-    let (targets, claimed) = load_targets(db, since_jd).await?;
+    let until_jd = detections.iter().map(|d| d.jd).fold(f64::MIN, f64::max);
+    let (targets, claimed) = load_targets(db, since_jd, until_jd).await?;
     let by_id: HashMap<i64, Detection> = detections.iter().map(|d| (d.id, *d)).collect();
     let stored: HashMap<i64, Detection> = targets
         .iter()
@@ -2434,6 +2440,42 @@ mod tests {
         assert_eq!(track.itf[0].stn, "G96");
         assert_eq!(track.itf[1].trksub.as_deref(), Some("P12abcd"));
         assert_eq!((track.n_detections, track.n_nights), (6, 3));
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_a_rerun_does_not_attach_to_a_track_first_seen_later() {
+        let db = crate::utils::tracks::tests::private_db("begun").await;
+        let track = |id: &str, first: f64, row: i64| {
+            let itf: Vec<Document> = (0..3)
+                .map(|k| {
+                    doc! { "id": -(row + k), "stn": "G96", "jd": first + k as f64, "ra": 10.0, "dec": 10.0 }
+                })
+                .collect();
+            doc! {
+                "_id": id,
+                "members": [],
+                "itf": itf,
+                "bound_fit": BoundFit::Good.as_str(),
+                "orbit": { "epoch_jd": first, "pos": [2.5, 0.0, 0.0], "vel": [0.0, 0.01, 0.0] },
+                "n_detections": 3,
+                "n_nights": 3,
+                "arc_days": 2.0,
+                "first_jd": first,
+                "last_jd": first + 2.0,
+            }
+        };
+        db.collection::<Document>(TRACKS_COLLECTION)
+            .insert_many([track("seen", 2460000.0, 1), track("later", 2461000.0, 10)])
+            .await
+            .unwrap();
+        let (targets, claimed) = load_targets(&db, 2459990.0, 2460010.0).await.unwrap();
+        let ids: Vec<&str> = targets.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["seen"]);
+        assert!(
+            claimed.contains(&-10),
+            "a later track still holds its detections"
+        );
         db.drop().await.unwrap();
     }
 }
