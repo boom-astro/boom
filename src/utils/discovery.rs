@@ -1815,6 +1815,32 @@ pub async fn load_targets(
     Ok((targets, claimed))
 }
 
+pub async fn held_by_tracks(
+    db: &mongodb::Database,
+    since_jd: f64,
+    min_nights: usize,
+) -> Result<HashSet<i64>, DiscoveryError> {
+    let mut cursor = db
+        .collection::<StoredTrack>(TRACKS_COLLECTION)
+        .find(doc! {
+            "last_jd": { "$gte": since_jd },
+            "n_nights": { "$gte": min_nights as i64 },
+        })
+        .await?;
+    let mut held = HashSet::new();
+    while cursor.advance().await? {
+        if let Ok(t) = cursor.deserialize_current() {
+            held.extend(
+                t.member_keys()
+                    .into_iter()
+                    .map(|(survey, id)| detection_id(&survey, id)),
+            );
+            held.extend(t.itf.iter().map(|o| o.detection().id));
+        }
+    }
+    Ok(held)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AttachReport {
     pub persist: PersistReport,
