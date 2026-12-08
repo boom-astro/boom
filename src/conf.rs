@@ -1081,9 +1081,9 @@ fn default_enrichment_batch_size() -> usize {
 #[derive(Deserialize, Debug, Clone)]
 pub struct EnrichmentWorkerConfig {
     pub n_workers: usize,
-    /// Alerts per enrichment batch: both the queue RPOP cap and the fixed ONNX
-    /// input shape (partial batches are zero-padded). CUDA sessions pin
-    /// `SameAsRequested`, so this shape must not vary; see `config.yaml` for sizing.
+    /// Alerts per enrichment batch: both the queue RPOP cap and the largest ONNX
+    /// input shape (partial batches are padded to a halving of it); see
+    /// `config.yaml` for sizing.
     #[serde(default = "default_enrichment_batch_size")]
     pub batch_size: usize,
     #[serde(default)]
