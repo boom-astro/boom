@@ -173,6 +173,8 @@ pub struct StoredTrack {
     pub orbit: Option<StoredOrbit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neo_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail_angle_offset_sigma: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub itf: Vec<ItfObservation>,
 }
@@ -750,6 +752,7 @@ pub struct UpsertPlan {
     pub kind: Option<String>,
     pub near_planet: Option<String>,
     pub neo_score: Option<f64>,
+    pub trail_angle_offset_sigma: Option<f64>,
     /// Ids a merge would absorb and then delete.
     pub superseded: Vec<String>,
     /// Detections dropped because another track already owns them.
@@ -792,6 +795,14 @@ impl UpsertPlan {
     pub fn with_neo_score(mut self, score: f64) -> Self {
         if self.neo_score != Some(score) {
             self.neo_score = Some(score);
+            self.unchanged_since = None;
+        }
+        self
+    }
+
+    pub fn with_trail_angle_offset_sigma(mut self, sigma: f64) -> Self {
+        if self.trail_angle_offset_sigma != Some(sigma) {
+            self.trail_angle_offset_sigma = Some(sigma);
             self.unchanged_since = None;
         }
         self
@@ -855,6 +866,7 @@ impl From<StoredTrack> for UpsertPlan {
             kind: track.kind,
             near_planet: track.near_planet,
             neo_score: track.neo_score,
+            trail_angle_offset_sigma: track.trail_angle_offset_sigma,
             superseded: Vec::new(),
             contested: Vec::new(),
             dropped: Vec::new(),
@@ -922,6 +934,12 @@ pub async fn plan_upsert(
             .iter()
             .find(|t| &&t.id == a)
             .and_then(|t| t.neo_score)
+    });
+    let trail_angle_offset_sigma = absorbed.iter().find_map(|a| {
+        existing
+            .iter()
+            .find(|t| &&t.id == a)
+            .and_then(|t| t.trail_angle_offset_sigma)
     });
     let mut owned_elsewhere: HashSet<Member> = HashSet::new();
     let mut itf_elsewhere: HashSet<i64> = HashSet::new();
@@ -1042,6 +1060,7 @@ pub async fn plan_upsert(
         kind,
         near_planet,
         neo_score,
+        trail_angle_offset_sigma,
         superseded,
         contested,
         dropped: Vec::new(),
@@ -1089,6 +1108,7 @@ pub async fn commit_upsert(
         near_planet: plan.near_planet,
         orbit: plan.orbit,
         neo_score: plan.neo_score,
+        trail_angle_offset_sigma: plan.trail_angle_offset_sigma,
         itf: plan.itf,
         updated_at: plan
             .unchanged_since
@@ -1437,6 +1457,7 @@ pub(crate) mod tests {
             updated_at: 0.0,
             orbit: None,
             neo_score: None,
+            trail_angle_offset_sigma: None,
             itf: Vec::new(),
         }
     }
@@ -1596,6 +1617,7 @@ pub(crate) mod tests {
             kind: None,
             near_planet: None,
             neo_score: None,
+            trail_angle_offset_sigma: None,
             superseded: Vec::new(),
             contested: ztf(&[11, 12]),
             dropped: Vec::new(),
