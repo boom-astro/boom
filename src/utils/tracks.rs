@@ -471,6 +471,15 @@ pub fn observed(members: &[Member], epochs: &[f64], itf: &[ItfObservation]) -> V
         .collect()
 }
 
+pub fn within_reach(own: &[f64], jd: f64) -> bool {
+    let nights: HashSet<i64> = own.iter().map(|&j| night_at(j, None)).collect();
+    let (first, last) = own
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(lo, hi), &j| (lo.min(j), hi.max(j)));
+    let arc = last - first;
+    nights.len() >= 2 && (first - arc..=last + arc).contains(&jd)
+}
+
 /// Flag for a track whose detections cannot pin an orbit down.
 pub const TO_CONFIRM: &str = "to_confirm";
 /// Flag for a track whose nights disagree on the brightness of one object.
@@ -1735,6 +1744,16 @@ pub(crate) mod tests {
             &[2460000.80, 2460000.82],
             &[]
         )));
+    }
+
+    #[test]
+    fn test_another_survey_counts_only_within_reach_of_the_tracks_own_nights() {
+        let own = [2460000.80, 2460000.82, 2460003.80];
+        assert!(within_reach(&own, 2460002.0));
+        assert!(within_reach(&own, 2460006.7));
+        assert!(!within_reach(&own, 2460006.9));
+        assert!(!within_reach(&own, 2459997.7));
+        assert!(!within_reach(&own[..2], 2460000.85));
     }
 
     #[test]
