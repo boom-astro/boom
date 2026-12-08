@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Toggle } from "@/components/ui/toggle";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type LiveBin, type LiveIngest as LiveIngestData } from "@/lib/api";
 import { SURVEY_COLORS } from "@/lib/constants";
 import { sendingSurveys } from "@/lib/liveIngest";
@@ -22,6 +23,7 @@ const LATENCY_TICKS: [number, string][] = [
 ];
 const ORDER = ["ztf", "lsst", "decam", "winter", "askap", "argus", "roman"];
 const OBSERVES_BY_DAY = ["askap"];
+const CHIP = "h-6 min-w-0 gap-1.5 px-2 text-[11px]";
 
 const TELESCOPES = [
   ...SITES.flatMap((site) => site.telescopes.map((telescope) => ({ ...telescope, site }))),
@@ -118,7 +120,8 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
       });
   }, [data]);
 
-  const shown = useMemo(() => lanes.filter((lane) => selected.has(lane.id)), [lanes, selected]);
+  const active = useMemo(() => lanes.filter((lane) => lane.total > 0), [lanes]);
+  const shown = useMemo(() => active.filter((lane) => selected.has(lane.id)), [active, selected]);
 
   const [from, to] = useMemo(() => {
     const edges = lanes.flatMap((lane) => [
@@ -213,7 +216,7 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
   const sending = sendingSurveys(data, now);
   const inProgress = sumOf(shown.map((lane) => lane.total - lane.processed));
 
-  const label = shown.length === lanes.length ? "All surveys" : shown.map((lane) => lane.label).join(" + ") || "No survey";
+  const label = shown.length === active.length ? "All surveys" : shown.map((lane) => lane.label).join(" + ") || "No survey";
   const nights = union(shown.flatMap((lane) => (lane.night ? [lane.night] : [])));
   const skies = union(shown.flatMap((lane) => (lane.sky ? [lane.sky] : [])));
 
@@ -301,13 +304,27 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
         </span>
         <div className="mt-2 flex flex-wrap gap-1.5">
           {lanes.map((lane) => {
+            if (!lane.total) {
+              return (
+                <Tooltip key={lane.id}>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0}>
+                      <Toggle variant="outline" size="sm" className={CHIP} disabled>
+                        {lane.label}
+                      </Toggle>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">No alerts this night</TooltipContent>
+                </Tooltip>
+              );
+            }
             const on = selected.has(lane.id);
             return (
               <Toggle
                 key={lane.id}
                 variant="outline"
                 size="sm"
-                className="h-6 min-w-0 gap-1.5 px-2 text-[11px]"
+                className={CHIP}
                 pressed={on}
                 onPressedChange={() => toggle(lane.id)}
                 style={on ? {
