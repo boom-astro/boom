@@ -1,11 +1,12 @@
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use crate::{
     alert::{
         askap,
         base::{
-            find_survey_matches, mean_position, AlertError, AlertWorker, AlertWorkerError,
-            LightcurveJdOnly, ProcessAlertStatus, SchemaCache,
+            find_survey_matches, inline_named_types, mean_position, AlertError, AlertWorker,
+            AlertWorkerError, LightcurveJdOnly, ProcessAlertStatus, SchemaCache,
         },
         decam, lsst, winter, ztf, TimeSeries,
     },
@@ -20,6 +21,7 @@ use crate::{
         spatial::{xmatch, Coordinates},
     },
 };
+use apache_avro::{from_avro_datum, from_value, Schema};
 use apache_avro_derive::AvroSchema;
 use apache_avro_macros::serdavro;
 use constcat::concat;
@@ -36,6 +38,25 @@ pub const ALERT_COLLECTION: &str = concat!(STREAM_NAME, "_alerts");
 pub const ALERT_AUX_COLLECTION: &str = concat!(STREAM_NAME, "_alerts_aux");
 
 const OBJECT_ID_PREFIX: &str = concat!(STREAM_NAME, "-");
+
+pub const ROMAN_SCHEMA_ID: u32 = 9;
+
+const ALERT_SCHEMA: &str = include_str!("../../schemas/roman/00.09/rapid.v00_09.alert.avsc");
+const NAMED_SCHEMAS: [&str; 8] = [
+    include_str!("../../schemas/roman/00.09/rapid.v00_09.diaSource.avsc"),
+    include_str!("../../schemas/roman/00.09/rapid.v00_09.diaObject.avsc"),
+    include_str!("../../schemas/roman/00.09/rapid.v00_09.diaForcedSource.avsc"),
+    include_str!("../../schemas/roman/00.09/rapid.v00_09.ssMatch.avsc"),
+    include_str!("../../schemas/roman/00.09/rapid.v00_09.refMatch.avsc"),
+    include_str!("../../schemas/roman/00.09/rapid.v00_09.nedMatch.avsc"),
+    include_str!("../../schemas/roman/00.09/rapid.v00_09.lvsMatch.avsc"),
+    include_str!("../../schemas/roman/00.09/rapid.v00_09.gaiaMatch.avsc"),
+];
+
+pub static ROMAN_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
+    Schema::parse_str(&inline_named_types(ALERT_SCHEMA, &NAMED_SCHEMAS))
+        .expect("the bundled RAPID schema must parse")
+});
 
 /// A single-epoch detection on a Roman difference image.
 #[serde_as]
@@ -667,7 +688,31 @@ pub struct RomanAlertWorker {
     schema_cache: SchemaCache,
 }
 
+pub fn decode_roman_packet(packet: &[u8]) -> Result<RomanRawAvroAlert, AlertError> {
+    let [0, a, b, c, d, datum @ ..] = packet else {
+        return Err(AlertError::DecodeError(
+            "not a RAPID alert packet".to_string(),
+        ));
+    };
+    let schema_id = u32::from_be_bytes([*a, *b, *c, *d]);
+    if schema_id != ROMAN_SCHEMA_ID {
+        return Err(AlertError::DecodeError(format!(
+            "unsupported RAPID schema id {schema_id}, expected {ROMAN_SCHEMA_ID}"
+        )));
+    }
+    let value = from_avro_datum(&ROMAN_SCHEMA, &mut &datum[..], None)?;
+    Ok(from_value::<RomanRawAvroAlert>(&value)?)
+}
+
 impl RomanAlertWorker {
+    #[instrument(skip_all, err)]
+    fn decode(&mut self, avro_bytes: &[u8]) -> Result<RomanRawAvroAlert, AlertError> {
+        match avro_bytes {
+            [b'O', b'b', b'j', 1, ..] => self.schema_cache.alert_from_avro_bytes(avro_bytes),
+            packet => decode_roman_packet(packet),
+        }
+    }
+
     async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> RomanAliases {
         let [ztf, lsst, decam, winter, askap] = find_survey_matches(
             &Survey::Roman,
@@ -915,10 +960,7 @@ impl AlertWorker for RomanAlertWorker {
     #[instrument(skip_all, err)]
     async fn process_alert(&mut self, avro_bytes: &[u8]) -> Result<ProcessAlertStatus, AlertError> {
         let now = Time::now().to_jd();
-        let avro_alert: RomanRawAvroAlert = self
-            .schema_cache
-            .alert_from_avro_bytes(avro_bytes)
-            .inspect_err(as_error!())?;
+        let avro_alert = self.decode(avro_bytes).inspect_err(as_error!())?;
 
         let candidate = RomanCandidate::new(avro_alert.dia_source, avro_alert.dia_object)?;
 
@@ -1278,6 +1320,27 @@ mod tests {
         assert_eq!(alert.cutout_science.len(), 34560);
         assert_eq!(alert.cutout_reference.len(), 34560);
         assert_eq!(alert.cutout_difference.len(), 34560);
+    }
+
+    #[test]
+    fn test_roman_alert_from_kafka_packet() {
+        let payload = std::fs::read("tests/data/alerts/roman/alert.avro").unwrap();
+        let value = apache_avro::Reader::new(&payload[..])
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let mut packet = vec![0];
+        packet.extend_from_slice(&ROMAN_SCHEMA_ID.to_be_bytes());
+        packet.extend(apache_avro::to_avro_datum(&ROMAN_SCHEMA, value).unwrap());
+
+        let from_file: RomanRawAvroAlert = SchemaCache::default()
+            .alert_from_avro_bytes(&payload)
+            .unwrap();
+        assert_eq!(decode_roman_packet(&packet).unwrap(), from_file);
+
+        packet[4] = 10;
+        assert!(decode_roman_packet(&packet).is_err());
     }
 
     #[tokio::test]
