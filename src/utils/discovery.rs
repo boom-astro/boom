@@ -266,7 +266,7 @@ pub async fn load_itf(
     db: &mongodb::Database,
     first: i64,
     last: i64,
-) -> Result<Vec<Detection>, DiscoveryError> {
+) -> Result<(Vec<Detection>, Vec<Tracklet>), DiscoveryError> {
     let at = |jd: f64| {
         Bson::DateTime(mongodb::bson::DateTime::from_millis(
             ((jd - UNIX_EPOCH_JD) * MS_PER_DAY) as i64,
@@ -283,15 +283,29 @@ pub async fn load_itf(
         .projection(itf_projection())
         .await?;
     let mut detections = Vec::new();
+    let mut submitted: BTreeMap<(i64, String, String), Vec<Detection>> = BTreeMap::new();
     while let Some(doc) = cursor.next().await {
-        let Some(d) = itf_observation(&doc?).map(|o| o.detection()) else {
+        let Some(o) = itf_observation(&doc?) else {
             continue;
         };
-        if site_survey(d.site.as_ref()).is_none() && (first..=last).contains(&d.night()) {
-            detections.push(d);
+        let d = o.detection();
+        if site_survey(d.site.as_ref()).is_some() || !(first..=last).contains(&d.night()) {
+            continue;
+        }
+        detections.push(d);
+        if let Some(trksub) = o.trksub {
+            submitted
+                .entry((d.night(), o.stn, trksub))
+                .or_default()
+                .push(d);
         }
     }
-    Ok(detections)
+    let cfg = TrackletConfig::default();
+    let tracklets = submitted
+        .values()
+        .flat_map(|dets| find_tracklets(dets, &at_site_precision(&cfg, dets[0].site.as_ref())))
+        .collect();
+    Ok((detections, tracklets))
 }
 
 async fn itf_observations(
@@ -2266,6 +2280,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_the_itf_tracklets_stay_as_submitted() {
+        let db = crate::utils::tracks::tests::private_db("itf_tracklets").await;
+        let row = |id: i64, trksub: &str, jd: f64, ra: f64, dec: f64| {
+            doc! {
+                "_id": id,
+                "trksub": trksub,
+                "stn": "F51",
+                "status": "I",
+                "obstime": mongodb::bson::DateTime::from_millis(((jd - UNIX_EPOCH_JD) * MS_PER_DAY) as i64),
+                "ra": ra,
+                "dec": dec,
+            }
+        };
+        db.collection::<Document>(ITF_COLLECTION)
+            .insert_many([
+                row(1, "A", 2460001.90, 10.00, 10.0),
+                row(2, "A", 2460001.95, 10.01, 10.0),
+                row(3, "B", 2460001.90, 10.00, 10.005),
+                row(4, "B", 2460001.95, 10.01, 10.005),
+            ])
+            .await
+            .unwrap();
+        let (detections, tracklets) = load_itf(&db, 2460000, 2460002).await.unwrap();
+        let rows: Vec<Vec<i64>> = tracklets
+            .iter()
+            .map(|t| t.ids.iter().filter_map(|&id| itf_row(id)).collect())
+            .collect();
+        assert_eq!(rows, vec![vec![1, 2], vec![3, 4]]);
+        assert_eq!(
+            tracklets_per_night(&detections, &TrackletConfig::default()).len(),
+            4
+        );
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn test_a_track_keeps_the_itf_and_css_observations_it_draws_on() {
         let db = crate::utils::tracks::tests::private_db("itf").await;
         let row = |id: i64, stn: &str, jd: f64, status: &str| {
@@ -2293,7 +2343,7 @@ mod tests {
             ])
             .await
             .unwrap();
-        let mut itf = load_itf(&db, 2460000, 2460002).await.unwrap();
+        let (mut itf, _) = load_itf(&db, 2460000, 2460002).await.unwrap();
         let mut rows: Vec<i64> = itf.iter().filter_map(|d| itf_row(d.id)).collect();
         rows.sort_unstable();
         assert_eq!(rows, vec![1, 2, 3]);

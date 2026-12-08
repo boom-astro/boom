@@ -322,13 +322,16 @@ const SITES: [&str; 2] = ["G96", "703"];
 /// Kept between runs, so the overlapping windows of a rerun fetch each night once.
 const CACHE: &str = "css_cache";
 
-pub async fn load_unreported(first: i64, last: i64) -> Result<Vec<Detection>, String> {
+pub async fn load_unreported(
+    first: i64,
+    last: i64,
+) -> Result<(Vec<Detection>, Vec<Tracklet>), String> {
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(30))
         .read_timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| format!("building an http client: {e}"))?;
-    let mut detections = Vec::new();
+    let (mut detections, mut tracklets) = (Vec::new(), Vec::new());
     for night in first..=last {
         // A night's observations fall on the UTC date of JD `night + 0.5`, which names it.
         let Some(date) = chrono::DateTime::from_timestamp((night - 2_440_587) * 86_400, 0)
@@ -349,17 +352,19 @@ pub async fn load_unreported(first: i64, last: i64) -> Result<Vec<Detection>, St
                 ));
             }
             if dir.is_dir() {
-                detections.extend(read_night(&dir, code)?);
+                let (found, fitted) = read_night(&dir, code)?;
+                detections.extend(found);
+                tracklets.extend(fitted);
             }
         }
     }
-    Ok(detections)
+    Ok((detections, tracklets))
 }
 
-/// The detections of the tracklets a night's `.rjct` and `.fail` files name.
-fn read_night(dir: &Path, code: &str) -> Result<Vec<Detection>, String> {
+/// The tracklets a night's `.rjct` and `.fail` files name, and their detections.
+fn read_night(dir: &Path, code: &str) -> Result<(Vec<Detection>, Vec<Tracklet>), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("reading {}: {e}", dir.display()))?;
-    let mut detections = Vec::new();
+    let (mut detections, mut tracklets) = (Vec::new(), Vec::new());
     for path in entries.flatten().map(|entry| entry.path()) {
         if path.extension().and_then(|e| e.to_str()) != Some(Products::Unreported.tracklet_file()) {
             continue;
@@ -387,11 +392,12 @@ fn read_night(dir: &Path, code: &str) -> Result<Vec<Detection>, String> {
                         .into_iter()
                         .filter(|d| fitted.contains(&d.id)),
                 );
+                tracklets.extend(parsed.tracklets);
             }
             Err(e) => tracing::warn!("{}: {e}", path.display()),
         }
     }
-    Ok(detections)
+    Ok((detections, tracklets))
 }
 
 #[cfg(test)]
@@ -561,8 +567,8 @@ G96_20250930_2B_FHAUM2_01_0002.arch.fz 2460948.73249624
         ] {
             std::fs::write(dir.path().join(name), text).expect("the file is written");
         }
-        let found = read_night(dir.path(), "G96").expect("the night reads");
-        assert_eq!(found.len(), 2);
+        let (found, tracklets) = read_night(dir.path(), "G96").expect("the night reads");
+        assert_eq!((found.len(), tracklets.len()), (2, 1));
         assert!(found
             .iter()
             .all(|d| d.site == Some(crate::utils::sso_geometry::MT_LEMMON)));
