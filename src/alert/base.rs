@@ -10,6 +10,7 @@ use crate::{
     utils::{
         cutouts::{CutoutStorage, CutoutStorageError},
         db::mongify,
+        fits::CutoutError,
         o11y::{
             logging::{as_error, log_error, WARN},
             metrics::SCHEDULER_METER,
@@ -279,6 +280,8 @@ pub enum AlertError {
     InvalidDiffmaglim(f32),
     #[error("cutout storage error")]
     CutoutStorageError(#[from] CutoutStorageError),
+    #[error("cutout error")]
+    CutoutError(#[from] CutoutError),
     #[error("invalid timeseries input: {0}")]
     InvalidTimeseriesInput(String),
     #[error("failed to run fallback aux update (no match with existing aux for {0})")]

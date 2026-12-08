@@ -15,6 +15,7 @@ use crate::{
         cutouts::CutoutStorage,
         db::{mongify_vec, update_timeseries_op},
         enums::Survey,
+        fits::uncompress_image,
         host::{self, HostGalaxyAssociation, HostGalaxyConfig},
         lightcurves::{flux2mag, fluxerr2diffmaglim, Band, ROMAN_ZP_AB_NJY, SNT},
         o11y::logging::as_error,
@@ -1085,12 +1086,13 @@ impl AlertWorker for RomanAlertWorker {
             }
         }
 
+        let uncompress = |cutout| uncompress_image(cutout).inspect_err(as_error!());
         self.format_and_insert_cutouts(
             candid,
             &object_id,
-            avro_alert.cutout_science,
-            avro_alert.cutout_reference,
-            avro_alert.cutout_difference,
+            uncompress(avro_alert.cutout_science)?,
+            uncompress(avro_alert.cutout_reference)?,
+            uncompress(avro_alert.cutout_difference)?,
             &self.alert_cutout_storage,
         )
         .await
@@ -1343,6 +1345,20 @@ mod tests {
         assert!(decode_roman_packet(&packet).is_err());
     }
 
+    #[test]
+    fn test_uncompress_cutout() {
+        let payload = std::fs::read("tests/data/alerts/roman/alert.avro").unwrap();
+        let alert: RomanRawAvroAlert = SchemaCache::default()
+            .alert_from_avro_bytes(&payload)
+            .unwrap();
+
+        let plain = uncompress_image(alert.cutout_science).unwrap();
+        assert!(plain.starts_with(b"SIMPLE  =                    T"));
+        assert_eq!(&plain[240..270], b"NAXIS1  =                  129");
+        assert_eq!(plain.len(), 83520);
+        assert_eq!(uncompress_image(plain.clone()).unwrap(), plain);
+    }
+
     #[tokio::test]
     async fn test_update_aux_branches_and_fallback() {
         let mut worker = roman_alert_worker().await;
@@ -1381,9 +1397,18 @@ mod tests {
             .expect("cutout should be retrievable after process_alert");
 
         assert_eq!(stored.candid, candid);
-        assert_eq!(stored.cutout_science, parsed_alert.cutout_science);
-        assert_eq!(stored.cutout_template, parsed_alert.cutout_reference);
-        assert_eq!(stored.cutout_difference, parsed_alert.cutout_difference);
+        assert_eq!(
+            stored.cutout_science,
+            uncompress_image(parsed_alert.cutout_science).unwrap()
+        );
+        assert_eq!(
+            stored.cutout_template,
+            uncompress_image(parsed_alert.cutout_reference).unwrap()
+        );
+        assert_eq!(
+            stored.cutout_difference,
+            uncompress_image(parsed_alert.cutout_difference).unwrap()
+        );
 
         drop_alert_from_collections(candid, &Survey::Roman)
             .await
