@@ -169,6 +169,7 @@ still resolves to the same catalog definition.
 | `euclid-dr1-spe` | `Euclid_DR1_SPE` | parquet, joined from IRSA's HATS tables | 23 classification partitions (13 Wide, 10 Deep) | Euclid NISP grism redshifts for galaxies and QSOs, reliable ones only. See below. |
 | `euclid-dr1-phz` | `Euclid_DR1_PHZ` | parquet, from IRSA's HATS mirror | 91 Deep partitions | Euclid photometric redshifts and VIS/NISP fluxes for galaxies, Deep fields only for now. See below. |
 | `scope` | `SCoPe` | parquet, in zips | 24 RA-hour archives | ZTF Source Classification Project (SCoPe) DNN and XGBoost classifications across 44 variability classes for ~1.43 billion light curves in 637 ZTF fields ([Zenodo 20057104](https://zenodo.org/records/20057104)). Rows missing a class score are dropped. |
+| `ned-objectdir` | `NED_ObjectDir` | parquet, HATS, **staged** | one per HEALPix partition (264 in release 36.1) | Every NED object, 1.1 billion of them, with its preferred name, type, redshift and redshift flag. NED shares it on request rather than publishing it: stage the HATS directory (the one holding `partition_info.csv`) at `<catalog data path>/staged/ned-objectdir/`. Empty types and flags are left out of the documents. |
 
 ### Pan-STARRS host fallback
 

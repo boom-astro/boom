@@ -86,8 +86,8 @@ fn load_model_on_device_inner(
             let mut ep = ort::ep::CUDAExecutionProvider::default()
                 .with_device_id(dev)
                 .with_conv_max_workspace(false)
-                // Safe only because callers pad every batch to one fixed shape;
-                // with dynamic shapes this grows the arena every batch and OOMs.
+                // Safe only because callers pad every batch to one of a few shapes;
+                // with free shapes this grows the arena every batch and OOMs.
                 .with_arena_extend_strategy(ort::ep::ArenaExtendStrategy::SameAsRequested);
             if !cuda_stream.is_null() {
                 // Safety: guaranteed by this function's own safety contract.

@@ -8,7 +8,9 @@
 //! say how far away it was.
 
 use crate::utils::orbit_fit::C_AU_PER_DAY;
+use std::collections::HashMap;
 use std::f64::consts::PI;
+use std::sync::LazyLock;
 
 /// Gaussian gravitational constant, rad/day.
 const GAUSS_K: f64 = 0.017_202_098_95;
@@ -309,10 +311,33 @@ impl Site {
             "E12" => SIDING_SPRING,
             "W84" => DECAM,
             "675" => WINTER,
-            _ => return None,
+            _ => return OBSERVATORIES.get(code).copied(),
         })
     }
 }
+
+const UNMEASURED_SIGMA_ARCSEC: f64 = 0.5;
+
+/// Every ground-based site in the MPC's list, https://minorplanetcenter.net/iau/lists/ObsCodes.html.
+static OBSERVATORIES: LazyLock<HashMap<&'static str, Site>> = LazyLock::new(|| {
+    include_str!("obscodes.txt")
+        .lines()
+        .filter_map(|line| {
+            let field = |a: usize, b: usize| line.get(a..b)?.trim().parse::<f64>().ok();
+            let code = line.get(0..3)?;
+            Some((
+                code,
+                Site {
+                    longitude_deg: field(4, 13)?,
+                    rho_cos_phi: field(13, 21)?,
+                    rho_sin_phi: field(21, 30)?,
+                    astrometric_sigma_arcsec: UNMEASURED_SIGMA_ARCSEC,
+                    mpc_code: code,
+                },
+            ))
+        })
+        .collect()
+});
 
 /// Heliocentric ecliptic position of an observing site at `jd` (UTC), au.
 ///
@@ -1072,6 +1097,22 @@ mod horizons_validation {
             );
         }
         assert_eq!(Site::from_mpc_code("ZZZ"), None);
+        assert_eq!(Site::from_mpc_code("C51"), None, "WISE is in orbit");
+        let ps1 = Site::from_mpc_code("F51").expect("Pan-STARRS 1 is listed");
+        assert_eq!(
+            (
+                ps1.longitude_deg,
+                ps1.rho_cos_phi,
+                ps1.rho_sin_phi,
+                ps1.mpc_code
+            ),
+            (203.74409, 0.936241, 0.351543, "F51")
+        );
+        assert!(OBSERVATORIES.len() > 2_500);
+        for (code, site) in OBSERVATORIES.iter() {
+            let r2 = site.rho_cos_phi * site.rho_cos_phi + site.rho_sin_phi * site.rho_sin_phi;
+            assert!(r2 < 1.01, "{code} is not on the ground");
+        }
         // The only southern site, so its sign is the one worth stating.
         assert!(SIDING_SPRING.rho_sin_phi < 0.0, "E12 is in Australia");
     }

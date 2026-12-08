@@ -22,11 +22,12 @@
 //! for it to end.
 
 use boom::conf::{load_dotenv, AppConfig, LinkerConfig};
+use boom::utils::css::load_unreported;
 use boom::utils::discovery::{
-    associates_known, attach_pass, designations, known_comets, known_movers, load_unknown,
-    load_window, persist_clusters, persist_comets, persist_fast, persist_fast_tracklets,
-    persist_tracks, recall, reference_epoch, satellites, thor_clusters, track_detections,
-    tracklets_per_night, Stop, ThorSearch,
+    associates_known, attach_pass, designations, held_by_tracks, known_comets, known_movers,
+    load_itf, load_unknown, load_window, persist_clusters, persist_comets, persist_fast,
+    persist_fast_tracklets, persist_tracks, recall, reference_epoch, satellites, thor_clusters,
+    track_detections, tracklets_per_night, AttachReport, Stop, ThorSearch,
 };
 use boom::utils::fast::{fast_tracks, lsst_trails, FastSearch};
 use boom::utils::heliolinc::{link_tracklets, Conics, LinkConfig, Track, KM_S_PER_AU_DAY};
@@ -36,7 +37,7 @@ use boom::utils::mpcorb::load_catalogue;
 use boom::utils::o11y::logging::build_subscriber;
 use boom::utils::sso_geometry::ZTF;
 use boom::utils::track_results::TrackPublisher;
-use boom::utils::tracks::{lock_is_held, COUNTERS_COLLECTION};
+use boom::utils::tracks::{lock_is_held, site_survey, COUNTERS_COLLECTION};
 use clap::Parser;
 use mongodb::bson::{doc, Document};
 use std::collections::{HashMap, HashSet};
@@ -92,6 +93,8 @@ fn live(cfg: &LinkerConfig) -> LinkerConfig {
         thor: false,
         attach: false,
         recall: false,
+        itf: false,
+        css: false,
         ..cfg.clone()
     }
 }
@@ -121,9 +124,15 @@ fn window(night: i64, nights: u32) -> (f64, f64) {
     ((night - nights as i64 + 1) as f64 + 0.5, nights as f64)
 }
 
-/// Tracklets per night, linked across nights with the default search.
-fn link(detections: &[Detection], conics: Conics) -> (Vec<Tracklet>, Vec<Track>, f64) {
-    let tracklets = tracklets_per_night(detections, &TrackletConfig::default());
+/// Most of CSS's rejected tracklets are noise, so a track drawn on them needs a third night.
+const CSS_MIN_NIGHTS: usize = 3;
+
+/// Tracklets linked across nights with the default search.
+fn link(
+    tracklets: Vec<Tracklet>,
+    detections: &[Detection],
+    conics: Conics,
+) -> (Vec<Tracklet>, Vec<Track>, f64) {
     if tracklets.is_empty() {
         return (tracklets, Vec::new(), 0.0);
     }
@@ -270,6 +279,41 @@ async fn run_night(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop:
             }
         }
     }
+    let mut submitted = Vec::new();
+    if cfg.itf {
+        match load_itf(db, first, night).await {
+            Ok((found, tracklets)) => {
+                info!(
+                    detections = found.len(),
+                    tracklets = tracklets.len(),
+                    "loaded the ITF's window"
+                );
+                detections.extend(found);
+                submitted.extend(tracklets);
+            }
+            Err(error) => {
+                error!(%error, night, "could not load the ITF's window");
+                return false;
+            }
+        }
+    }
+    let (mut css_detections, mut css_tracklets) = (Vec::new(), Vec::new());
+    if cfg.css {
+        match load_unreported(first, night).await {
+            Ok((found, tracklets)) => {
+                info!(
+                    detections = found.len(),
+                    tracklets = tracklets.len(),
+                    "loaded the tracklets CSS never reported"
+                );
+                (css_detections, css_tracklets) = (found, tracklets);
+            }
+            Err(error) => {
+                error!(%error, night, "could not load the tracklets CSS never reported");
+                return false;
+            }
+        }
+    }
     let labels = HashMap::new();
     info!(
         detections = detections.len(),
@@ -296,6 +340,7 @@ async fn run_night(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop:
             done &= report.complete();
             let matched: HashSet<i64> = comets.iter().flat_map(|(_, ids)| ids).copied().collect();
             detections.retain(|d| !matched.contains(&d.id));
+            submitted.retain(|t| t.ids.iter().all(|id| !matched.contains(id)));
             info!(
                 comets = comets.len(),
                 detections = matched.len(),
@@ -308,11 +353,19 @@ async fn run_night(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop:
         }
     }
 
+    let mut linked = Vec::new();
     if cfg.link && !detections.is_empty() && stop.requested() {
         done = false;
     } else if cfg.link && !detections.is_empty() {
         let pass = Instant::now();
-        let (tracklets, tracks, reference_jd) = link(&detections, conics);
+        let alerts: Vec<Detection> = detections
+            .iter()
+            .filter(|d| site_survey(d.site.as_ref()).is_some())
+            .copied()
+            .collect();
+        let mut tracklets = tracklets_per_night(&alerts, &TrackletConfig::default());
+        tracklets.extend(submitted);
+        let (tracklets, tracks, reference_jd) = link(tracklets, &detections, conics);
         let groups: Vec<Vec<i64>> = tracks
             .iter()
             .map(|t| track_detections(t, &tracklets))
@@ -347,6 +400,7 @@ async fn run_night(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop:
             seconds = pass.elapsed().as_secs_f64(),
             "linking pass done"
         );
+        linked = tracklets;
     }
 
     if cfg.thor && !detections.is_empty() && stop.requested() {
@@ -509,6 +563,98 @@ async fn run_night(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop:
         }
     }
 
+    if cfg.link && !css_tracklets.is_empty() && stop.requested() {
+        done = false;
+    } else if cfg.link && !css_tracklets.is_empty() {
+        let pass = Instant::now();
+        let since = jd_start - cfg.attach_lookback_nights as f64;
+        match held_by_tracks(db, since, CSS_MIN_NIGHTS).await {
+            Ok(held) => {
+                let with_css: Vec<Detection> =
+                    detections.iter().chain(&css_detections).copied().collect();
+                let left: Vec<Tracklet> = linked
+                    .into_iter()
+                    .chain(css_tracklets)
+                    .filter(|t| t.ids.iter().all(|id| !held.contains(id)))
+                    .collect();
+                let (tracklets, tracks, reference_jd) = link(left, &with_css, conics);
+                let groups: Vec<Vec<i64>> = tracks
+                    .iter()
+                    .map(|t| track_detections(t, &tracklets))
+                    .collect();
+                let known = known_objects(&groups, &with_css, catalog.as_deref());
+                let near = planets(&groups, &with_css, cfg);
+                let report = persist_tracks(
+                    db,
+                    &tracks,
+                    &tracklets,
+                    reference_jd,
+                    &with_css,
+                    &labels,
+                    &known,
+                    &near,
+                    dry_run,
+                    TrackletConfig::default().min_detections,
+                    CSS_MIN_NIGHTS,
+                    stop,
+                )
+                .await;
+                done &= report.complete();
+                let found: Vec<Vec<i64>> = tracks
+                    .iter()
+                    .zip(groups)
+                    .filter(|(t, _)| t.nights >= CSS_MIN_NIGHTS)
+                    .map(|(_, g)| g)
+                    .collect();
+                let attached = if cfg.attach {
+                    match attach_pass(
+                        db,
+                        &found,
+                        &with_css,
+                        since,
+                        LinkConfig::default().max_residual_arcsec,
+                        &ZTF,
+                        conics,
+                        dry_run,
+                        stop,
+                    )
+                    .await
+                    {
+                        Ok(attached) => {
+                            done &= attached.persist.complete();
+                            attached
+                        }
+                        Err(error) => {
+                            error!(%error, "could not load the stored tracks to attach CSS to");
+                            done = false;
+                            AttachReport::default()
+                        }
+                    }
+                } else {
+                    AttachReport::default()
+                };
+                info!(
+                    tracklets = tracklets.len(),
+                    tracks = tracks.len(),
+                    known = known.iter().filter(|k| k.is_some()).count(),
+                    satellites = near.iter().filter(|p| p.is_some()).count(),
+                    stored = report.stored,
+                    unchanged = report.unchanged,
+                    joined = attached.joined,
+                    attached = attached.attached,
+                    attachments_stored = attached.persist.stored,
+                    wrote = report.ran && !dry_run,
+                    seconds = pass.elapsed().as_secs_f64(),
+                    "CSS pass done"
+                );
+            }
+            Err(error) => {
+                error!(%error, "could not load the stored tracks CSS must leave alone");
+                done = false;
+            }
+        }
+    }
+
     // Diagnostic only, so a recall that fails or is skipped does not hold the
     // night back.
     if cfg.recall && stop.requested() {
@@ -518,7 +664,8 @@ async fn run_night(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop:
         let (start, span) = window(night, cfg.recall_window_nights);
         match load_window(db, start, span, cfg.drb, true, None).await {
             Ok((identified, names)) => {
-                let (tracklets, tracks, _) = link(&identified, Conics::Bound);
+                let tracklets = tracklets_per_night(&identified, &TrackletConfig::default());
+                let (tracklets, tracks, _) = link(tracklets, &identified, Conics::Bound);
                 let r = recall(&tracks, &tracklets, &names);
                 info!(
                     detections = identified.len(),

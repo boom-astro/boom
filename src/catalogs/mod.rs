@@ -99,6 +99,7 @@ pub enum Reader {
     EuclidPhz,
     /// ZTF SCoPe variable-source classifications, from Zenodo parquet zips.
     Scope,
+    NedObjectDir,
 }
 
 /// Where a catalog's files come from, which decides whether BOOM may delete
@@ -430,6 +431,17 @@ pub const CATALOGS: &[CatalogDef] = &[
                       24 RA-hour parquet zip archives.",
         reader: Reader::Scope,
         source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "ned-objectdir",
+        collection: "NED_ObjectDir",
+        title: "NED Object Directory",
+        description: "Every NED object, 1.1 billion of them, with its preferred name, type and \
+                      redshift. Shared by NED on request as a HATS catalog, not published: \
+                      stage it by hand, see docs/catalogs.md.",
+        reader: Reader::NedObjectDir,
+        source: Source::Staged,
         aliases: &[],
     },
 ];
@@ -1036,6 +1048,9 @@ async fn ingest_file(
         Reader::EuclidSpe => Ok(arrow::ingest_parquet::<types::EuclidSpe>(inserter, path).await?),
         Reader::EuclidPhz => Ok(arrow::ingest_parquet::<types::EuclidPhz>(inserter, path).await?),
         Reader::Scope => Ok(arrow::ingest_parquet::<types::Scope>(inserter, path).await?),
+        Reader::NedObjectDir => {
+            Ok(arrow::ingest_parquet::<types::NedObjectDir>(inserter, path).await?)
+        }
     }
 }
 
@@ -1839,7 +1854,8 @@ mod source_tests {
                 "lspsc",
                 "archival-repeat-rv",
                 "archival-spectrum-objects",
-                "archival-spectrum-visits"
+                "archival-spectrum-visits",
+                "ned-objectdir"
             ]
         );
     }

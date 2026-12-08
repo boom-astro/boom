@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Toggle } from "@/components/ui/toggle";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type LiveBin, type LiveIngest as LiveIngestData } from "@/lib/api";
 import { SURVEY_COLORS } from "@/lib/constants";
 import { sendingSurveys } from "@/lib/liveIngest";
 import { darkIntervals } from "@/lib/sun";
-import { SITES, formatClock } from "@/lib/telescopes";
+import { SITES, SPACE_TELESCOPES, formatClock } from "@/lib/telescopes";
 
 const TICK_MS = 15_000;
 const MINUTE = 60_000;
@@ -20,9 +21,13 @@ const LATENCY_TICKS: [number, string][] = [
   [3600, "1 h"],
   [36_000, "10 h"],
 ];
-const ORDER = ["ztf", "lsst", "decam", "winter", "argus"];
+const ORDER = ["ztf", "lsst", "decam", "winter", "askap", "argus", "roman"];
+const CHIP = "h-6 min-w-0 gap-1.5 px-2 text-[11px]";
 
-const TELESCOPES = SITES.flatMap((site) => site.telescopes.map((telescope) => ({ ...telescope, site })));
+const TELESCOPES = [
+  ...SITES.flatMap((site) => site.telescopes.map((telescope) => ({ ...telescope, site }))),
+  ...SPACE_TELESCOPES.map((telescope) => ({ ...telescope, site: null })),
+];
 
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
@@ -100,7 +105,7 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
         if (!telescope) return [];
         const start = Date.parse(survey.start);
         const end = Date.parse(survey.end);
-        const { lat, lon } = telescope.site;
+        const site = survey.survey === "askap" ? null : telescope.site;
         return [{
           id: survey.survey,
           label: telescope.name,
@@ -108,13 +113,14 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
           total: survey.received,
           processed: survey.processed,
           bins: new Map(survey.bins.map((bin) => [Date.parse(bin.start), bin])),
-          night: darkIntervals(start, end, lat, lon)[0] ?? null,
-          sky: darkIntervals(start, end, lat, lon, 0)[0] ?? null,
+          night: site ? darkIntervals(start, end, site.lat, site.lon)[0] ?? null : null,
+          sky: site ? darkIntervals(start, end, site.lat, site.lon, 0)[0] ?? null : null,
         }];
       });
   }, [data]);
 
-  const shown = useMemo(() => lanes.filter((lane) => selected.has(lane.id)), [lanes, selected]);
+  const active = useMemo(() => lanes.filter((lane) => lane.total > 0), [lanes]);
+  const shown = useMemo(() => active.filter((lane) => selected.has(lane.id)), [active, selected]);
 
   const [from, to] = useMemo(() => {
     const edges = lanes.flatMap((lane) => [
@@ -174,7 +180,7 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
       const lower = points.map((p) => `${x(p.t)},${y(sumOf(p.values.slice(0, i)))}`).reverse();
       const start = Math.max(0, points.findIndex((p) => p.values[i] > 0) - 1);
       return { lane, area: [...upper, ...lower].join(" "), line: upper.slice(start).join(" ") };
-    }).filter(({ lane }) => lane.total > 0);
+    });
     return { total, top: y(total), bands };
   }, [lanes, shown, binMs, from, to, span, width, now]);
 
@@ -209,7 +215,7 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
   const sending = sendingSurveys(data, now);
   const inProgress = sumOf(shown.map((lane) => lane.total - lane.processed));
 
-  const label = shown.length === lanes.length ? "All surveys" : shown.map((lane) => lane.label).join(" + ") || "No survey";
+  const label = shown.length === active.length ? "All surveys" : shown.map((lane) => lane.label).join(" + ") || "No survey";
   const nights = union(shown.flatMap((lane) => (lane.night ? [lane.night] : [])));
   const skies = union(shown.flatMap((lane) => (lane.sky ? [lane.sky] : [])));
 
@@ -297,13 +303,27 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
         </span>
         <div className="mt-2 flex flex-wrap gap-1.5">
           {lanes.map((lane) => {
+            if (!lane.total) {
+              return (
+                <Tooltip key={lane.id}>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0}>
+                      <Toggle variant="outline" size="sm" className={CHIP} disabled>
+                        {lane.label}
+                      </Toggle>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">No alerts this night</TooltipContent>
+                </Tooltip>
+              );
+            }
             const on = selected.has(lane.id);
             return (
               <Toggle
                 key={lane.id}
                 variant="outline"
                 size="sm"
-                className="h-6 min-w-0 gap-1.5 px-2 text-[11px]"
+                className={CHIP}
                 pressed={on}
                 onPressedChange={() => toggle(lane.id)}
                 style={on ? {

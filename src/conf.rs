@@ -1081,9 +1081,9 @@ fn default_enrichment_batch_size() -> usize {
 #[derive(Deserialize, Debug, Clone)]
 pub struct EnrichmentWorkerConfig {
     pub n_workers: usize,
-    /// Alerts per enrichment batch: both the queue RPOP cap and the fixed ONNX
-    /// input shape (partial batches are zero-padded). CUDA sessions pin
-    /// `SameAsRequested`, so this shape must not vary; see `config.yaml` for sizing.
+    /// Alerts per enrichment batch: both the queue RPOP cap and the largest ONNX
+    /// input shape (partial batches are padded to a halving of it); see
+    /// `config.yaml` for sizing.
     #[serde(default = "default_enrichment_batch_size")]
     pub batch_size: usize,
     #[serde(default)]
@@ -1496,6 +1496,12 @@ pub struct LinkerConfig {
     pub lsst_min_reliability: f64,
     #[serde(default = "default_linker_surveys")]
     pub surveys: Vec<Survey>,
+    /// Also link the MPC's Isolated Tracklet File, from `mpc_obs_sbn`.
+    #[serde(default)]
+    pub itf: bool,
+    /// Also link the tracklets CSS never reported, from its PDS archive.
+    #[serde(default)]
+    pub css: bool,
     /// Link tracklets across nights.
     #[serde(default = "default_linker_pass")]
     pub link: bool,
@@ -1636,6 +1642,8 @@ impl Default for LinkerConfig {
             drb: default_linker_drb(),
             lsst_min_reliability: default_linker_lsst_min_reliability(),
             surveys: default_linker_surveys(),
+            itf: false,
+            css: false,
             link: default_linker_pass(),
             thor: default_linker_pass(),
             match_known: default_linker_pass(),

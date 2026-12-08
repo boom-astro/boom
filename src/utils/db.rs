@@ -205,6 +205,7 @@ pub async fn initialize_survey_indexes(
         let tracks_collection: Collection<Document> =
             db.collection(crate::utils::tracks::TRACKS_COLLECTION);
         create_index(&tracks_collection, doc! { "members": 1 }, false).await?;
+        create_index(&tracks_collection, doc! { "itf.id": 1 }, false).await?;
         // A client polling for new and extended tracks asks by write time.
         create_index(
             &tracks_collection,

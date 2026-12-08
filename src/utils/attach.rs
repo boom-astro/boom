@@ -4,6 +4,7 @@ use crate::utils::orbit_fit::{
     fit_within, predict_radec, predict_radec_seen_from, Observation, OrbitFit,
 };
 use crate::utils::sso_geometry::{observer_position, Site};
+use crate::utils::tracks::{member_of, within_reach};
 use std::collections::{BTreeMap, HashSet};
 
 const BASE_RADIUS_ARCSEC: f64 = 60.0;
@@ -156,10 +157,11 @@ impl Pool {
     }
 
     fn candidates(&self, target: &Target, site: &Site) -> Vec<Detection> {
-        let covered: HashSet<i64> = target.members.iter().map(Detection::night).collect();
+        let seen_at = |d: &Detection| (d.night(), d.site.map(|s| s.mpc_code));
+        let covered: HashSet<(i64, Option<&str>)> = target.members.iter().map(seen_at).collect();
         let mut out = Vec::new();
-        for (night, dets) in &self.nights {
-            if covered.contains(night) || dets.is_empty() {
+        for dets in self.nights.values() {
+            if dets.is_empty() {
                 continue;
             }
             let mid = dets[dets.len() / 2].jd;
@@ -175,7 +177,7 @@ impl Pool {
             let hi = dets.partition_point(|d| d.dec <= dec + reach);
             let mut near: Vec<(f64, Detection)> = dets[lo..hi]
                 .iter()
-                .filter(|d| !self.taken.contains(&d.id))
+                .filter(|d| !self.taken.contains(&d.id) && !covered.contains(&seen_at(d)))
                 .filter_map(|d| target.predicts(d, site).map(|sep| (sep, *d)))
                 .collect();
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -205,6 +207,17 @@ impl Pool {
         let mut accepted = Vec::new();
         let mut fit = None;
         for d in candidates {
+            if member_of(&d).is_none() {
+                let own: Vec<f64> = grown
+                    .members
+                    .iter()
+                    .filter(|m| member_of(m).is_some())
+                    .map(|m| m.jd)
+                    .collect();
+                if !within_reach(&own, d.jd) {
+                    continue;
+                }
+            }
             if grown.predicts(&d, site).is_none() {
                 continue;
             }
@@ -398,6 +411,70 @@ mod tests {
         let ids: HashSet<i64> = attached.iter().map(|d| d.id).collect();
         assert_eq!(ids, same.iter().map(|d| d.id).collect());
         assert!(fit.rms_arcsec <= 2.0);
+    }
+
+    #[test]
+    fn test_another_site_joins_a_night_the_track_already_covers() {
+        use crate::utils::sso_geometry::MT_LEMMON;
+        let el = object(291.0);
+        let target = stored(&el, &STORED_NIGHTS);
+        let lemmon: Vec<Detection> = [0.10, 0.13]
+            .iter()
+            .enumerate()
+            .map(|(i, dt)| {
+                let jd = STORED_NIGHTS[1] + dt;
+                let (ra, dec) = predict_radec_from(&el, jd, &MT_LEMMON);
+                Detection {
+                    id: 300 + i as i64,
+                    jd,
+                    ra,
+                    dec,
+                    mag: Some(20.0),
+                    mag_err: None,
+                    band: Some('G'),
+                    site: Some(MT_LEMMON),
+                }
+            })
+            .collect();
+        let ztf = seen(&el, &[STORED_NIGHTS[1] + 0.12], 400);
+        let mut pool = Pool::new(lemmon.iter().chain(&ztf).copied());
+        let (attached, _) = pool
+            .attach(&target, &ZTF, 2.0, Conics::Bound)
+            .expect("attaches");
+        let ids: HashSet<i64> = attached.iter().map(|d| d.id).collect();
+        assert_eq!(ids, lemmon.iter().map(|d| d.id).collect());
+    }
+
+    #[test]
+    fn test_another_survey_beyond_the_tracks_own_reach_is_left() {
+        use crate::utils::sso_geometry::MT_LEMMON;
+        let el = object(291.0);
+        let target = stored(&el, &STORED_NIGHTS);
+        let jd = STORED_NIGHTS[3] + 12.0;
+        let lemmon: Vec<Detection> = [0.0, 0.03]
+            .iter()
+            .enumerate()
+            .map(|(i, dt)| {
+                let (ra, dec) = predict_radec_from(&el, jd + dt, &MT_LEMMON);
+                Detection {
+                    id: 300 + i as i64,
+                    jd: jd + dt,
+                    ra,
+                    dec,
+                    mag: Some(20.0),
+                    mag_err: None,
+                    band: Some('G'),
+                    site: Some(MT_LEMMON),
+                }
+            })
+            .collect();
+        let ztf = seen(&el, &[jd + 0.06], 400);
+        let mut pool = Pool::new(lemmon.iter().chain(&ztf).copied());
+        let (attached, _) = pool
+            .attach(&target, &ZTF, 2.0, Conics::Bound)
+            .expect("attaches");
+        let ids: HashSet<i64> = attached.iter().map(|d| d.id).collect();
+        assert_eq!(ids, ztf.iter().map(|d| d.id).collect());
     }
 
     /// An orbit fitted on three nights of a track keeps every other detection

@@ -17,12 +17,14 @@ const PREVIOUS_NIGHT_CACHE_KEY: &str = "live_ingest_previous";
 const LIVE_INGEST_CACHE_SECS: f64 = 60.0;
 const PREVIOUS_NIGHT_CACHE_SECS: f64 = 600.0;
 const BIN_MINUTES: u32 = 10;
-const LIVE_SURVEYS: [Survey; 5] = [
+const LIVE_SURVEYS: [Survey; 7] = [
     Survey::Ztf,
     Survey::Lsst,
     Survey::Decam,
     Survey::Winter,
+    Survey::Askap,
     Survey::Argus,
+    Survey::Roman,
 ];
 
 static RECOUNT: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));

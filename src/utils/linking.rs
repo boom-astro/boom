@@ -397,7 +397,7 @@ pub fn find_tracklets(detections: &[Detection], cfg: &TrackletConfig) -> Vec<Tra
     let exposures = exposures(detections, &order);
     let slack = 1e-6;
 
-    let mut candidates: Vec<Tracklet> = order
+    let mut candidates: Vec<(Box<[u32]>, f64)> = order
         .par_iter()
         .enumerate()
         .flat_map_iter(|(oi, &i)| {
@@ -469,30 +469,32 @@ pub fn find_tracklets(detections: &[Detection], cfg: &TrackletConfig) -> Vec<Tra
                     }
                 }
                 hits.sort_unstable();
-                let mut members = vec![*a, *b];
-                members.extend(hits.iter().map(|&p| detections[order[p]]));
-                members.sort_by(|p, q| {
-                    (p.jd - seed.jd_ref)
+                let mut members = vec![i, j];
+                members.extend(hits.iter().map(|&p| order[p]));
+                members.sort_by(|&p, &q| {
+                    (detections[p].jd - seed.jd_ref)
                         .abs()
-                        .total_cmp(&(q.jd - seed.jd_ref).abs())
+                        .total_cmp(&(detections[q].jd - seed.jd_ref).abs())
                 });
                 let (mut lo_jd, mut hi_jd) = (a.jd.min(b.jd), a.jd.max(b.jd));
-                members.retain(|d| {
-                    let (lo, hi) = (lo_jd.min(d.jd), hi_jd.max(d.jd));
+                members.retain(|&k| {
+                    let jd = detections[k].jd;
+                    let (lo, hi) = (lo_jd.min(jd), hi_jd.max(jd));
                     let fits = hi - lo <= cfg.max_span_days;
                     if fits {
                         (lo_jd, hi_jd) = (lo, hi);
                     }
                     fits
                 });
-                members.sort_by(|p, q| p.jd.total_cmp(&q.jd));
-                members.dedup_by_key(|d| d.id);
+                members.sort_by(|&p, &q| detections[p].jd.total_cmp(&detections[q].jd));
+                members.dedup_by_key(|k| detections[*k].id);
 
                 if members.len() < cfg.min_detections {
                     continue;
                 }
-                if let Some(t) = fit_tracklet(&members, cfg) {
-                    found.push(t);
+                let dets: Vec<Detection> = members.iter().map(|&k| detections[k]).collect();
+                if let Some(t) = fit_tracklet(&dets, cfg) {
+                    found.push((members.iter().map(|&k| k as u32).collect(), t.rms_arcsec));
                 }
             }
             found
@@ -501,23 +503,26 @@ pub fn find_tracklets(detections: &[Detection], cfg: &TrackletConfig) -> Vec<Tra
 
     // Longest first, then tightest, so subset removal keeps the best version.
     candidates.sort_by(|a, b| {
-        b.ids.len().cmp(&a.ids.len()).then(
-            a.rms_arcsec
-                .partial_cmp(&b.rms_arcsec)
-                .unwrap_or(std::cmp::Ordering::Equal),
-        )
+        b.0.len()
+            .cmp(&a.0.len())
+            .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
     });
 
     let mut kept: Vec<Tracklet> = Vec::new();
     // Membership sets alongside `kept`: the subset test is the hot loop here.
     let mut kept_ids: Vec<HashSet<i64>> = Vec::new();
     let mut holding: HashMap<i64, Vec<usize>> = HashMap::new();
-    for c in candidates {
-        let covered = holding.get(&c.ids[0]).is_some_and(|ks| {
+    let id_of = |k: &u32| detections[*k as usize].id;
+    for (members, _) in candidates {
+        let covered = holding.get(&id_of(&members[0])).is_some_and(|ks| {
             ks.iter()
-                .any(|&k| c.ids.iter().all(|id| kept_ids[k].contains(id)))
+                .any(|&k| members.iter().all(|m| kept_ids[k].contains(&id_of(m))))
         });
-        if !covered {
+        if covered {
+            continue;
+        }
+        let dets: Vec<Detection> = members.iter().map(|&k| detections[k as usize]).collect();
+        if let Some(c) = fit_tracklet(&dets, cfg) {
             for &id in &c.ids {
                 holding.entry(id).or_default().push(kept.len());
             }

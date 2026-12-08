@@ -222,7 +222,7 @@ workers:
       n_workers: 10
     enrichment:
       n_workers: 4
-      # Alerts per batch: the RPOP cap and the fixed ONNX input shape (CUDA pins SameAsRequested).
+      # Alerts per batch: the RPOP cap and the largest ONNX input shape (CUDA pins SameAsRequested).
       # Lowered from main's 1000 because AppleCiDER runs a second, larger model
       # per alert: 250 measured ~12 GB VRAM on this stack.
       batch_size: 250
@@ -435,6 +435,8 @@ linker:
   # instead of 0.5 runs four times faster but links a quarter fewer faint objects.
   lsst_min_reliability: 0.5
   surveys: [ztf, lsst, decam, winter] # linked together, any of ztf, lsst, decam, winter
+  itf: false # also link the MPC's Isolated Tracklet File, from mpc_obs_sbn
+  css: false # also link the tracklets CSS never reported, from its PDS archive
   link: true # link tracklets across nights
   thor: true # recover objects seen once a night
   # Store known objects under their MPC designation, as recoveries rather
@@ -862,6 +864,7 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+    NED_ObjectDir: null
   lsst:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -1237,6 +1240,7 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+    NED_ObjectDir: null
   decam:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -1612,6 +1616,7 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+    NED_ObjectDir: null
   argus: {}
   roman:
     LSPSC:
@@ -1980,6 +1985,7 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+    NED_ObjectDir: null
   winter:
     Gaia_DR3:
       radius: 2.0 # 2 arcseconds
@@ -2345,6 +2351,7 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+    NED_ObjectDir: null
     watchlist_wtp:
       radius: 2.75 # 2.75 arcseconds, one WISE pixel
       use_distance: false
@@ -2734,6 +2741,7 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+    NED_ObjectDir: null
   fritz:
     Gaia_DR3:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds

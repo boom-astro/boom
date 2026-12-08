@@ -12,9 +12,9 @@ use crate::utils::mpcorb::{elements_from_document, ORBITS_COLLECTION};
 use crate::utils::nbody::{load_planets, propagate_all};
 use crate::utils::sso_geometry::{OrbitalElements, ZTF};
 use crate::utils::tracks::{
-    acquire_lock, alerts_by_survey, commit_upsert, delete_track, detection_id, release_lock,
-    renew_lock, stamp_members, summarise, Member, StoredTrack, TracksLock, UpsertPlan,
-    COUNTERS_COLLECTION, LOCK_RENEW_EVERY, TRACKS_COLLECTION,
+    acquire_lock, alerts_by_survey, commit_upsert, delete_track, detection_id, observed,
+    release_lock, renew_lock, stamp_members, summarise, Member, StoredTrack, TracksLock,
+    UpsertPlan, COUNTERS_COLLECTION, LOCK_RENEW_EVERY, TRACKS_COLLECTION,
 };
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
@@ -184,7 +184,7 @@ fn known_identity<'a>(
     let majority = by_object
         .into_iter()
         .find(|(_, (count, nights))| {
-            *count as f64 >= rule.min_fraction * track.n_detections as f64
+            *count as f64 >= rule.min_fraction * track.members.len() as f64
                 && nights.len() >= rule.min_nights
         })
         .map(|(designation, _)| designation);
@@ -208,7 +208,8 @@ fn without(plan: UpsertPlan, gone: &[Member]) -> UpsertPlan {
             epochs.push(*epoch);
         }
     }
-    let (n_detections, n_nights, arc_days, first_jd, last_jd) = summarise(&members, &epochs);
+    let (n_detections, n_nights, arc_days, first_jd, last_jd) =
+        summarise(&observed(&members, &epochs, &plan.itf));
     UpsertPlan {
         members,
         epochs,
