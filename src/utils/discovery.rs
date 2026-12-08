@@ -29,11 +29,11 @@ use crate::utils::orbit_fit::{
 use crate::utils::sso_geometry::{Planet, Site, JUPITER, NEPTUNE, SATURN, URANUS, ZTF};
 use crate::utils::thor;
 use crate::utils::tracks::{
-    acquire_lock, alerts_by_survey, commit_upsert, detection_id, itf_detection_id, itf_row,
-    member_of, observed, plan_upsert, release_lock, renew_lock, site_survey, stamp_members,
-    stamp_missing, summarise, survey_site, BoundFit, ItfObservation, Member, StoredOrbit,
-    StoredTrack, UpsertPlan, LOCK_LEASE, LOCK_RENEW_EVERY, MAX_TWO_NIGHT_MAG_SPREAD,
-    MAX_TWO_NIGHT_RMS_RATIO, MIN_ALERTS_WITH_ITF, SHARED_FOR_IDENTITY, TRACKS_COLLECTION,
+    acquire_lock, alerts_by_survey, commit_upsert, detection_id, itf_row, member_of, observed,
+    plan_upsert, release_lock, renew_lock, site_survey, stamp_members, stamp_missing, summarise,
+    survey_site, BoundFit, ItfObservation, Member, StoredOrbit, StoredTrack, UpsertPlan,
+    LOCK_LEASE, LOCK_RENEW_EVERY, MAX_TWO_NIGHT_MAG_SPREAD, MAX_TWO_NIGHT_RMS_RATIO,
+    MIN_ALERTS_WITH_ITF, SHARED_FOR_IDENTITY, TRACKS_COLLECTION,
 };
 use futures::StreamExt;
 use mongodb::bson::{doc, Bson, Document};
@@ -266,7 +266,7 @@ pub async fn load_itf(
     db: &mongodb::Database,
     first: i64,
     last: i64,
-) -> Result<Vec<Detection>, DiscoveryError> {
+) -> Result<(Vec<Detection>, Vec<Tracklet>), DiscoveryError> {
     let at = |jd: f64| {
         Bson::DateTime(mongodb::bson::DateTime::from_millis(
             ((jd - UNIX_EPOCH_JD) * MS_PER_DAY) as i64,
@@ -283,15 +283,29 @@ pub async fn load_itf(
         .projection(itf_projection())
         .await?;
     let mut detections = Vec::new();
+    let mut submitted: BTreeMap<(i64, String, String), Vec<Detection>> = BTreeMap::new();
     while let Some(doc) = cursor.next().await {
-        let Some(d) = itf_observation(&doc?).map(|o| o.detection()) else {
+        let Some(o) = itf_observation(&doc?) else {
             continue;
         };
-        if site_survey(d.site.as_ref()).is_none() && (first..=last).contains(&d.night()) {
-            detections.push(d);
+        let d = o.detection();
+        if site_survey(d.site.as_ref()).is_some() || !(first..=last).contains(&d.night()) {
+            continue;
+        }
+        detections.push(d);
+        if let Some(trksub) = o.trksub {
+            submitted
+                .entry((d.night(), o.stn, trksub))
+                .or_default()
+                .push(d);
         }
     }
-    Ok(detections)
+    let cfg = TrackletConfig::default();
+    let tracklets = submitted
+        .values()
+        .flat_map(|dets| find_tracklets(dets, &at_site_precision(&cfg, dets[0].site.as_ref())))
+        .collect();
+    Ok((detections, tracklets))
 }
 
 async fn itf_observations(
@@ -470,6 +484,7 @@ fn at_site_precision(cfg: &TrackletConfig, site: Option<&Site>) -> TrackletConfi
     let sigma = site.map_or(ZTF.astrometric_sigma_arcsec, |s| s.astrometric_sigma_arcsec);
     TrackletConfig {
         min_arc_arcsec: cfg.min_arc_arcsec * (sigma / ZTF.astrometric_sigma_arcsec).min(1.0),
+        max_rms_arcsec: cfg.max_rms_arcsec.max(3.0 * sigma),
         ..cfg.clone()
     }
 }
@@ -1551,25 +1566,30 @@ async fn persist(
             );
             continue;
         }
-        let (from_itf, alerts): (Vec<&Detection>, Vec<&Detection>) =
-            found.iter().copied().partition(|d| itf_row(d.id).is_some());
-        let Some(keys) = alerts
-            .iter()
-            .map(|d| member_of(d))
-            .collect::<Option<Vec<Member>>>()
-        else {
-            error!(
-                "one of the {} has a detection from a site with no alerts, skipping",
-                what
-            );
-            continue;
-        };
-        if !from_itf.is_empty() && keys.len() < MIN_ALERTS_WITH_ITF {
+        let (elsewhere, alerts): (Vec<&Detection>, Vec<&Detection>) =
+            found.iter().copied().partition(|d| member_of(d).is_none());
+        let keys: Vec<Member> = alerts.iter().filter_map(|d| member_of(d)).collect();
+        if !elsewhere.is_empty() && keys.len() < MIN_ALERTS_WITH_ITF {
             continue;
         }
-        let rows: Vec<i64> = from_itf.iter().filter_map(|d| itf_row(d.id)).collect();
+        let rows: Vec<i64> = elsewhere.iter().filter_map(|d| itf_row(d.id)).collect();
         let itf: Vec<ItfObservation> = match itf_observations(db, &rows).await {
-            Ok(mut by_row) => rows.iter().filter_map(|row| by_row.remove(row)).collect(),
+            Ok(mut by_row) => elsewhere
+                .iter()
+                .filter_map(|d| match itf_row(d.id) {
+                    Some(row) => by_row.remove(&row),
+                    None => Some(ItfObservation {
+                        id: d.id,
+                        trksub: None,
+                        stn: d.site?.mpc_code.to_string(),
+                        jd: d.jd,
+                        ra: d.ra,
+                        dec: d.dec,
+                        mag: d.mag,
+                        band: d.band.map(String::from),
+                    }),
+                })
+                .collect(),
             Err(e) => {
                 error!("could not read the ITF rows of one of the {}: {}", what, e);
                 report.failed += 1;
@@ -1762,7 +1782,7 @@ pub async fn load_targets(
             t.member_keys()
                 .into_iter()
                 .map(|(survey, id)| detection_id(&survey, id))
-                .chain(t.itf.iter().map(|o| itf_detection_id(o.id)))
+                .chain(t.itf.iter().map(|o| o.detection().id))
         })
         .collect();
     let fitted: Vec<&StoredTrack> = stored
@@ -1793,6 +1813,32 @@ pub async fn load_targets(
         })
         .collect();
     Ok((targets, claimed))
+}
+
+pub async fn held_by_tracks(
+    db: &mongodb::Database,
+    since_jd: f64,
+    min_nights: usize,
+) -> Result<HashSet<i64>, DiscoveryError> {
+    let mut cursor = db
+        .collection::<StoredTrack>(TRACKS_COLLECTION)
+        .find(doc! {
+            "last_jd": { "$gte": since_jd },
+            "n_nights": { "$gte": min_nights as i64 },
+        })
+        .await?;
+    let mut held = HashSet::new();
+    while cursor.advance().await? {
+        if let Ok(t) = cursor.deserialize_current() {
+            held.extend(
+                t.member_keys()
+                    .into_iter()
+                    .map(|(survey, id)| detection_id(&survey, id)),
+            );
+            held.extend(t.itf.iter().map(|o| o.detection().id));
+        }
+    }
+    Ok(held)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -2260,7 +2306,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_a_track_keeps_the_itf_observations_it_draws_on() {
+    async fn test_the_itf_tracklets_stay_as_submitted() {
+        let db = crate::utils::tracks::tests::private_db("itf_tracklets").await;
+        let row = |id: i64, trksub: &str, jd: f64, ra: f64, dec: f64| {
+            doc! {
+                "_id": id,
+                "trksub": trksub,
+                "stn": "F51",
+                "status": "I",
+                "obstime": mongodb::bson::DateTime::from_millis(((jd - UNIX_EPOCH_JD) * MS_PER_DAY) as i64),
+                "ra": ra,
+                "dec": dec,
+            }
+        };
+        db.collection::<Document>(ITF_COLLECTION)
+            .insert_many([
+                row(1, "A", 2460001.90, 10.00, 10.0),
+                row(2, "A", 2460001.95, 10.01, 10.0),
+                row(3, "B", 2460001.90, 10.00, 10.005),
+                row(4, "B", 2460001.95, 10.01, 10.005),
+            ])
+            .await
+            .unwrap();
+        let (detections, tracklets) = load_itf(&db, 2460000, 2460002).await.unwrap();
+        let rows: Vec<Vec<i64>> = tracklets
+            .iter()
+            .map(|t| t.ids.iter().filter_map(|&id| itf_row(id)).collect())
+            .collect();
+        assert_eq!(rows, vec![vec![1, 2], vec![3, 4]]);
+        assert_eq!(
+            tracklets_per_night(&detections, &TrackletConfig::default()).len(),
+            4
+        );
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_a_track_keeps_the_itf_and_css_observations_it_draws_on() {
         let db = crate::utils::tracks::tests::private_db("itf").await;
         let row = |id: i64, stn: &str, jd: f64, status: &str| {
             doc! {
@@ -2287,12 +2369,19 @@ mod tests {
             ])
             .await
             .unwrap();
-        let itf = load_itf(&db, 2460000, 2460002).await.unwrap();
+        let (mut itf, _) = load_itf(&db, 2460000, 2460002).await.unwrap();
         let mut rows: Vec<i64> = itf.iter().filter_map(|d| itf_row(d.id)).collect();
         rows.sort_unstable();
         assert_eq!(rows, vec![1, 2, 3]);
 
         let ztf = fresh_detections(3);
+        itf.push(Detection {
+            id: -42,
+            jd: 2460002.8,
+            band: Some('G'),
+            site: Some(crate::utils::sso_geometry::MT_LEMMON),
+            ..ztf[2]
+        });
         let pair = [
             ztf[0],
             Detection {
@@ -2340,10 +2429,11 @@ mod tests {
         assert_eq!(track.members, vec![pair[0].id, pair[1].id]);
         assert_eq!(
             track.itf.iter().map(|o| o.id).collect::<Vec<_>>(),
-            vec![1, 2, 3]
+            vec![-42, 1, 2, 3]
         );
-        assert_eq!(track.itf[0].trksub.as_deref(), Some("P12abcd"));
-        assert_eq!((track.n_detections, track.n_nights), (5, 3));
+        assert_eq!(track.itf[0].stn, "G96");
+        assert_eq!(track.itf[1].trksub.as_deref(), Some("P12abcd"));
+        assert_eq!((track.n_detections, track.n_nights), (6, 3));
         db.drop().await.unwrap();
     }
 }
