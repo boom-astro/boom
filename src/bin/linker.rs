@@ -22,6 +22,7 @@
 //! for it to end.
 
 use boom::conf::{load_dotenv, AppConfig, LinkerConfig};
+use boom::utils::css::load_unreported;
 use boom::utils::discovery::{
     associates_known, attach_pass, designations, known_comets, known_movers, load_itf,
     load_unknown, load_window, persist_clusters, persist_comets, persist_fast,
@@ -93,6 +94,7 @@ fn live(cfg: &LinkerConfig) -> LinkerConfig {
         attach: false,
         recall: false,
         itf: false,
+        css: false,
         ..cfg.clone()
     }
 }
@@ -279,6 +281,21 @@ async fn run_night(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop:
             }
             Err(error) => {
                 error!(%error, night, "could not load the ITF's window");
+                return false;
+            }
+        }
+    }
+    if cfg.css {
+        match load_unreported(first, night).await {
+            Ok(found) => {
+                info!(
+                    detections = found.len(),
+                    "loaded the tracklets CSS never reported"
+                );
+                detections.extend(found);
+            }
+            Err(error) => {
+                error!(%error, night, "could not load the tracklets CSS never reported");
                 return false;
             }
         }

@@ -180,7 +180,7 @@ pub struct StoredTrack {
 /// Kept beside a track's members, since no alert carries it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ItfObservation {
-    /// `_id` in `mpc_obs_sbn`.
+    /// `_id` in `mpc_obs_sbn`, or a CSS detection's own id, which is negative.
     pub id: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trksub: Option<String>,
@@ -201,7 +201,11 @@ impl ItfObservation {
 
     pub fn detection(&self) -> Detection {
         Detection {
-            id: itf_detection_id(self.id),
+            id: if self.id < 0 {
+                self.id
+            } else {
+                itf_detection_id(self.id)
+            },
             jd: self.jd,
             ra: self.ra,
             dec: self.dec,
@@ -1708,6 +1712,12 @@ pub(crate) mod tests {
         assert_eq!(band_letter("Vj"), Some('V'));
         assert_eq!(itf_row(2_943_497_171_515_015_010), None);
         assert_eq!(itf_row(detection_id(&Survey::Decam, 7)), None);
+        let css = ItfObservation {
+            id: -42,
+            stn: "G96".to_string(),
+            ..itf(1, 2460001.95)
+        };
+        assert_eq!(css.detection().id, -42);
     }
 
     #[test]

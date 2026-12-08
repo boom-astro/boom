@@ -13,6 +13,7 @@
 use crate::utils::linking::{fit_tracklet, Detection, Tracklet, TrackletConfig};
 use crate::utils::sso_geometry::Site;
 use std::collections::HashSet;
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Products {
@@ -315,6 +316,84 @@ fn keys_with(listing: &str, extensions: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// The survey telescopes; the archive's others follow up known targets.
+const SITES: [&str; 2] = ["G96", "703"];
+
+/// Kept between runs, so the overlapping windows of a rerun fetch each night once.
+const CACHE: &str = "css_cache";
+
+pub async fn load_unreported(first: i64, last: i64) -> Result<Vec<Detection>, String> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("building an http client: {e}"))?;
+    let mut detections = Vec::new();
+    for night in first..=last {
+        // A night's observations fall on the UTC date of JD `night + 0.5`, which names it.
+        let Some(date) = chrono::DateTime::from_timestamp((night - 2_440_587) * 86_400, 0)
+            .map(|t| t.date_naive())
+        else {
+            continue;
+        };
+        for code in SITES {
+            let dir = Path::new(CACHE)
+                .join(code)
+                .join(date.format("%Y%m%d").to_string());
+            let fetched =
+                fetch_night(&client, code, date, &dir, Products::Unreported.extensions()).await?;
+            if fetched.failed > 0 {
+                return Err(format!(
+                    "{code} {date}: {} files not fetched",
+                    fetched.failed
+                ));
+            }
+            if dir.is_dir() {
+                detections.extend(read_night(&dir, code)?);
+            }
+        }
+    }
+    Ok(detections)
+}
+
+/// The detections of the tracklets a night's `.rjct` and `.fail` files name.
+fn read_night(dir: &Path, code: &str) -> Result<Vec<Detection>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("reading {}: {e}", dir.display()))?;
+    let mut detections = Vec::new();
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.extension().and_then(|e| e.to_str()) != Some(Products::Unreported.tracklet_file()) {
+            continue;
+        }
+        let keep: HashSet<String> = ["rjct", "fail"]
+            .iter()
+            .filter_map(|ext| std::fs::read_to_string(path.with_extension(ext)).ok())
+            .flat_map(|text| unreported_tracklets(&text))
+            .collect();
+        if keep.is_empty() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("reading {}: {e}", path.display()))?;
+        match parse_dets(&text, code, &TrackletConfig::default(), Some(&keep)) {
+            Ok(parsed) => {
+                let fitted: HashSet<i64> = parsed
+                    .tracklets
+                    .iter()
+                    .flat_map(|t| t.ids.iter().copied())
+                    .collect();
+                detections.extend(
+                    parsed
+                        .detections
+                        .into_iter()
+                        .filter(|d| fitted.contains(&d.id)),
+                );
+            }
+            Err(e) => tracing::warn!("{}: {e}", path.display()),
+        }
+    }
+    Ok(detections)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,6 +410,10 @@ G96_20250930_2B_FHAUM2_01_0002.arch.fz 2460948.73249624
 0002      2     105048 2460948.73249624 23.897713  43.80590   4732.590   4999.934  22.40     0.10    1.999   0.0
 0002      3          0 2460948.74194118 23.897547  43.80302   4722.612   5078.380   0.00     1.00    1.000   0.0
 ";
+
+    /// Turns down the sample's second tracklet.
+    const RJCT: &str =
+        "1FHAUM210002  C2025 09 30.22339 23 53 52.38 +43 48 31.6          21.6 G      G96 \n";
 
     /// The archived `.mpcd` for this detection reads 23 58 15.39 +42 46 25.9,
     /// which is the same angle only if the file's RA is in hours.
@@ -460,14 +543,29 @@ G96_20250930_2B_FHAUM2_01_0002.arch.fz 2460948.73249624
 
     #[test]
     fn test_unreported_keeps_only_the_tracklets_validation_turned_down() {
-        let rjct =
-            "1FHAUM210002  C2025 09 30.22339 23 53 52.38 +43 48 31.6          21.6 G      G96 \n";
-        let keep = unreported_tracklets(rjct);
+        let keep = unreported_tracklets(RJCT);
         assert_eq!(keep, HashSet::from(["0002".to_string()]));
         let parsed = parse_dets(SAMPLE, "G96", &TrackletConfig::default(), Some(&keep))
             .expect("the sample parses");
         assert_eq!(parsed.tracklets.len(), 1);
         assert_eq!(parsed.detections.len(), 2);
+    }
+
+    #[test]
+    fn test_a_night_keeps_the_fields_with_unreported_tracklets() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        for (name, text) in [
+            ("G96_1.dets", SAMPLE),
+            ("G96_1.rjct", RJCT),
+            ("G96_2.dets", SAMPLE),
+        ] {
+            std::fs::write(dir.path().join(name), text).expect("the file is written");
+        }
+        let found = read_night(dir.path(), "G96").expect("the night reads");
+        assert_eq!(found.len(), 2);
+        assert!(found
+            .iter()
+            .all(|d| d.site == Some(crate::utils::sso_geometry::MT_LEMMON)));
     }
 
     #[test]

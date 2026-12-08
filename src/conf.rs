@@ -1499,6 +1499,9 @@ pub struct LinkerConfig {
     /// Also link the MPC's Isolated Tracklet File, from `mpc_obs_sbn`.
     #[serde(default)]
     pub itf: bool,
+    /// Also link the tracklets CSS never reported, from its PDS archive.
+    #[serde(default)]
+    pub css: bool,
     /// Link tracklets across nights.
     #[serde(default = "default_linker_pass")]
     pub link: bool,
@@ -1640,6 +1643,7 @@ impl Default for LinkerConfig {
             lsst_min_reliability: default_linker_lsst_min_reliability(),
             surveys: default_linker_surveys(),
             itf: false,
+            css: false,
             link: default_linker_pass(),
             thor: default_linker_pass(),
             match_known: default_linker_pass(),
