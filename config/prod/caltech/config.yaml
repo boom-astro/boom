@@ -434,7 +434,7 @@ linker:
   # instead of 0.5 runs four times faster but links a quarter fewer faint objects.
   lsst_min_reliability: 0.5
   surveys: [ztf, lsst, decam, winter] # linked together, any of ztf, lsst, decam, winter
-  itf: false # also link the MPC's Isolated Tracklet File, from mpc_obs_sbn
+  itf: true # also link the MPC's Isolated Tracklet File, from mpc_obs_sbn
   link: true # link tracklets across nights
   thor: true # recover objects seen once a night
   # Store known objects under their MPC designation, as recoveries rather
