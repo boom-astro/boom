@@ -4,7 +4,7 @@ import { type LiveBin, type LiveIngest as LiveIngestData } from "@/lib/api";
 import { SURVEY_COLORS } from "@/lib/constants";
 import { sendingSurveys } from "@/lib/liveIngest";
 import { darkIntervals } from "@/lib/sun";
-import { SITES, formatClock } from "@/lib/telescopes";
+import { SITES, SPACE_TELESCOPES, formatClock } from "@/lib/telescopes";
 
 const TICK_MS = 15_000;
 const MINUTE = 60_000;
@@ -20,9 +20,13 @@ const LATENCY_TICKS: [number, string][] = [
   [3600, "1 h"],
   [36_000, "10 h"],
 ];
-const ORDER = ["ztf", "lsst", "decam", "winter", "argus"];
+const ORDER = ["ztf", "lsst", "decam", "winter", "askap", "argus", "roman"];
+const OBSERVES_BY_DAY = ["askap"];
 
-const TELESCOPES = SITES.flatMap((site) => site.telescopes.map((telescope) => ({ ...telescope, site })));
+const TELESCOPES = [
+  ...SITES.flatMap((site) => site.telescopes.map((telescope) => ({ ...telescope, site }))),
+  ...SPACE_TELESCOPES.map((telescope) => ({ ...telescope, site: null })),
+];
 
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
@@ -100,7 +104,7 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
         if (!telescope) return [];
         const start = Date.parse(survey.start);
         const end = Date.parse(survey.end);
-        const { lat, lon } = telescope.site;
+        const site = OBSERVES_BY_DAY.includes(survey.survey) ? null : telescope.site;
         return [{
           id: survey.survey,
           label: telescope.name,
@@ -108,8 +112,8 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
           total: survey.received,
           processed: survey.processed,
           bins: new Map(survey.bins.map((bin) => [Date.parse(bin.start), bin])),
-          night: darkIntervals(start, end, lat, lon)[0] ?? null,
-          sky: darkIntervals(start, end, lat, lon, 0)[0] ?? null,
+          night: site ? darkIntervals(start, end, site.lat, site.lon)[0] ?? null : null,
+          sky: site ? darkIntervals(start, end, site.lat, site.lon, 0)[0] ?? null : null,
         }];
       });
   }, [data]);
