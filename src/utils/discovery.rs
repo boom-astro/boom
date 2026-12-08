@@ -470,6 +470,7 @@ fn at_site_precision(cfg: &TrackletConfig, site: Option<&Site>) -> TrackletConfi
     let sigma = site.map_or(ZTF.astrometric_sigma_arcsec, |s| s.astrometric_sigma_arcsec);
     TrackletConfig {
         min_arc_arcsec: cfg.min_arc_arcsec * (sigma / ZTF.astrometric_sigma_arcsec).min(1.0),
+        max_rms_arcsec: cfg.max_rms_arcsec.max(3.0 * sigma),
         ..cfg.clone()
     }
 }
