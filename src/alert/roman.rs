@@ -868,7 +868,7 @@ impl AlertWorker for RomanAlertWorker {
 
         let worker = RomanAlertWorker {
             xmatch_configs,
-            host_galaxy_config: config.host_galaxy.clone(),
+            host_galaxy_config: config.host_galaxy.for_survey(&Survey::Roman),
             db,
             alert_collection,
             alert_aux_collection,

@@ -16,6 +16,8 @@ pub struct AssociationConfig {
     pub min_b_arcsec: f64,
     pub max_candidates: usize,
     pub use_absmag: bool,
+    pub p_unobserved: f64,
+    pub require_host_over_none: bool,
 }
 
 impl Default for AssociationConfig {
@@ -25,6 +27,8 @@ impl Default for AssociationConfig {
             min_b_arcsec: 0.05,
             max_candidates: 10,
             use_absmag: false,
+            p_unobserved: prior::p_unobserved(),
+            require_host_over_none: false,
         }
     }
 }
@@ -33,6 +37,7 @@ impl Default for AssociationConfig {
 pub struct AssociationResult {
     /// Ranked host candidates, best posterior first.
     pub candidates: Vec<HostCandidate>,
+    pub best_accepted: bool,
     pub p_none: f64,
     /// Input galaxies considered, before any shape or offset cut.
     pub n_considered: usize,
@@ -75,6 +80,7 @@ pub fn associate_host(
     if offsets.is_empty() {
         return Ok(AssociationResult {
             candidates: Vec::new(),
+            best_accepted: false,
             p_none: 1.0,
             n_considered: candidates.len(),
             n_passed_dlr: 0,
@@ -107,12 +113,13 @@ pub fn associate_host(
         })
         .collect();
 
-    let p_null = prior::p_outside(scored.len()) + prior::p_unobserved() + prior::p_hostless();
+    let p_null = prior::p_outside(scored.len()) + config.p_unobserved + prior::p_hostless();
     // Over every candidate, so truncating later does not inflate the survivors.
     let total: f64 = scored.iter().map(|s| s.posterior).sum::<f64>() + p_null;
     let normalisable = total > 0.0 && total.is_finite();
 
     scored.sort_by(|a, b| b.posterior.total_cmp(&a.posterior));
+    let best_accepted = !config.require_host_over_none || scored[0].posterior > p_null;
 
     let host_candidates: Vec<HostCandidate> = scored
         .iter()
@@ -135,6 +142,7 @@ pub fn associate_host(
 
     Ok(AssociationResult {
         candidates: host_candidates,
+        best_accepted,
         p_none: if normalisable {
             (p_null / total).clamp(0.0, 1.0)
         } else {

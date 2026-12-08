@@ -600,7 +600,7 @@ pub async fn run(
         .validate_params()
         .map_err(super::TaskError::InvalidParams)?;
 
-    let config = ctx.config().host_galaxy.clone();
+    let config = ctx.config().host_galaxy.for_survey(&params.survey);
     if !config.enabled {
         // Running with it off would write an association from parameters the
         // pipeline is not using, which is worse than doing nothing.

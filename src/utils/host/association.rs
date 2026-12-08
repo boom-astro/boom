@@ -193,7 +193,7 @@ impl HostGalaxyAssociation {
 
         Self {
             // `candidates` is already sorted by descending posterior.
-            best_host: candidates.first().cloned(),
+            best_host: candidates.first().filter(|_| result.best_accepted).cloned(),
             n_candidates_searched: result.n_considered as u32,
             n_candidates_after_dlr_cut: result.n_passed_dlr as u32,
             p_host_none: result.p_none,

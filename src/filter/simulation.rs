@@ -350,6 +350,7 @@ pub async fn simulate_filter(
         );
     }
     let xmatch_configs = config.crossmatch.get(survey).cloned().unwrap_or_default();
+    let host_galaxy = config.host_galaxy.for_survey(survey);
     let now = flare::Time::now().to_jd();
     let mut surroundings: HashMap<(u64, u64), SimulatedSurroundings> = HashMap::new();
     let mut results = Vec::with_capacity(lightcurves.len());
@@ -371,7 +372,7 @@ pub async fn simulate_filter(
                 lightcurve.ra,
                 lightcurve.dec,
                 &xmatch_configs,
-                &config.host_galaxy,
+                &host_galaxy,
                 db,
             )
             .await

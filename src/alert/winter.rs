@@ -777,7 +777,7 @@ impl AlertWorker for WinterAlertWorker {
 
         let worker = WinterAlertWorker {
             xmatch_configs,
-            host_galaxy_config: config.host_galaxy.clone(),
+            host_galaxy_config: config.host_galaxy.for_survey(&Survey::Winter),
             db,
             alert_collection,
             alert_aux_collection,

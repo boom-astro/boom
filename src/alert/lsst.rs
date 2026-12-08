@@ -1435,7 +1435,7 @@ impl AlertWorker for LsstAlertWorker {
                 Some(github_fallback_url.to_string()),
             ),
             xmatch_configs,
-            host_galaxy_config: config.host_galaxy.clone(),
+            host_galaxy_config: config.host_galaxy.for_survey(&Survey::Lsst),
             db,
             alert_collection,
             alert_aux_collection,

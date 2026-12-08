@@ -1,7 +1,18 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::associate::AssociationConfig;
 use super::catalog::{LS_DR10, LS_DR9, NED};
+use super::prior;
+use crate::utils::enums::Survey;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SurveyHostConfig {
+    pub p_unobserved: Option<f64>,
+    pub require_host_over_none: Option<bool>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -95,6 +106,9 @@ pub struct HostGalaxyConfig {
     pub stellar_mass_catalog: Option<String>,
     /// Largest offset between a stellar-mass row and the galaxy center, arcsec.
     pub stellar_mass_match_arcsec: f64,
+    pub p_unobserved: f64,
+    pub require_host_over_none: bool,
+    pub surveys: HashMap<Survey, SurveyHostConfig>,
 }
 
 impl Default for HostGalaxyConfig {
@@ -126,17 +140,33 @@ impl Default for HostGalaxyConfig {
             spectrum_match_arcsec: 1.0,
             stellar_mass_catalog: None,
             stellar_mass_match_arcsec: 2.0,
+            p_unobserved: prior::p_unobserved(),
+            require_host_over_none: false,
+            surveys: HashMap::new(),
         }
     }
 }
 
 impl HostGalaxyConfig {
+    pub fn for_survey(&self, survey: &Survey) -> Self {
+        let mut config = self.clone();
+        if let Some(own) = self.surveys.get(survey) {
+            config.p_unobserved = own.p_unobserved.unwrap_or(self.p_unobserved);
+            config.require_host_over_none = own
+                .require_host_over_none
+                .unwrap_or(self.require_host_over_none);
+        }
+        config
+    }
+
     pub fn association_config(&self) -> AssociationConfig {
         AssociationConfig {
             max_fractional_offset: self.max_dlr,
             min_b_arcsec: self.min_axis_arcsec,
             max_candidates: self.max_candidates,
             use_absmag: false,
+            p_unobserved: self.p_unobserved,
+            require_host_over_none: self.require_host_over_none,
         }
     }
 }

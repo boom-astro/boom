@@ -415,7 +415,7 @@ impl AlertWorker for AskapAlertWorker {
 
         let worker = AskapAlertWorker {
             xmatch_configs,
-            host_galaxy_config: config.host_galaxy.clone(),
+            host_galaxy_config: config.host_galaxy.for_survey(&Survey::Askap),
             db,
             alert_collection,
             alert_aux_collection,

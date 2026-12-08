@@ -1304,7 +1304,7 @@ impl AlertWorker for ZtfAlertWorker {
 
         let worker = ZtfAlertWorker {
             xmatch_configs,
-            host_galaxy_config: config.host_galaxy.clone(),
+            host_galaxy_config: config.host_galaxy.for_survey(&Survey::Ztf),
             db,
             alert_collection,
             alert_aux_collection,

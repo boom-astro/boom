@@ -94,8 +94,9 @@ pub async fn associate_with_photometry(
 ) -> Option<HostGalaxyAssociation> {
     let mut association = associate_from_xmatches(ra, dec, xmatches, config)?;
     if association.best_host.is_none() {
-        if let Some(fallback) =
-            ps1::associate(ra, dec, xmatches, config, survey, object_id, db).await
+        if let Some(fallback) = ps1::associate(ra, dec, xmatches, config, survey, object_id, db)
+            .await
+            .filter(|fallback| fallback.best_host.is_some())
         {
             association = fallback;
         }
