@@ -670,6 +670,10 @@ fn v_offset(band: Option<char>) -> f64 {
         Some('z') => 0.26,
         Some('y') => 0.32,
         Some('G') => 0.28,
+        Some('R') => 0.4,
+        Some('w') => -0.13,
+        Some('o') => 0.33,
+        Some('c') => -0.05,
         _ => 0.0,
     }
 }

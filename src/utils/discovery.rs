@@ -6,6 +6,7 @@
 //! finds to the MPC catalog, and stores the result as tracks.
 
 use crate::utils::attach::{match_track, reproduced, Pool, Target};
+use crate::utils::bson_number;
 use crate::utils::digest2::neo_score_of;
 use crate::utils::enums::Survey;
 use crate::utils::fast::{FastTrack, FAST_KIND};
@@ -28,13 +29,14 @@ use crate::utils::orbit_fit::{
 use crate::utils::sso_geometry::{Planet, Site, JUPITER, NEPTUNE, SATURN, URANUS, ZTF};
 use crate::utils::thor;
 use crate::utils::tracks::{
-    acquire_lock, alerts_by_survey, commit_upsert, detection_id, member_of, plan_upsert,
-    release_lock, renew_lock, stamp_members, stamp_missing, summarise, survey_site, BoundFit,
-    Member, StoredOrbit, StoredTrack, UpsertPlan, LOCK_LEASE, LOCK_RENEW_EVERY,
-    MAX_TWO_NIGHT_MAG_SPREAD, MAX_TWO_NIGHT_RMS_RATIO, SHARED_FOR_IDENTITY, TRACKS_COLLECTION,
+    acquire_lock, alerts_by_survey, commit_upsert, detection_id, itf_detection_id, itf_row,
+    member_of, observed, plan_upsert, release_lock, renew_lock, site_survey, stamp_members,
+    stamp_missing, summarise, survey_site, BoundFit, ItfObservation, Member, StoredOrbit,
+    StoredTrack, UpsertPlan, LOCK_LEASE, LOCK_RENEW_EVERY, MAX_TWO_NIGHT_MAG_SPREAD,
+    MAX_TWO_NIGHT_RMS_RATIO, MIN_ALERTS_WITH_ITF, SHARED_FOR_IDENTITY, TRACKS_COLLECTION,
 };
 use futures::StreamExt;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -231,6 +233,86 @@ pub async fn load_unknown(
         }
     }
     Ok(drop_repeats(detections))
+}
+
+/// The MPC's observations replicated from SBN; its ITF is the rows with status `I`.
+pub const ITF_COLLECTION: &str = "mpc_obs_sbn";
+
+const UNIX_EPOCH_JD: f64 = 2_440_587.5;
+const MS_PER_DAY: f64 = 86_400_000.0;
+
+fn itf_projection() -> Document {
+    doc! { "trksub": 1, "stn": 1, "obstime": 1, "ra": 1, "dec": 1, "mag": 1, "band": 1 }
+}
+
+fn itf_observation(doc: &Document) -> Option<ItfObservation> {
+    let number = |key: &str| doc.get(key).and_then(bson_number);
+    let text = |key: &str| doc.get_str(key).ok().map(str::to_string);
+    Some(ItfObservation {
+        id: number("_id")? as i64,
+        trksub: text("trksub"),
+        stn: text("stn")?,
+        jd: doc.get_datetime("obstime").ok()?.timestamp_millis() as f64 / MS_PER_DAY
+            + UNIX_EPOCH_JD,
+        ra: number("ra")?,
+        dec: number("dec")?,
+        mag: number("mag"),
+        band: text("band"),
+    })
+}
+
+/// Leaves out the sites whose own alerts are loaded already.
+pub async fn load_itf(
+    db: &mongodb::Database,
+    first: i64,
+    last: i64,
+) -> Result<Vec<Detection>, DiscoveryError> {
+    let at = |jd: f64| {
+        Bson::DateTime(mongodb::bson::DateTime::from_millis(
+            ((jd - UNIX_EPOCH_JD) * MS_PER_DAY) as i64,
+        ))
+    };
+    // A day either side covers every longitude's night.
+    let filter = doc! {
+        "obstime": { "$gte": at(night_start(first, None) - 1.0), "$lt": at(night_start(last + 1, None) + 1.0) },
+        "status": "I",
+    };
+    let mut cursor = db
+        .collection::<Document>(ITF_COLLECTION)
+        .find(filter)
+        .projection(itf_projection())
+        .await?;
+    let mut detections = Vec::new();
+    while let Some(doc) = cursor.next().await {
+        let Some(d) = itf_observation(&doc?).map(|o| o.detection()) else {
+            continue;
+        };
+        if site_survey(d.site.as_ref()).is_none() && (first..=last).contains(&d.night()) {
+            detections.push(d);
+        }
+    }
+    Ok(detections)
+}
+
+async fn itf_observations(
+    db: &mongodb::Database,
+    rows: &[i64],
+) -> Result<HashMap<i64, ItfObservation>, mongodb::error::Error> {
+    let mut found = HashMap::new();
+    if rows.is_empty() {
+        return Ok(found);
+    }
+    let mut cursor = db
+        .collection::<Document>(ITF_COLLECTION)
+        .find(doc! { "_id": { "$in": rows } })
+        .projection(itf_projection())
+        .await?;
+    while let Some(doc) = cursor.next().await {
+        if let Some(o) = itf_observation(&doc?) {
+            found.insert(o.id, o);
+        }
+    }
+    Ok(found)
 }
 
 const REPEAT_ARCSEC: f64 = 2.0;
@@ -911,9 +993,11 @@ async fn keep_reproduced(
         return Ok(plan);
     }
     let found = member_detections(db, &plan.members, run, stored).await?;
+    let itf_detections: Vec<Detection> = plan.itf.iter().map(ItfObservation::detection).collect();
     let observations: Vec<Observation> = found
         .iter()
         .flatten()
+        .chain(&itf_detections)
         .map(|d| Observation {
             jd: d.jd,
             ra: d.ra,
@@ -946,8 +1030,14 @@ async fn keep_reproduced(
                     dropped.push(member.clone());
                 }
             }
-            let summary = summarise(&members, &epochs);
-            Some((members, epochs, dropped, summary, fit))
+            let itf: Vec<ItfObservation> = plan
+                .itf
+                .iter()
+                .filter(|_| verdicts.next().unwrap_or(true))
+                .cloned()
+                .collect();
+            let summary = summarise(&observed(&members, &epochs, &itf));
+            Some((members, epochs, itf, dropped, summary, fit))
         })
         .max_by(
             |(.., (n_a, nights_a, ..), fit_a), (.., (n_b, nights_b, ..), fit_b)| {
@@ -959,6 +1049,7 @@ async fn keep_reproduced(
     let Some((
         members,
         epochs,
+        itf,
         dropped,
         (n_detections, n_nights, arc_days, first_jd, last_jd),
         fit,
@@ -969,6 +1060,7 @@ async fn keep_reproduced(
     Ok(UpsertPlan {
         members,
         epochs,
+        itf,
         n_detections,
         n_nights,
         arc_days,
@@ -1002,9 +1094,11 @@ pub async fn hold_to_precision(
         return Ok(Some(plan));
     };
     let found = member_detections(db, &plan.members, run, stored).await?;
+    let itf_detections: Vec<Detection> = plan.itf.iter().map(ItfObservation::detection).collect();
     let observations: Vec<Observation> = found
         .iter()
         .flatten()
+        .chain(&itf_detections)
         .map(|d| Observation {
             jd: d.jd,
             ra: d.ra,
@@ -1029,10 +1123,18 @@ pub async fn hold_to_precision(
             dropped.push(member.clone());
         }
     }
-    let (n_detections, n_nights, arc_days, first_jd, last_jd) = summarise(&members, &epochs);
+    let itf: Vec<ItfObservation> = plan
+        .itf
+        .iter()
+        .filter(|_| verdicts.next().unwrap_or(true))
+        .cloned()
+        .collect();
+    let (n_detections, n_nights, arc_days, first_jd, last_jd) =
+        summarise(&observed(&members, &epochs, &itf));
     Ok(Some(UpsertPlan {
         members,
         epochs,
+        itf,
         n_detections,
         n_nights,
         arc_days,
@@ -1113,7 +1215,8 @@ pub async fn with_mag_spread(
         return Ok(plan);
     };
     let found = member_detections(db, &plan.members, run, stored).await?;
-    let detections: Vec<&Detection> = found.iter().flatten().collect();
+    let itf_detections: Vec<Detection> = plan.itf.iter().map(ItfObservation::detection).collect();
+    let detections: Vec<&Detection> = found.iter().flatten().chain(&itf_detections).collect();
     let state = State {
         pos: orbit.pos,
         vel: orbit.vel,
@@ -1335,8 +1438,9 @@ pub async fn persist_comets(
     .await
 }
 
+/// Also holds a track drawing on the ITF, whose tracklets can join an alert's by chance.
 pub fn fails_two_night_rule(plan: &UpsertPlan, kind: Option<&str>) -> bool {
-    plan.n_nights == 2
+    (plan.n_nights == 2 || !plan.itf.is_empty())
         && plan.designation.is_none()
         && kind != Some(FAST_KIND)
         && (plan.rms_ratio().unwrap_or(0.0) > MAX_TWO_NIGHT_RMS_RATIO
@@ -1447,7 +1551,9 @@ async fn persist(
             );
             continue;
         }
-        let Some(keys) = found
+        let (from_itf, alerts): (Vec<&Detection>, Vec<&Detection>) =
+            found.iter().copied().partition(|d| itf_row(d.id).is_some());
+        let Some(keys) = alerts
             .iter()
             .map(|d| member_of(d))
             .collect::<Option<Vec<Member>>>()
@@ -1458,7 +1564,19 @@ async fn persist(
             );
             continue;
         };
-        let jds: Vec<f64> = found.iter().map(|d| d.jd).collect();
+        if !from_itf.is_empty() && keys.len() < MIN_ALERTS_WITH_ITF {
+            continue;
+        }
+        let rows: Vec<i64> = from_itf.iter().filter_map(|d| itf_row(d.id)).collect();
+        let itf: Vec<ItfObservation> = match itf_observations(db, &rows).await {
+            Ok(mut by_row) => rows.iter().filter_map(|row| by_row.remove(row)).collect(),
+            Err(e) => {
+                error!("could not read the ITF rows of one of the {}: {}", what, e);
+                report.failed += 1;
+                continue;
+            }
+        };
+        let jds: Vec<f64> = alerts.iter().map(|d| d.jd).collect();
         // A track of a known object records the designation, which is what tells
         // a consumer this is a recovery rather than a discovery candidate. The
         // survey's own label comes first, then the catalog match.
@@ -1468,18 +1586,28 @@ async fn persist(
             .map(|l| crate::utils::mpcorb::normalize_ztf_ssnamenr(l).unwrap_or_else(|| l.clone()))
             .or_else(|| known.get(i).cloned().flatten());
         let near_planet = planets.get(i).copied().flatten().map(str::to_string);
-        let plan =
-            match plan_upsert(db, &keys, &jds, designation, near_planet, Some(fit), orbit).await {
-                Ok(plan) => match kind {
-                    Some(kind) => plan.with_kind(kind),
-                    None => plan,
-                },
-                Err(e) => {
-                    error!("could not resolve one of the {}: {}", what, e);
-                    report.failed += 1;
-                    continue;
-                }
-            };
+        let plan = match plan_upsert(
+            db,
+            &keys,
+            &jds,
+            &itf,
+            designation,
+            near_planet,
+            Some(fit),
+            orbit,
+        )
+        .await
+        {
+            Ok(plan) => match kind {
+                Some(kind) => plan.with_kind(kind),
+                None => plan,
+            },
+            Err(e) => {
+                error!("could not resolve one of the {}: {}", what, e);
+                report.failed += 1;
+                continue;
+            }
+        };
         let plan = match keep_reproduced(db, plan, &by_id, stored).await {
             Ok(plan) => plan,
             Err(e) => {
@@ -1540,7 +1668,8 @@ async fn persist(
         }
         if fails_two_night_rule(&plan, kind) {
             info!(
-                "dropping an unidentified track over two nights: residual {:.1} times the astrometric precision, nightly magnitudes {:.1} apart",
+                "dropping an unidentified track {}: residual {:.1} times the astrometric precision, nightly magnitudes {:.1} apart",
+                if plan.itf.is_empty() { "over two nights" } else { "drawing on the ITF" },
                 plan.rms_ratio().unwrap_or(0.0),
                 plan.mag_spread.unwrap_or(0.0)
             );
@@ -1629,8 +1758,12 @@ pub async fn load_targets(
     }
     let claimed: HashSet<i64> = stored
         .iter()
-        .flat_map(|t| t.member_keys())
-        .map(|(survey, id)| detection_id(&survey, id))
+        .flat_map(|t| {
+            t.member_keys()
+                .into_iter()
+                .map(|(survey, id)| detection_id(&survey, id))
+                .chain(t.itf.iter().map(|o| itf_detection_id(o.id)))
+        })
         .collect();
     let fitted: Vec<&StoredTrack> = stored
         .iter()
@@ -1646,8 +1779,9 @@ pub async fn load_targets(
                 .member_keys()
                 .iter()
                 .filter_map(|(survey, id)| positions.get(&detection_id(survey, *id)).copied())
+                .chain(t.itf.iter().map(ItfObservation::detection))
                 .collect();
-            (members.len() == t.members.len()).then(|| Target {
+            (members.len() == t.members.len() + t.itf.len()).then(|| Target {
                 id: t.id.clone(),
                 state: State {
                     pos: orbit.pos,
@@ -2122,6 +2256,94 @@ mod tests {
         crate::utils::tracks::release_lock(&db, &other)
             .await
             .unwrap();
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_a_track_keeps_the_itf_observations_it_draws_on() {
+        let db = crate::utils::tracks::tests::private_db("itf").await;
+        let row = |id: i64, stn: &str, jd: f64, status: &str| {
+            doc! {
+                "_id": id,
+                "trksub": "P12abcd",
+                "stn": stn,
+                "status": status,
+                "obstime": mongodb::bson::DateTime::from_millis(((jd - UNIX_EPOCH_JD) * MS_PER_DAY) as i64),
+                "ra": 10.0,
+                "dec": 10.0,
+                "mag": 21.0,
+                "band": "Pw",
+            }
+        };
+        db.collection::<Document>(ITF_COLLECTION)
+            .insert_many([
+                row(1, "F51", 2460001.95, "I"),
+                row(2, "F51", 2460001.97, "I"),
+                row(3, "F51", 2460002.95, "I"),
+                row(4, "I41", 2460001.90, "I"),
+                row(5, "F51", 2460001.96, "P"),
+                row(6, "F51", 2460010.00, "I"),
+                row(7, "C51", 2460001.92, "I"),
+            ])
+            .await
+            .unwrap();
+        let itf = load_itf(&db, 2460000, 2460002).await.unwrap();
+        let mut rows: Vec<i64> = itf.iter().filter_map(|d| itf_row(d.id)).collect();
+        rows.sort_unstable();
+        assert_eq!(rows, vec![1, 2, 3]);
+
+        let ztf = fresh_detections(3);
+        let pair = [
+            ztf[0],
+            Detection {
+                jd: ztf[0].jd + 0.02,
+                ..ztf[1]
+            },
+        ];
+        let detections: Vec<Detection> =
+            pair.iter().chain(&itf).chain(&ztf[2..]).copied().collect();
+        let candidate = |members: Vec<i64>| Candidate {
+            members,
+            fit: (BoundFit::Ungated, None),
+            orbit: None,
+        };
+        let with_itf =
+            |alerts: &[Detection]| candidate(alerts.iter().chain(&itf).map(|d| d.id).collect());
+        let (labels, stored, stop) = (HashMap::new(), HashMap::new(), Stop::new());
+        let store = |candidate: Candidate| {
+            persist(
+                &db,
+                "tracks",
+                None,
+                std::iter::once(candidate),
+                &detections,
+                &labels,
+                &[],
+                &[],
+                false,
+                &stored,
+                (2, 2),
+                &stop,
+            )
+        };
+
+        let lone = store(with_itf(&ztf[2..])).await;
+        assert_eq!(lone.stored, 0, "one alert beside the ITF is not stored");
+        let report = store(with_itf(&pair)).await;
+        assert_eq!(report.stored, 1);
+        let track = db
+            .collection::<StoredTrack>(TRACKS_COLLECTION)
+            .find_one(doc! {})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(track.members, vec![pair[0].id, pair[1].id]);
+        assert_eq!(
+            track.itf.iter().map(|o| o.id).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(track.itf[0].trksub.as_deref(), Some("P12abcd"));
+        assert_eq!((track.n_detections, track.n_nights), (5, 3));
         db.drop().await.unwrap();
     }
 }

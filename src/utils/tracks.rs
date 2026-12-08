@@ -25,6 +25,9 @@ use std::collections::{HashMap, HashSet};
 /// detection would take over the stored track's identity.
 pub const SHARED_FOR_IDENTITY: usize = 2;
 
+/// A track drawing on the ITF still rests on a tracklet of a survey's alerts.
+pub const MIN_ALERTS_WITH_ITF: usize = 2;
+
 /// How well a bound orbit reproduces a track.
 ///
 /// Fits stay bound unless `max_vinf_km_s` is set, so a hyperbolic object cannot
@@ -170,6 +173,54 @@ pub struct StoredTrack {
     pub orbit: Option<StoredOrbit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neo_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub itf: Vec<ItfObservation>,
+}
+
+/// Kept beside a track's members, since no alert carries it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ItfObservation {
+    /// `_id` in `mpc_obs_sbn`.
+    pub id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trksub: Option<String>,
+    pub stn: String,
+    pub jd: f64,
+    pub ra: f64,
+    pub dec: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mag: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<String>,
+}
+
+impl ItfObservation {
+    pub fn site(&self) -> Option<Site> {
+        Site::from_mpc_code(&self.stn)
+    }
+
+    pub fn detection(&self) -> Detection {
+        Detection {
+            id: itf_detection_id(self.id),
+            jd: self.jd,
+            ra: self.ra,
+            dec: self.dec,
+            mag: self.mag,
+            mag_err: None,
+            band: self.band.as_deref().and_then(band_letter),
+            site: self.site(),
+        }
+    }
+}
+
+/// ADES puts a survey's system before its filter (`Pw`, `Sg`, `Ao`) but a standard
+/// system after it (`Vj`, `Rc`).
+fn band_letter(band: &str) -> Option<char> {
+    let mut letters = band.chars();
+    match (letters.next(), letters.next()) {
+        (Some('P' | 'S' | 'A' | 'L'), Some(filter)) => Some(filter),
+        (first, _) => first,
+    }
 }
 
 impl StoredTrack {
@@ -251,16 +302,23 @@ pub enum Identity {
 }
 
 /// Which stored track, if any, an incoming set of detections belongs to.
-pub fn identify(members: &[Member], stored: &[StoredTrack]) -> Identity {
+pub fn identify(members: &[Member], itf: &[i64], stored: &[StoredTrack]) -> Identity {
     let incoming: HashSet<&Member> = members.iter().collect();
+    let incoming_itf: HashSet<&i64> = itf.iter().collect();
     let mut matched: Vec<String> = stored
         .iter()
         .filter(|s| {
-            s.member_keys()
+            let shared = s
+                .member_keys()
                 .iter()
                 .filter(|m| incoming.contains(m))
-                .count()
-                >= SHARED_FOR_IDENTITY
+                .count();
+            let shared_itf = s
+                .itf
+                .iter()
+                .filter(|o| incoming_itf.contains(&o.id))
+                .count();
+            shared + shared_itf >= SHARED_FOR_IDENTITY
         })
         .map(|s| s.id.clone())
         .collect();
@@ -302,6 +360,7 @@ pub fn format_id(n: u64) -> String {
     format!("BT~{}", String::from_utf8_lossy(&tail))
 }
 
+const ITF_IDS: i64 = 50_999_000_000_000_000;
 const WINTER_IDS: i64 = 51_000_000_000_000_000;
 const DECAM_IDS: i64 = 52_000_000_000_000_000;
 const LSST_IDS: i64 = 53_000_000_000_000_000;
@@ -316,6 +375,14 @@ pub fn detection_id(survey: &Survey, alert_id: i64) -> i64 {
         Survey::Decam => alert_id.wrapping_neg(),
         _ => alert_id,
     }
+}
+
+pub fn itf_detection_id(row: i64) -> i64 {
+    ITF_IDS + row
+}
+
+pub fn itf_row(id: i64) -> Option<i64> {
+    (ITF_IDS..WINTER_IDS).contains(&id).then_some(id - ITF_IDS)
 }
 
 pub fn site_survey(site: Option<&Site>) -> Option<Survey> {
@@ -372,20 +439,32 @@ pub fn survey_site(survey: &Survey) -> Option<Site> {
     }
 }
 
-pub fn expected_rms_arcsec(members: &[Member]) -> Option<f64> {
-    if members.is_empty() {
+pub fn expected_rms_arcsec(members: &[Member], itf: &[ItfObservation]) -> Option<f64> {
+    let sites: Vec<Option<Site>> = members
+        .iter()
+        .map(|(survey, _)| survey_site(survey))
+        .chain(itf.iter().map(ItfObservation::site))
+        .collect();
+    if sites.is_empty() {
         return None;
     }
-    let sum: f64 = members
+    let sum: f64 = sites
         .iter()
-        .map(|(survey, _)| {
-            survey_site(survey)
-                .unwrap_or(ZTF)
-                .astrometric_sigma_arcsec
-                .powi(2)
-        })
+        .map(|site| site.unwrap_or(ZTF).astrometric_sigma_arcsec.powi(2))
         .sum();
-    Some((sum / members.len() as f64).sqrt())
+    Some((sum / sites.len() as f64).sqrt())
+}
+
+/// Where and when each of a track's observations was made.
+pub type Observed = (Option<Site>, f64);
+
+pub fn observed(members: &[Member], epochs: &[f64], itf: &[ItfObservation]) -> Vec<Observed> {
+    members
+        .iter()
+        .zip(epochs)
+        .map(|((survey, _), &jd)| (survey_site(survey), jd))
+        .chain(itf.iter().map(|o| (o.site(), o.jd)))
+        .collect()
 }
 
 /// Flag for a track whose detections cannot pin an orbit down.
@@ -406,14 +485,10 @@ const LONG_GAP_DAYS: f64 = 30.0;
 const LONG_GAP_MAX_RMS_RATIO: f64 = 5.0;
 const LONE_NIGHT_GAP_DAYS: f64 = 90.0;
 
-fn night_of_member((survey, _): &Member, jd: f64) -> i64 {
-    night_at(jd, survey_site(survey).as_ref())
-}
-
-pub fn constrained(members: &[Member], jds: &[f64]) -> bool {
+pub fn constrained(observed: &[Observed]) -> bool {
     let mut per_night: HashMap<i64, usize> = HashMap::new();
-    for (member, &jd) in members.iter().zip(jds) {
-        *per_night.entry(night_of_member(member, jd)).or_default() += 1;
+    for (site, jd) in observed {
+        *per_night.entry(night_at(*jd, site.as_ref())).or_default() += 1;
     }
     let pairs = per_night.values().filter(|&&n| n >= 2).count();
     per_night.len() >= 4 || (per_night.len() >= 3 && pairs >= 2)
@@ -425,11 +500,10 @@ fn longest_gap(jds: &[f64]) -> f64 {
     sorted.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max)
 }
 
-fn lone_night_across_gap(members: &[Member], jds: &[f64]) -> bool {
-    let mut nights: Vec<(f64, i64)> = members
+fn lone_night_across_gap(observed: &[Observed]) -> bool {
+    let mut nights: Vec<(f64, i64)> = observed
         .iter()
-        .zip(jds)
-        .map(|(member, &jd)| (jd, night_of_member(member, jd)))
+        .map(|(site, jd)| (*jd, night_at(*jd, site.as_ref())))
         .collect();
     nights.sort_by(|a, b| a.0.total_cmp(&b.0));
     let distinct = |side: &[(f64, i64)]| side.iter().map(|n| n.1).collect::<HashSet<_>>().len();
@@ -440,21 +514,21 @@ fn lone_night_across_gap(members: &[Member], jds: &[f64]) -> bool {
 }
 
 pub fn track_flags(
-    members: &[Member],
-    jds: &[f64],
+    observed: &[Observed],
     rms_ratio: Option<f64>,
     mag_spread: Option<f64>,
 ) -> Vec<String> {
+    let jds: Vec<f64> = observed.iter().map(|(_, jd)| *jd).collect();
     let mut flags = Vec::new();
-    if !constrained(members, jds) {
+    if !constrained(observed) {
         flags.push(TO_CONFIRM.to_string());
     }
     if mag_spread.is_some_and(|s| s > FLAGGED_MAG_SPREAD) {
         flags.push(PHOTOMETRY.to_string());
     }
     let loose =
-        rms_ratio.is_some_and(|r| r > LONG_GAP_MAX_RMS_RATIO) && longest_gap(jds) > LONG_GAP_DAYS;
-    if loose || lone_night_across_gap(members, jds) {
+        rms_ratio.is_some_and(|r| r > LONG_GAP_MAX_RMS_RATIO) && longest_gap(&jds) > LONG_GAP_DAYS;
+    if loose || lone_night_across_gap(observed) {
         flags.push(LONG_GAP.to_string());
     }
     flags
@@ -472,16 +546,15 @@ pub fn alerts_by_survey(members: &[Member]) -> HashMap<Survey, Vec<i64>> {
 ///
 /// `nights` counts distinct local nights, so a pair split either side of
 /// midnight UTC is still one night.
-pub fn summarise(members: &[Member], jds: &[f64]) -> (i32, i32, f64, f64, f64) {
-    let nights: HashSet<i64> = members
+pub fn summarise(observed: &[Observed]) -> (i32, i32, f64, f64, f64) {
+    let nights: HashSet<i64> = observed
         .iter()
-        .zip(jds)
-        .map(|((survey, _), &jd)| night_at(jd, survey_site(survey).as_ref()))
+        .map(|(site, jd)| night_at(*jd, site.as_ref()))
         .collect();
-    let first = jds.iter().cloned().fold(f64::MAX, f64::min);
-    let last = jds.iter().cloned().fold(f64::MIN, f64::max);
+    let first = observed.iter().map(|o| o.1).fold(f64::MAX, f64::min);
+    let last = observed.iter().map(|o| o.1).fold(f64::MIN, f64::max);
     (
-        members.len() as i32,
+        observed.len() as i32,
         nights.len() as i32,
         last - first,
         first,
@@ -615,14 +688,19 @@ pub async fn lock_is_held(db: &mongodb::Database) -> Result<bool, mongodb::error
 async fn overlapping(
     db: &mongodb::Database,
     members: &[Member],
+    itf: &[i64],
 ) -> Result<Vec<StoredTrack>, mongodb::error::Error> {
     let ids: Vec<i64> = members
         .iter()
         .flat_map(|(survey, id)| [*id, legacy_member_id(survey, *id)])
         .collect();
+    let mut filter = doc! { "members": { "$in": ids } };
+    if !itf.is_empty() {
+        filter = doc! { "$or": [filter, { "itf.id": { "$in": itf } }] };
+    }
     let mut cursor = db
         .collection::<StoredTrack>(TRACKS_COLLECTION)
-        .find(doc! { "members": { "$in": ids } })
+        .find(filter)
         .await?;
     let mut out = Vec::new();
     while cursor.advance().await? {
@@ -643,6 +721,7 @@ pub struct UpsertPlan {
     pub id: Option<String>,
     pub members: Vec<Member>,
     pub epochs: Vec<f64>,
+    pub itf: Vec<ItfObservation>,
     pub n_detections: i32,
     pub n_nights: i32,
     pub arc_days: f64,
@@ -678,12 +757,14 @@ impl UpsertPlan {
     /// Dropping detections another track owns can leave too little behind, and a
     /// remnant stored as a track is worse than no track at all.
     pub fn meets(&self, min_detections: usize, min_nights: usize) -> bool {
-        self.n_detections as usize >= min_detections && self.n_nights as usize >= min_nights
+        self.n_detections as usize >= min_detections
+            && self.n_nights as usize >= min_nights
+            && (self.itf.is_empty() || self.members.len() >= MIN_ALERTS_WITH_ITF)
     }
 
     pub fn rms_ratio(&self) -> Option<f64> {
         self.bound_fit_residual_arcsec
-            .zip(expected_rms_arcsec(&self.members))
+            .zip(expected_rms_arcsec(&self.members, &self.itf))
             .map(|(rms, expected)| rms / expected)
     }
 
@@ -726,8 +807,13 @@ impl UpsertPlan {
         } else {
             format!(", {} detection(s) off its orbit", self.dropped.len())
         };
+        let itf = if self.itf.is_empty() {
+            String::new()
+        } else {
+            format!(" ({} from the ITF)", self.itf.len())
+        };
         format!(
-            "{what}: {} detections over {} nights, {:.2} d arc{contested}{dropped}",
+            "{what}: {} detections{itf} over {} nights, {:.2} d arc{contested}{dropped}",
             self.n_detections, self.n_nights, self.arc_days
         )
     }
@@ -740,6 +826,7 @@ impl From<StoredTrack> for UpsertPlan {
             id: Some(track.id),
             members,
             epochs: track.epochs,
+            itf: track.itf,
             n_detections: track.n_detections,
             n_nights: track.n_nights,
             arc_days: track.arc_days,
@@ -783,17 +870,20 @@ fn fit_detections(t: &StoredTrack) -> i32 {
 /// `members` and `jds` are parallel and need not be sorted. A merge takes the
 /// union of every absorbed track's detections, so no epoch is lost when two
 /// partial tracks turn out to be one object.
+#[allow(clippy::too_many_arguments)]
 pub async fn plan_upsert(
     db: &mongodb::Database,
     members: &[Member],
     jds: &[f64],
+    itf: &[ItfObservation],
     designation: Option<String>,
     near_planet: Option<String>,
     bound_fit: Option<(BoundFit, Option<f64>)>,
     orbit: Option<StoredOrbit>,
 ) -> Result<UpsertPlan, mongodb::error::Error> {
-    let existing = overlapping(db, members).await?;
-    let identity = identify(members, &existing);
+    let rows: Vec<i64> = itf.iter().map(|o| o.id).collect();
+    let existing = overlapping(db, members, &rows).await?;
+    let identity = identify(members, &rows, &existing);
     let (id, superseded): (Option<String>, Vec<String>) = match &identity {
         Identity::New => (None, Vec::new()),
         Identity::Extends(id) => (Some(id.clone()), Vec::new()),
@@ -821,8 +911,10 @@ pub async fn plan_upsert(
             .and_then(|t| t.neo_score)
     });
     let mut owned_elsewhere: HashSet<Member> = HashSet::new();
+    let mut itf_elsewhere: HashSet<i64> = HashSet::new();
     for t in existing.iter().filter(|t| !absorbed.contains(&&t.id)) {
         owned_elsewhere.extend(t.member_keys());
+        itf_elsewhere.extend(t.itf.iter().map(|o| o.id));
     }
 
     // Epochs carried per member so an extension keeps the nights and the span
@@ -833,9 +925,18 @@ pub async fn plan_upsert(
         .filter(|(m, _)| !owned_elsewhere.contains(*m))
         .map(|(m, j)| (m.clone(), *j))
         .collect();
+    let mut by_row: std::collections::BTreeMap<i64, ItfObservation> = itf
+        .iter()
+        .filter(|o| !itf_elsewhere.contains(&o.id))
+        .map(|o| (o.id, o.clone()))
+        .collect();
+    let contested_itf = itf.len() - by_row.len();
     for t in existing.iter().filter(|t| absorbed.contains(&&t.id)) {
         for (m, j) in t.member_keys().into_iter().zip(t.epochs.iter()) {
             by_candid.entry(m).or_insert(*j);
+        }
+        for o in &t.itf {
+            by_row.entry(o.id).or_insert_with(|| o.clone());
         }
     }
     let mut contested: Vec<Member> = members
@@ -853,8 +954,8 @@ pub async fn plan_upsert(
     // would overwrite each other's verdict every night.
     //
     // Counted over this run's own detections, not ones another track keeps.
-    let incoming_fit =
-        bound_fit.map(|(fit, r)| (fit, r, (members.len() - contested.len()) as i32, orbit));
+    let fit_on = members.len() + itf.len() - contested.len() - contested_itf;
+    let incoming_fit = bound_fit.map(|(fit, r)| (fit, r, fit_on as i32, orbit));
     let stored_fits: Vec<_> = existing
         .iter()
         .filter(|t| absorbed.contains(&&t.id))
@@ -880,7 +981,9 @@ pub async fn plan_upsert(
 
     let all: Vec<Member> = by_candid.keys().cloned().collect();
     let epochs: Vec<f64> = by_candid.values().copied().collect();
-    let (n_detections, n_nights, arc_days, first_jd, last_jd) = summarise(&all, &epochs);
+    let itf: Vec<ItfObservation> = by_row.into_values().collect();
+    let (n_detections, n_nights, arc_days, first_jd, last_jd) =
+        summarise(&observed(&all, &epochs, &itf));
     let bound_fit_residual_arcsec = bound_fit.and_then(|(_, r, _, _)| r);
     let bound_fit_detections = bound_fit.map(|(_, _, n, _)| n);
     let orbit = bound_fit.and_then(|(_, _, _, o)| o);
@@ -892,6 +995,7 @@ pub async fn plan_upsert(
             .filter(|t| {
                 t.member_keys() == all
                     && t.epochs == epochs
+                    && t.itf == itf
                     && t.designation == designation
                     && t.near_planet == near_planet
                     && t.bound_fit == bound_fit
@@ -909,6 +1013,7 @@ pub async fn plan_upsert(
         id,
         members: all,
         epochs,
+        itf,
         n_detections,
         n_nights,
         arc_days,
@@ -942,8 +1047,12 @@ pub async fn commit_upsert(
         Some(id) => id,
         None => format_id(next_sequence(db).await?),
     };
-    let expected_rms_arcsec = expected_rms_arcsec(&plan.members);
-    let flags = track_flags(&plan.members, &plan.epochs, rms_ratio, plan.mag_spread);
+    let expected_rms_arcsec = expected_rms_arcsec(&plan.members, &plan.itf);
+    let flags = track_flags(
+        &observed(&plan.members, &plan.epochs, &plan.itf),
+        rms_ratio,
+        plan.mag_spread,
+    );
     let (member_surveys, members): (Vec<Survey>, Vec<i64>) = plan.members.into_iter().unzip();
     let stored = StoredTrack {
         id: id.clone(),
@@ -967,6 +1076,7 @@ pub async fn commit_upsert(
         near_planet: plan.near_planet,
         orbit: plan.orbit,
         neo_score: plan.neo_score,
+        itf: plan.itf,
         updated_at: plan
             .unchanged_since
             .unwrap_or_else(|| chrono::Utc::now().timestamp_millis() as f64 / 1000.0),
@@ -1139,9 +1249,10 @@ pub fn restrict_to(track: &StoredTrack, keep: &HashSet<Member>) -> Option<Stored
     if kept.is_empty() {
         return None;
     }
-    let (n_detections, n_nights, arc_days, first_jd, last_jd) = summarise(&kept, &epochs);
+    let observations = observed(&kept, &epochs, &track.itf);
+    let (n_detections, n_nights, arc_days, first_jd, last_jd) = summarise(&observations);
     let orbit = track.orbit.filter(|_| kept.len() == track.members.len());
-    let flags = track_flags(&kept, &epochs, track.rms_ratio, track.mag_spread);
+    let flags = track_flags(&observations, track.rms_ratio, track.mag_spread);
     let (member_surveys, members): (Vec<Survey>, Vec<i64>) = kept.into_iter().unzip();
     Some(StoredTrack {
         orbit,
@@ -1313,6 +1424,7 @@ pub(crate) mod tests {
             updated_at: 0.0,
             orbit: None,
             neo_score: None,
+            itf: Vec::new(),
         }
     }
 
@@ -1328,17 +1440,17 @@ pub(crate) mod tests {
         };
         let (m, j) = nights(&[1, 1, 1]);
         assert_eq!(
-            track_flags(&m, &j, None, None),
+            track_flags(&observed(&m, &j, &[]), None, None),
             vec![TO_CONFIRM.to_string()]
         );
         let (m, j) = nights(&[2, 1, 1]);
-        assert!(!constrained(&m, &j));
+        assert!(!constrained(&observed(&m, &j, &[])));
         let (m, j) = nights(&[2, 2]);
-        assert!(!constrained(&m, &j));
+        assert!(!constrained(&observed(&m, &j, &[])));
         let (m, j) = nights(&[2, 2, 1]);
-        assert!(constrained(&m, &j));
+        assert!(constrained(&observed(&m, &j, &[])));
         let (m, j) = nights(&[1, 1, 1, 1]);
-        assert!(track_flags(&m, &j, None, None).is_empty());
+        assert!(track_flags(&observed(&m, &j, &[]), None, None).is_empty());
     }
 
     #[test]
@@ -1348,9 +1460,9 @@ pub(crate) mod tests {
             2460000.0, 2460000.02, 2460001.0, 2460001.02, 2460365.0, 2460365.02, 2460366.0,
             2460366.02,
         ];
-        assert!(track_flags(&members, &jds, Some(1.0), Some(0.5)).is_empty());
+        assert!(track_flags(&observed(&members, &jds, &[]), Some(1.0), Some(0.5)).is_empty());
         assert_eq!(
-            track_flags(&members, &jds, Some(8.0), Some(4.0)),
+            track_flags(&observed(&members, &jds, &[]), Some(8.0), Some(4.0)),
             vec![PHOTOMETRY.to_string(), LONG_GAP.to_string()]
         );
         let jds = [
@@ -1358,7 +1470,7 @@ pub(crate) mod tests {
             2460367.02,
         ];
         assert_eq!(
-            track_flags(&members, &jds, Some(1.0), Some(0.5)),
+            track_flags(&observed(&members, &jds, &[]), Some(1.0), Some(0.5)),
             vec![LONG_GAP.to_string()]
         );
     }
@@ -1370,7 +1482,10 @@ pub(crate) mod tests {
         let db = vec![stored("BT000001", &[10, 11, 12])];
         // The next night adds two detections and re-links the same object.
         let grown = ztf(&[10, 11, 12, 13, 14]);
-        assert_eq!(identify(&grown, &db), Identity::Extends("BT000001".into()));
+        assert_eq!(
+            identify(&grown, &[], &db),
+            Identity::Extends("BT000001".into())
+        );
     }
 
     /// Losing detections must not rename it either: a tighter cut can drop an
@@ -1379,7 +1494,7 @@ pub(crate) mod tests {
     fn test_a_shrinking_track_keeps_its_id() {
         let db = vec![stored("BT000001", &[10, 11, 12, 13])];
         assert_eq!(
-            identify(&ztf(&[11, 12]), &db),
+            identify(&ztf(&[11, 12]), &[], &db),
             Identity::Extends("BT000001".into())
         );
     }
@@ -1389,13 +1504,13 @@ pub(crate) mod tests {
     #[test]
     fn test_one_shared_detection_is_not_the_same_track() {
         let db = vec![stored("BT000001", &[10, 11, 12])];
-        assert_eq!(identify(&ztf(&[12, 90, 91]), &db), Identity::New);
+        assert_eq!(identify(&ztf(&[12, 90, 91]), &[], &db), Identity::New);
     }
 
     #[test]
     fn test_an_unrelated_track_is_new() {
         let db = vec![stored("BT000001", &[10, 11, 12])];
-        assert_eq!(identify(&ztf(&[90, 91, 92]), &db), Identity::New);
+        assert_eq!(identify(&ztf(&[90, 91, 92]), &[], &db), Identity::New);
     }
 
     /// One object's detections can be stored as two tracks before enough nights
@@ -1404,7 +1519,7 @@ pub(crate) mod tests {
     fn test_bridging_two_stored_tracks_merges_them() {
         let db = vec![stored("BT000002", &[10, 11]), stored("BT000005", &[20, 21])];
         let joined = ztf(&[10, 11, 20, 21]);
-        match identify(&joined, &db) {
+        match identify(&joined, &[], &db) {
             Identity::Merges(ids) => assert_eq!(ids, vec!["BT000002", "BT000005"]),
             other => panic!("expected a merge, got {other:?}"),
         }
@@ -1419,8 +1534,11 @@ pub(crate) mod tests {
     /// Two epochs a few hours apart either side of midnight UTC are one night.
     #[test]
     fn test_nights_are_counted_locally() {
-        let (n_det, nights, arc, ..) =
-            summarise(&ztf(&[1, 2, 3]), &[2460000.9, 2460001.05, 2460002.9]);
+        let (n_det, nights, arc, ..) = summarise(&observed(
+            &ztf(&[1, 2, 3]),
+            &[2460000.9, 2460001.05, 2460002.9],
+            &[],
+        ));
         assert_eq!(n_det, 3);
         assert_eq!(nights, 2, "the first two epochs are one night");
         assert!((arc - 2.0).abs() < 1e-9, "arc {arc}");
@@ -1449,6 +1567,7 @@ pub(crate) mod tests {
             id: None,
             members: ztf(&[10]),
             epochs: vec![2460000.0],
+            itf: Vec::new(),
             n_detections: 1,
             n_nights: 1,
             arc_days: 0.0,
@@ -1483,6 +1602,27 @@ pub(crate) mod tests {
             "a dry run should say why it shrank: {}",
             plan.describe()
         );
+        let beside_itf = UpsertPlan {
+            itf: vec![itf(1, 2460001.95)],
+            ..plan
+        };
+        assert!(
+            !beside_itf.meets(1, 1),
+            "one alert is no tracklet of its own"
+        );
+        let loose = UpsertPlan {
+            n_nights: 3,
+            mag_spread: Some(1.6),
+            ..beside_itf
+        };
+        assert!(crate::utils::discovery::fails_two_night_rule(&loose, None));
+        assert!(!crate::utils::discovery::fails_two_night_rule(
+            &UpsertPlan {
+                itf: Vec::new(),
+                ..loose
+            },
+            None
+        ));
     }
 
     /// A run that re-links only part of a track must not shrink its night count:
@@ -1502,7 +1642,7 @@ pub(crate) mod tests {
         }
         let all: Vec<i64> = merged.keys().copied().collect();
         let epochs: Vec<f64> = merged.values().copied().collect();
-        let (n_det, nights, ..) = summarise(&ztf(&all), &epochs);
+        let (n_det, nights, ..) = summarise(&observed(&ztf(&all), &epochs, &[]));
         assert_eq!(n_det, 4, "the stored detection this run missed was dropped");
         assert_eq!(nights, 4, "a night the run did not see was dropped");
     }
@@ -1541,6 +1681,66 @@ pub(crate) mod tests {
         t.first_jd = 2461293.8666435;
         let carried = AlertTrack::from(&t);
         assert_eq!(carried.first_jd, 2461293.8666435);
+    }
+
+    fn itf(id: i64, jd: f64) -> ItfObservation {
+        ItfObservation {
+            id,
+            trksub: Some("P12abcd".to_string()),
+            stn: "F51".to_string(),
+            jd,
+            ra: 10.0,
+            dec: 5.0,
+            mag: Some(21.0),
+            band: Some("Pw".to_string()),
+        }
+    }
+
+    #[test]
+    fn test_an_itf_observation_keeps_its_site_and_band() {
+        let d = itf(643_018_753, 2460001.95).detection();
+        assert_eq!(itf_row(d.id), Some(643_018_753));
+        assert_eq!(d.site.map(|s| s.mpc_code), Some("F51"));
+        assert_eq!(d.band, Some('w'));
+        assert_eq!(band_letter("G"), Some('G'));
+        assert_eq!(band_letter("r"), Some('r'));
+        assert_eq!(band_letter("Ao"), Some('o'));
+        assert_eq!(band_letter("Vj"), Some('V'));
+        assert_eq!(itf_row(2_943_497_171_515_015_010), None);
+        assert_eq!(itf_row(detection_id(&Survey::Decam, 7)), None);
+    }
+
+    #[test]
+    fn test_itf_nights_count_toward_the_track() {
+        let observations = observed(
+            &ztf(&[1, 2]),
+            &[2460000.80, 2460000.82],
+            &[itf(1, 2460001.95), itf(2, 2460001.97), itf(3, 2460002.95)],
+        );
+        let (n_det, nights, ..) = summarise(&observations);
+        assert_eq!((n_det, nights), (5, 3));
+        assert!(constrained(&observations));
+        assert!(!constrained(&observed(
+            &ztf(&[1, 2]),
+            &[2460000.80, 2460000.82],
+            &[]
+        )));
+    }
+
+    #[test]
+    fn test_shared_itf_observations_identify_a_track() {
+        let mut held = stored("BT000001", &[10, 11, 12]);
+        held.itf = vec![itf(1, 2460001.95), itf(2, 2460001.97)];
+        let db = vec![held];
+        assert_eq!(
+            identify(&ztf(&[90, 91]), &[1, 2], &db),
+            Identity::Extends("BT000001".into())
+        );
+        assert_eq!(identify(&ztf(&[90, 91]), &[1], &db), Identity::New);
+        assert_eq!(
+            identify(&ztf(&[10, 91]), &[1], &db),
+            Identity::Extends("BT000001".into())
+        );
     }
 
     fn orbit_at(e: f64, q: f64, nu_deg: f64) -> StoredOrbit {
@@ -1640,7 +1840,7 @@ pub(crate) mod tests {
             .iter()
             .map(|m| 2460000.0 + m.rem_euclid(1000) as f64)
             .collect();
-        let plan = plan_upsert(db, &ztf(members), &jds, None, None, Some(fit), None)
+        let plan = plan_upsert(db, &ztf(members), &jds, &[], None, None, Some(fit), None)
             .await
             .unwrap();
         commit_upsert(db, plan).await.unwrap()
@@ -1885,7 +2085,7 @@ pub(crate) mod tests {
         let decam = db.collection::<Document>("DECAM_alerts");
         decam.insert_one(doc! { "_id": decam_id }).await.unwrap();
         let jds = [2460000.8, 2460001.8, 2460002.8];
-        let plan = plan_upsert(&db, &members, &jds, None, None, None, None)
+        let plan = plan_upsert(&db, &members, &jds, &[], None, None, None, None)
             .await
             .unwrap();
         let id = commit_upsert(&db, plan).await.unwrap().track.id;
