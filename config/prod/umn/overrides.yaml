@@ -58,36 +58,42 @@ crossmatch:
     2SXPS: null
     4FGL_DR4: null
     Gaia_DR4: null
+    NED_ObjectDir: null
   lsst:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
     Gaia_DR4: null
+    NED_ObjectDir: null
   decam:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
     Gaia_DR4: null
+    NED_ObjectDir: null
   winter:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
     Gaia_DR4: null
+    NED_ObjectDir: null
   askap:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
     Gaia_DR4: null
+    NED_ObjectDir: null
   roman:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
     Gaia_DR4: null
+    NED_ObjectDir: null
   fritz:
     Gaia_DR4: null
   desi:
