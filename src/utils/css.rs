@@ -12,7 +12,7 @@
 
 use crate::utils::linking::{fit_tracklet, Detection, Tracklet, TrackletConfig};
 use crate::utils::sso_geometry::Site;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -322,6 +322,8 @@ const SITES: [&str; 2] = ["G96", "703"];
 /// Kept between runs, so the overlapping windows of a rerun fetch each night once.
 const CACHE: &str = "css_cache";
 
+const UNREPORTED: [&str; 2] = ["rjct", "fail"];
+
 pub async fn load_unreported(
     first: i64,
     last: i64,
@@ -343,8 +345,7 @@ pub async fn load_unreported(
             let dir = Path::new(CACHE)
                 .join(code)
                 .join(date.format("%Y%m%d").to_string());
-            let fetched =
-                fetch_night(&client, code, date, &dir, Products::Unreported.extensions()).await?;
+            let fetched = fetch_night(&client, code, date, &dir, &UNREPORTED).await?;
             if fetched.failed > 0 {
                 return Err(format!(
                     "{code} {date}: {} files not fetched",
@@ -361,25 +362,109 @@ pub async fn load_unreported(
     Ok((detections, tracklets))
 }
 
-/// The tracklets a night's `.rjct` and `.fail` files name, and their detections.
+/// `.rjct` and `.fail` hold full 80-column observations; `.dets` only start in 2021.
+pub fn parse_unreported(
+    text: &str,
+    mpc_code: &str,
+    cfg: &TrackletConfig,
+) -> Result<CssTracklets, String> {
+    let site = Site::from_mpc_code(mpc_code)
+        .ok_or_else(|| format!("unknown MPC observatory code {mpc_code}"))?;
+    let slot = SITES
+        .iter()
+        .position(|code| *code == mpc_code)
+        .ok_or_else(|| format!("{mpc_code} is not one of CSS's survey telescopes"))?
+        as i64;
+    let cfg = TrackletConfig {
+        max_rms_arcsec: cfg.max_rms_arcsec.max(3.0 * site.astrometric_sigma_arcsec),
+        ..cfg.clone()
+    };
+    let mut groups: BTreeMap<String, Vec<Detection>> = BTreeMap::new();
+    for line in text
+        .lines()
+        .filter(|line| line.len() >= 80 && line.is_ascii())
+    {
+        let numbers = |at: std::ops::Range<usize>| -> Option<[f64; 3]> {
+            let parsed: Vec<f64> = line[at]
+                .split_whitespace()
+                .map(|s| s.parse().ok())
+                .collect::<Option<_>>()?;
+            parsed.try_into().ok()
+        };
+        let (Some([year, month, day]), Some([h, m, s]), Some([d, dm, ds]), Ok(number)) = (
+            numbers(15..32),
+            numbers(32..44),
+            numbers(44..56),
+            line[8..12].parse::<i64>(),
+        ) else {
+            continue;
+        };
+        // A blank magnitude is a position CSS predicted but did not detect.
+        let Ok(mag) = line[65..70].trim().parse::<f64>() else {
+            continue;
+        };
+        let Some(midnight) = chrono::NaiveDate::from_ymd_opt(year as i32, month as u32, day as u32)
+            .and_then(|date| date.and_hms_opt(0, 0, 0))
+        else {
+            continue;
+        };
+        let jd = midnight.and_utc().timestamp() as f64 / 86_400.0 + 2_440_587.5 + day.fract();
+        let sign = if line.as_bytes()[44] == b'-' {
+            -1.0
+        } else {
+            1.0
+        };
+        let ra = (h + m / 60.0 + s / 3600.0) * 15.0;
+        let dec = sign * (d.abs() + dm / 60.0 + ds / 3600.0);
+        if !(0.0..360.0).contains(&ra) || !(-90.0..=90.0).contains(&dec) {
+            return Err(format!("position out of range on line {line:?}"));
+        }
+        groups
+            .entry(format!("{}{}", &line[..7], &line[8..12]))
+            .or_default()
+            .push(Detection {
+                id: detection_id(number + 10_000 * slot, jd),
+                jd,
+                ra,
+                dec,
+                mag: Some(mag).filter(|m| *m > 0.0 && *m < 40.0),
+                mag_err: None,
+                band: Some('G'),
+                site: Some(site),
+            });
+    }
+    let detections = groups.values().flatten().copied().collect();
+    let tracklets = groups
+        .into_values()
+        .filter_map(|mut members| {
+            members.sort_by(|a, b| a.jd.total_cmp(&b.jd));
+            fit_tracklet(&members, &cfg)
+        })
+        .collect();
+    Ok(CssTracklets {
+        mpc_code: mpc_code.to_string(),
+        site,
+        tracklets,
+        detections,
+    })
+}
+
+/// The tracklets a night's `.rjct` and `.fail` files hold, and their detections.
 fn read_night(dir: &Path, code: &str) -> Result<(Vec<Detection>, Vec<Tracklet>), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("reading {}: {e}", dir.display()))?;
     let (mut detections, mut tracklets) = (Vec::new(), Vec::new());
     for path in entries.flatten().map(|entry| entry.path()) {
-        if path.extension().and_then(|e| e.to_str()) != Some(Products::Unreported.tracklet_file()) {
+        if !path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| UNREPORTED.contains(&e))
+        {
             continue;
         }
-        let keep: HashSet<String> = ["rjct", "fail"]
-            .iter()
-            .filter_map(|ext| std::fs::read_to_string(path.with_extension(ext)).ok())
-            .flat_map(|text| unreported_tracklets(&text))
-            .collect();
-        if keep.is_empty() {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("reading {}: {e}", path.display()))?;
-        match parse_dets(&text, code, &TrackletConfig::default(), Some(&keep)) {
+        match std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| parse_unreported(&text, code, &TrackletConfig::default()))
+        {
             Ok(parsed) => {
                 let fitted: HashSet<i64> = parsed
                     .tracklets
@@ -419,7 +504,10 @@ G96_20250930_2B_FHAUM2_01_0002.arch.fz 2460948.73249624
 
     /// Turns down the sample's second tracklet.
     const RJCT: &str =
-        "1FHAUM210002  C2025 09 30.22339 23 53 52.38 +43 48 31.6          21.6 G      G96 \n";
+        "1FHAUM210002  C2025 09 30.22339 23 53 52.38 +43 48 31.6          21.6 G      G96 
+1FHAUM220002  C2025 09 30.23250 23 53 51.77 +43 48 21.2          22.4 G      G96 
+1FHAUM230002  C2025 09 30.24194 23 53 51.17 +43 48 10.9                      G96 
+";
 
     /// The archived `.mpcd` for this detection reads 23 58 15.39 +42 46 25.9,
     /// which is the same angle only if the file's RA is in hours.
@@ -558,17 +646,19 @@ G96_20250930_2B_FHAUM2_01_0002.arch.fz 2460948.73249624
     }
 
     #[test]
-    fn test_a_night_keeps_the_fields_with_unreported_tracklets() {
+    fn test_a_night_reads_the_tracklets_its_rjct_and_fail_files_hold() {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        for (name, text) in [
-            ("G96_1.dets", SAMPLE),
-            ("G96_1.rjct", RJCT),
-            ("G96_2.dets", SAMPLE),
-        ] {
+        for (name, text) in [("G96_1.dets", SAMPLE), ("G96_1.rjct", RJCT)] {
             std::fs::write(dir.path().join(name), text).expect("the file is written");
         }
         let (found, tracklets) = read_night(dir.path(), "G96").expect("the night reads");
         assert_eq!((found.len(), tracklets.len()), (2, 1));
+        let archived = parse_dets(SAMPLE, "G96", &TrackletConfig::default(), None)
+            .expect("the sample parses")
+            .detections[2];
+        assert!((found[0].jd - archived.jd).abs() < 1e-5);
+        assert!((found[0].ra - archived.ra).abs() < 1e-4);
+        assert!((found[0].dec - archived.dec).abs() < 1e-4);
         assert!(found
             .iter()
             .all(|d| d.site == Some(crate::utils::sso_geometry::MT_LEMMON)));
