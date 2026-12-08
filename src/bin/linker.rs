@@ -23,10 +23,10 @@
 
 use boom::conf::{load_dotenv, AppConfig, LinkerConfig};
 use boom::utils::discovery::{
-    associates_known, attach_pass, designations, known_comets, known_movers, load_unknown,
-    load_window, persist_clusters, persist_comets, persist_fast, persist_fast_tracklets,
-    persist_tracks, recall, reference_epoch, satellites, thor_clusters, track_detections,
-    tracklets_per_night, Stop, ThorSearch,
+    associates_known, attach_pass, designations, known_comets, known_movers, load_itf,
+    load_unknown, load_window, persist_clusters, persist_comets, persist_fast,
+    persist_fast_tracklets, persist_tracks, recall, reference_epoch, satellites, thor_clusters,
+    track_detections, tracklets_per_night, Stop, ThorSearch,
 };
 use boom::utils::fast::{fast_tracks, lsst_trails, FastSearch};
 use boom::utils::heliolinc::{link_tracklets, Conics, LinkConfig, Track, KM_S_PER_AU_DAY};
@@ -92,6 +92,7 @@ fn live(cfg: &LinkerConfig) -> LinkerConfig {
         thor: false,
         attach: false,
         recall: false,
+        itf: false,
         ..cfg.clone()
     }
 }
@@ -266,6 +267,18 @@ async fn run_night(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop:
             }
             Err(error) => {
                 error!(%error, night, %survey, "could not load the window");
+                return false;
+            }
+        }
+    }
+    if cfg.itf {
+        match load_itf(db, first, night).await {
+            Ok(found) => {
+                info!(detections = found.len(), "loaded the ITF's window");
+                detections.extend(found);
+            }
+            Err(error) => {
+                error!(%error, night, "could not load the ITF's window");
                 return false;
             }
         }

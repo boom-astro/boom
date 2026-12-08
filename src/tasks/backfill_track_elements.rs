@@ -2,7 +2,7 @@ use super::context::TaskContext;
 use super::ledger::{MutationTarget, Operation};
 use super::TaskError;
 use crate::utils::tracks::{
-    conic, expected_rms_arcsec, track_flags, StoredOrbit, StoredTrack, TRACKS_COLLECTION,
+    conic, expected_rms_arcsec, observed, track_flags, StoredOrbit, StoredTrack, TRACKS_COLLECTION,
 };
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
@@ -62,7 +62,7 @@ fn quality_update(namespace: &Namespace, track: &Document) -> Option<WriteModel>
     let id = track.get("_id")?;
     let stored = mongodb::bson::from_document::<StoredTrack>(track.clone()).ok()?;
     let rms = stored.bound_fit_residual_arcsec?;
-    let expected = expected_rms_arcsec(&stored.member_keys())?;
+    let expected = expected_rms_arcsec(&stored.member_keys(), &stored.itf)?;
     Some(WriteModel::UpdateOne(
         UpdateOneModel::builder()
             .namespace(namespace.clone())
@@ -89,8 +89,7 @@ fn flags_update(namespace: &Namespace, track: &Document) -> Option<WriteModel> {
         return None;
     }
     let flags = track_flags(
-        &stored.member_keys(),
-        &stored.epochs,
+        &observed(&stored.member_keys(), &stored.epochs, &stored.itf),
         stored.rms_ratio,
         stored.mag_spread,
     );

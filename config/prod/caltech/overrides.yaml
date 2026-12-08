@@ -16,6 +16,7 @@ kafka:
 
 linker:
   fast_live_every_minutes: 60
+  itf: true
 
 host_galaxy:
   ps1_fallback: {}

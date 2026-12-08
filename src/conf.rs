@@ -1496,6 +1496,9 @@ pub struct LinkerConfig {
     pub lsst_min_reliability: f64,
     #[serde(default = "default_linker_surveys")]
     pub surveys: Vec<Survey>,
+    /// Also link the MPC's Isolated Tracklet File, from `mpc_obs_sbn`.
+    #[serde(default)]
+    pub itf: bool,
     /// Link tracklets across nights.
     #[serde(default = "default_linker_pass")]
     pub link: bool,
@@ -1636,6 +1639,7 @@ impl Default for LinkerConfig {
             drb: default_linker_drb(),
             lsst_min_reliability: default_linker_lsst_min_reliability(),
             surveys: default_linker_surveys(),
+            itf: false,
             link: default_linker_pass(),
             thor: default_linker_pass(),
             match_known: default_linker_pass(),
