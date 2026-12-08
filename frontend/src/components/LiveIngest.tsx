@@ -22,7 +22,6 @@ const LATENCY_TICKS: [number, string][] = [
   [36_000, "10 h"],
 ];
 const ORDER = ["ztf", "lsst", "decam", "winter", "askap", "argus", "roman"];
-const OBSERVES_BY_DAY = ["askap"];
 const CHIP = "h-6 min-w-0 gap-1.5 px-2 text-[11px]";
 
 const TELESCOPES = [
@@ -106,7 +105,7 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
         if (!telescope) return [];
         const start = Date.parse(survey.start);
         const end = Date.parse(survey.end);
-        const site = OBSERVES_BY_DAY.includes(survey.survey) ? null : telescope.site;
+        const site = survey.survey === "askap" ? null : telescope.site;
         return [{
           id: survey.survey,
           label: telescope.name,
@@ -181,7 +180,7 @@ export default function LiveIngest({ data }: { data: LiveIngestData | null }) {
       const lower = points.map((p) => `${x(p.t)},${y(sumOf(p.values.slice(0, i)))}`).reverse();
       const start = Math.max(0, points.findIndex((p) => p.values[i] > 0) - 1);
       return { lane, area: [...upper, ...lower].join(" "), line: upper.slice(start).join(" ") };
-    }).filter(({ lane }) => lane.total > 0);
+    });
     return { total, top: y(total), bands };
   }, [lanes, shown, binMs, from, to, span, width, now]);
 
