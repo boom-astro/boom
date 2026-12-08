@@ -4,6 +4,7 @@ use crate::utils::orbit_fit::{
     fit_within, predict_radec, predict_radec_seen_from, Observation, OrbitFit,
 };
 use crate::utils::sso_geometry::{observer_position, Site};
+use crate::utils::tracks::{member_of, within_reach};
 use std::collections::{BTreeMap, HashSet};
 
 const BASE_RADIUS_ARCSEC: f64 = 60.0;
@@ -206,6 +207,17 @@ impl Pool {
         let mut accepted = Vec::new();
         let mut fit = None;
         for d in candidates {
+            if member_of(&d).is_none() {
+                let own: Vec<f64> = grown
+                    .members
+                    .iter()
+                    .filter(|m| member_of(m).is_some())
+                    .map(|m| m.jd)
+                    .collect();
+                if !within_reach(&own, d.jd) {
+                    continue;
+                }
+            }
             if grown.predicts(&d, site).is_none() {
                 continue;
             }
@@ -431,6 +443,38 @@ mod tests {
             .expect("attaches");
         let ids: HashSet<i64> = attached.iter().map(|d| d.id).collect();
         assert_eq!(ids, lemmon.iter().map(|d| d.id).collect());
+    }
+
+    #[test]
+    fn test_another_survey_beyond_the_tracks_own_reach_is_left() {
+        use crate::utils::sso_geometry::MT_LEMMON;
+        let el = object(291.0);
+        let target = stored(&el, &STORED_NIGHTS);
+        let jd = STORED_NIGHTS[3] + 12.0;
+        let lemmon: Vec<Detection> = [0.0, 0.03]
+            .iter()
+            .enumerate()
+            .map(|(i, dt)| {
+                let (ra, dec) = predict_radec_from(&el, jd + dt, &MT_LEMMON);
+                Detection {
+                    id: 300 + i as i64,
+                    jd: jd + dt,
+                    ra,
+                    dec,
+                    mag: Some(20.0),
+                    mag_err: None,
+                    band: Some('G'),
+                    site: Some(MT_LEMMON),
+                }
+            })
+            .collect();
+        let ztf = seen(&el, &[jd + 0.06], 400);
+        let mut pool = Pool::new(lemmon.iter().chain(&ztf).copied());
+        let (attached, _) = pool
+            .attach(&target, &ZTF, 2.0, Conics::Bound)
+            .expect("attaches");
+        let ids: HashSet<i64> = attached.iter().map(|d| d.id).collect();
+        assert_eq!(ids, ztf.iter().map(|d| d.id).collect());
     }
 
     /// An orbit fitted on three nights of a track keeps every other detection

@@ -31,8 +31,8 @@ use crate::utils::thor;
 use crate::utils::tracks::{
     acquire_lock, alerts_by_survey, commit_upsert, detection_id, itf_row, member_of, observed,
     plan_upsert, release_lock, renew_lock, site_survey, stamp_members, stamp_missing, summarise,
-    survey_site, BoundFit, ItfObservation, Member, StoredOrbit, StoredTrack, UpsertPlan,
-    LOCK_LEASE, LOCK_RENEW_EVERY, MAX_TWO_NIGHT_MAG_SPREAD, MAX_TWO_NIGHT_RMS_RATIO,
+    survey_site, within_reach, BoundFit, ItfObservation, Member, StoredOrbit, StoredTrack,
+    UpsertPlan, LOCK_LEASE, LOCK_RENEW_EVERY, MAX_TWO_NIGHT_MAG_SPREAD, MAX_TWO_NIGHT_RMS_RATIO,
     MIN_ALERTS_WITH_ITF, SHARED_FOR_IDENTITY, TRACKS_COLLECTION,
 };
 use futures::StreamExt;
@@ -1000,10 +1000,34 @@ async fn keep_reproduced(
     run: &HashMap<i64, &Detection>,
     stored: &HashMap<i64, Detection>,
 ) -> Result<UpsertPlan, mongodb::error::Error> {
+    let itf: Vec<ItfObservation> = plan
+        .itf
+        .iter()
+        .filter(|o| within_reach(&plan.epochs, o.jd))
+        .cloned()
+        .collect();
+    let refit = itf.len() < plan.itf.len();
+    let plan = if refit {
+        let (n_detections, n_nights, arc_days, first_jd, last_jd) =
+            summarise(&observed(&plan.members, &plan.epochs, &itf));
+        UpsertPlan {
+            itf,
+            n_detections,
+            n_nights,
+            arc_days,
+            first_jd,
+            last_jd,
+            unchanged_since: None,
+            ..plan
+        }
+    } else {
+        plan
+    };
     let Some(fitted_on) = plan.bound_fit_detections else {
         return Ok(plan);
     };
-    if plan.bound_fit.as_deref() != Some(BoundFit::Good.as_str()) || fitted_on >= plan.n_detections
+    if plan.bound_fit.as_deref() != Some(BoundFit::Good.as_str())
+        || (fitted_on >= plan.n_detections && !refit)
     {
         return Ok(plan);
     }
@@ -1070,7 +1094,17 @@ async fn keep_reproduced(
         fit,
     )) = best
     else {
-        return Ok(plan);
+        return Ok(if refit {
+            UpsertPlan {
+                bound_fit: None,
+                bound_fit_residual_arcsec: None,
+                bound_fit_detections: None,
+                orbit: None,
+                ..plan
+            }
+        } else {
+            plan
+        });
     };
     Ok(UpsertPlan {
         members,
@@ -2381,22 +2415,18 @@ mod tests {
         assert_eq!(rows, vec![1, 2, 3]);
 
         let ztf = fresh_detections(3);
-        itf.push(Detection {
-            id: -42,
-            jd: 2460002.8,
-            band: Some('G'),
-            site: Some(crate::utils::sso_geometry::MT_LEMMON),
-            ..ztf[2]
-        });
-        let pair = [
-            ztf[0],
-            Detection {
-                jd: ztf[0].jd + 0.02,
-                ..ztf[1]
-            },
-        ];
+        for (id, jd) in [(-42, 2460002.8), (-43, 2460010.0)] {
+            itf.push(Detection {
+                id,
+                jd,
+                band: Some('G'),
+                site: Some(crate::utils::sso_geometry::MT_LEMMON),
+                ..ztf[2]
+            });
+        }
+        let pair = [ztf[0], ztf[2]];
         let detections: Vec<Detection> =
-            pair.iter().chain(&itf).chain(&ztf[2..]).copied().collect();
+            pair.iter().chain(&itf).chain(&ztf[1..2]).copied().collect();
         let candidate = |members: Vec<i64>| Candidate {
             members,
             fit: (BoundFit::Ungated, None),
@@ -2422,7 +2452,7 @@ mod tests {
             )
         };
 
-        let lone = store(with_itf(&ztf[2..])).await;
+        let lone = store(with_itf(&ztf[1..2])).await;
         assert_eq!(lone.stored, 0, "one alert beside the ITF is not stored");
         let report = store(with_itf(&pair)).await;
         assert_eq!(report.stored, 1);
