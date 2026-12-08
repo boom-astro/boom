@@ -455,16 +455,11 @@ async fn merge_into_aux(
             .insert_photometry(object_id, &detections, &[], &[])
             .await
             .with_context(|| format!("failed to write the photometry of {object_id}"))?;
+        let is_sso = detections
+            .last()
+            .is_some_and(|p| p.prv_candidate.ssnamenr.is_some());
         alert_worker
-            .upsert_aux(
-                object_id,
-                first.ra,
-                first.dec,
-                detections,
-                vec![],
-                vec![],
-                now,
-            )
+            .upsert_aux(object_id, first.ra, first.dec, is_sso, now)
             .await
             .with_context(|| format!("failed to update the aux of {object_id}"))?;
     }

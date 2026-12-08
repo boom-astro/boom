@@ -172,14 +172,21 @@ pub fn rows_for_object(
             let mut row = serde_json::Map::with_capacity(point.len() + 2);
             row.insert("objectId".into(), object_id.into());
             row.insert("_version".into(), version.into());
+            let has_snr_psf = point.contains_key("snr_psf");
             for (key, value) in point {
+                // `snr` is the name `snr_psf` had before #406's migration.
+                let key = match key.as_str() {
+                    "snr" if has_snr_psf => continue,
+                    "snr" => "snr_psf",
+                    key => key,
+                };
                 if columns.is_some_and(|columns| !columns[i].contains(key)) {
                     *out.dropped.entry(format!("{array}.{key}")).or_default() += 1;
                     continue;
                 }
                 match bson_to_json(value) {
                     Ok(v) => {
-                        row.insert(key.clone(), v);
+                        row.insert(key.to_string(), v);
                     }
                     Err(_) => {
                         out.skipped += 1;
@@ -822,16 +829,36 @@ mod tests {
         let aux = doc! {
             "_id": "ZTF24aaaaaaa",
             "prv_candidates": [
-                { "jd": 2460600.5, "snr": 12.0 },
-                { "jd": 2460601.5, "snr": 8.0 },
+                { "jd": 2460600.5, "retired": 12.0 },
+                { "jd": 2460601.5, "retired": 8.0 },
             ],
         };
         let mut columns = Columns::default();
         columns[0] = ["objectId", "_version", "jd"].map(String::from).into();
         let rows = rows_for_object(&aux, 9, Some(&columns)).unwrap();
         assert_eq!(rows.counts, [2, 0, 0]);
-        assert_eq!(rows.dropped.get("prv_candidates.snr"), Some(&2));
-        assert!(!String::from_utf8_lossy(&rows.rows[0]).contains("snr"));
+        assert_eq!(rows.dropped.get("prv_candidates.retired"), Some(&2));
+        assert!(!String::from_utf8_lossy(&rows.rows[0]).contains("retired"));
+    }
+
+    #[test]
+    fn legacy_snr_fills_snr_psf() {
+        let aux = doc! {
+            "_id": "ZTF24aaaaaaa",
+            "fp_hists": [
+                { "jd": 2460600.5, "snr": 12.0 },
+                { "jd": 2460601.5, "snr": 8.0, "snr_psf": 9.0 },
+            ],
+        };
+        let rows = rows_for_object(&aux, 9, None).unwrap();
+        let points: Vec<serde_json::Value> = rows.rows[2]
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+        assert_eq!(points[0]["snr_psf"], 12.0);
+        assert_eq!(points[1]["snr_psf"], 9.0);
+        assert!(points.iter().all(|p| p.get("snr").is_none()));
     }
 
     #[test]
@@ -844,28 +871,43 @@ mod tests {
         assert!(summarize(Vec::new()).is_none());
     }
 
-    /// Every field the ZTF worker writes to aux has a column: the insert
-    /// rejects unknown keys.
+    /// Every field of an alert's points, as aux stored them, has a column:
+    /// the insert rejects unknown keys.
     #[tokio::test]
     async fn loads_a_processed_alerts_points() {
-        use crate::alert::AlertWorker;
+        use crate::alert::{ZtfObject, ZtfRawAvroAlert};
         use crate::utils::enums::Survey;
-        use crate::utils::testing::AlertRandomizer;
-        use crate::utils::testing::{ztf_alert_worker, TEST_CONFIG_FILE};
+        use crate::utils::spatial::Coordinates;
+        use crate::utils::testing::{AlertRandomizer, TEST_CONFIG_FILE};
 
-        let mut worker = ztf_alert_worker().await;
-        let (_, object_id, _, _, bytes) = AlertRandomizer::new_randomized(Survey::Ztf).get().await;
-        worker.process_alert(&bytes).await.unwrap();
-
-        let config = crate::conf::load_config(Some(TEST_CONFIG_FILE)).unwrap();
-        let db = config.build_db().await.unwrap();
-        let aux_doc = db
-            .collection::<Document>(AUX_COLLECTION)
-            .find_one(doc! { "_id": &object_id })
-            .await
+        let (_, object_id, ra, dec, bytes) =
+            AlertRandomizer::new_randomized(Survey::Ztf).get().await;
+        let value = apache_avro::Reader::new(&bytes[..])
+            .unwrap()
+            .next()
             .unwrap()
             .unwrap();
+        let alert: ZtfRawAvroAlert = apache_avro::from_value(&value).unwrap();
+        let (detections, nondetections) = alert
+            .prv_candidates
+            .unwrap_or_default()
+            .into_iter()
+            .partition(|p| p.prv_candidate.magpsf.is_some());
+        let aux_doc = mongodb::bson::to_document(&ZtfObject {
+            object_id: object_id.clone(),
+            prv_candidates: detections,
+            prv_nondetections: nondetections,
+            fp_hists: alert.fp_hists.unwrap_or_default(),
+            cross_matches: None,
+            host_galaxy: None,
+            aliases: None,
+            coordinates: Coordinates::new(ra, dec),
+            created_at: 0.0,
+            updated_at: 0.0,
+        })
+        .unwrap();
 
+        let config = crate::conf::load_config(Some(TEST_CONFIG_FILE)).unwrap();
         let mut ch_config = config.clickhouse.clone();
         ch_config.database = format!("{}_sample", ch_config.database);
         let ch = ClickhouseClient::new(&ch_config).unwrap();

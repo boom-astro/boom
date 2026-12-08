@@ -82,6 +82,12 @@ parser.add_argument(
     default=".",
 )
 parser.add_argument(
+    "--base-enrichment",
+    action="store_true",
+    help="Skip AppleCiDEr, the Villar fits and the light-curve fits.",
+    default=False,
+)
+parser.add_argument(
     "--timeout",
     type=int,
     default=300,
@@ -130,6 +136,9 @@ config["babamul"]["enabled"] = True
 config["workers"]["ztf"]["alert"]["n_workers"] = args.n_alert_workers
 config["workers"]["ztf"]["enrichment"]["n_workers"] = args.n_enrichment_workers
 config["workers"]["ztf"]["filter"]["n_workers"] = args.n_filter_workers
+if args.base_enrichment:
+    for stage in ("cider", "villar", "lightcurve_fits"):
+        config["workers"]["ztf"]["enrichment"][stage] = False
 with open(
     os.path.join(args.boom_repo_dir, "tests", "throughput", "config.yaml"), "w"
 ) as f:

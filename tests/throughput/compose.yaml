@@ -16,6 +16,12 @@ services:
       - MONGO_INITDB_ROOT_USERNAME=mongoadmin
       - MONGO_INITDB_ROOT_PASSWORD=mongoadminsecret
     restart: always
+    # Docker's default of 1024 open files caps mongod at a few hundred
+    # connections, which 50+ workers' pools exceed.
+    ulimits:
+      nofile:
+        soft: 64000
+        hard: 64000
     networks:
       - boom
     healthcheck:
@@ -34,11 +40,12 @@ services:
     volumes:
       - ${BOOM_REPO_ROOT:?Variable not set}/tests/throughput/mongo-init.sh:/mongo-init.sh
       - ${PWD}/data/alerts/BOOM.NED.json.gz:/BOOM.NED.json.gz
-      - ${PWD}/data/alerts/boom_throughput.ZTF_alerts_aux.dump.gz:/boom_throughput.ZTF_alerts_aux.dump.gz
+      - ${AUX_DUMP:-${PWD}/data/alerts/boom_throughput.ZTF_alerts_aux.dump.gz}:/boom_throughput.ZTF_alerts_aux.dump.gz
       - ${BOOM_REPO_ROOT:?Variable not set}/tests/throughput/cats150.filter.json:/cats150.filter.json
     environment:
       - DB_NAME=boom-benchmarking
       - DB_ADD_URI=
+      - EXPECTED_AUX_ALERTS=${EXPECTED_AUX_ALERTS-27948}
       - MONGO_INITDB_ROOT_USERNAME=mongoadmin
       - MONGO_INITDB_ROOT_PASSWORD=mongoadminsecret
     entrypoint: ["/bin/bash", "/mongo-init.sh"]
@@ -158,7 +165,7 @@ services:
     command:
       - /app/kafka_producer
       - ztf
-      - "20250311"
+      - "${NIGHT:-20250311}"
       - public
       - --server-url
       - broker:29092
@@ -172,6 +179,8 @@ services:
     # Mount local data directory so we don't need to redownload
     volumes:
       - ${PWD}/data/alerts:/app/data/alerts
+      # A night kept outside this checkout.
+      - ${NIGHT_DIR:-${PWD}/data/alerts/ztf/public/20250311}:/app/data/alerts/ztf/public/${NIGHT:-20250311}:ro
       - ${BOOM_REPO_ROOT:?Variable not set}/tests/throughput/config.yaml:/app/config.yaml
   consumer:
     image: boom-astro/boom:latest
@@ -181,7 +190,7 @@ services:
       - boom
     # have it sleep 5 seconds to allow kafka to finish producing
     # --on: replay one archived night instead of catching up to today.
-    command: ["/bin/sh", "-c", "sleep 5 && /app/kafka_consumer ztf --on 20250311 --programids public"]
+    command: ["/bin/sh", "-c", "sleep 5 && /app/kafka_consumer ztf --on ${NIGHT:-20250311} --programids public --processes ${CONSUMER_PROCESSES:-1}"]
     environment:
       RUST_LOG: error,boom=debug
       # No OTel collector runs in the throughput compose. Skipping SDK init
@@ -213,6 +222,12 @@ services:
       OTEL_SDK_DISABLED: "true"
       BOOM_GPU__ENABLED: ${BOOM_GPU__ENABLED:-false}
       BOOM_GPU__DEVICE_IDS: ${BOOM_GPU__DEVICE_IDS:-0}
+    # Every worker holds its own Mongo, ClickHouse and Kafka sockets; at ~50
+    # workers they pass Docker's default of 1024 open files.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     networks:
       - boom
     depends_on:

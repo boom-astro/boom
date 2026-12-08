@@ -288,12 +288,16 @@ pub enum AlertError {
     ConcurrentAuxUpdate(String),
     #[error("failed to decode/repair avro packet: {0}")]
     DecodeError(String),
+    #[error("staged alert was not written: {0}")]
+    StagedWriteFailed(String),
 }
 
 #[derive(Debug, PartialEq)]
 pub enum ProcessAlertStatus {
     Added(i64),
     Exists(i64),
+    /// Its writes wait for [`AlertWorker::flush`], which gives the final status.
+    Staged(i64),
 }
 
 #[derive(Clone, Debug)]
@@ -1063,7 +1067,7 @@ pub enum AlertWorkerError {
 }
 
 #[async_trait::async_trait]
-pub trait AlertWorker {
+pub trait AlertWorker: Send {
     async fn new(config_path: &str) -> Result<Self, AlertWorkerError>
     where
         Self: Sized;
@@ -1344,6 +1348,22 @@ pub trait AlertWorker {
     }
 
     async fn process_alert(&mut self, avro_bytes: &[u8]) -> Result<ProcessAlertStatus, AlertError>;
+
+    /// Alerts the worker loop stages before calling [`Self::flush`].
+    fn batch_size(&self) -> usize {
+        1
+    }
+
+    /// Like [`Self::process_alert`], but may defer writes to [`Self::flush`].
+    async fn stage_alert(&mut self, avro_bytes: &[u8]) -> Result<ProcessAlertStatus, AlertError> {
+        self.process_alert(avro_bytes).await
+    }
+
+    /// Writes what was staged, returning one result per `Staged` alert, in
+    /// staging order.
+    async fn flush(&mut self) -> Vec<Result<ProcessAlertStatus, AlertError>> {
+        Vec::new()
+    }
 }
 
 const STATS_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
@@ -1470,6 +1490,9 @@ async fn handle_process_result(
             debug!(?candid, "alert already exists");
             remove_from_temp_queue(con, survey, temp_queue_name, &avro_bytes).await?;
         }
+        Ok(ProcessAlertStatus::Staged(candid)) => {
+            warn!(?candid, "alert left staged after flush, skipping");
+        }
         Err(error) => {
             log_error!(WARN, error, "error processing alert, skipping");
         }
@@ -1495,6 +1518,7 @@ pub async fn run_alert_worker<T: AlertWorker>(
         .ok_or(AlertWorkerError::WorkerConfigMissing(survey.clone()))?;
 
     let mut alert_processor = T::new(config_path).await?;
+    let batch_size = alert_processor.batch_size().max(1);
 
     let input_queue_name = queues
         .input
@@ -1564,64 +1588,92 @@ pub async fn run_alert_worker<T: AlertWorker>(
 
         ACTIVE.add(1, &active_attrs);
 
-        command_check_countdown -= 1;
-        let result =
-            retrieve_avro_bytes(&con, &survey_name, &input_queue_name, &temp_queue_name).await;
-
-        let avro_bytes = match result {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => {
-                trace!("queue is empty");
-                ACTIVE.add(-1, &active_attrs);
-                tokio::time::sleep(tokio::time::Duration::from_millis(QUEUE_EMPTY_DELAY_MS)).await;
-                command_check_countdown = 0;
-                continue;
+        // Stage what the queue holds, up to the batch size, then write it at once.
+        let mut batch = Vec::new();
+        let mut input_error = false;
+        while batch.len() < batch_size && command_check_countdown > 0 {
+            command_check_countdown -= 1;
+            match retrieve_avro_bytes(&con, &survey_name, &input_queue_name, &temp_queue_name).await
+            {
+                Ok(Some(avro_bytes)) => {
+                    let (received_ms, payload) = ingest_stats::unwrap(&avro_bytes);
+                    let result = alert_processor.stage_alert(payload).await;
+                    batch.push((avro_bytes, received_ms, result));
+                }
+                Ok(None) => {
+                    trace!("queue is empty");
+                    command_check_countdown = 0;
+                }
+                Err(e) => {
+                    log_error!(e, "failed to retrieve avro bytes");
+                    ALERT_PROCESSED.add(1, &input_error_attrs);
+                    input_error = true;
+                    command_check_countdown = 0;
+                }
             }
-            Err(e) => {
-                log_error!(e, "failed to retrieve avro bytes");
-                ACTIVE.add(-1, &active_attrs);
-                ALERT_PROCESSED.add(1, &input_error_attrs);
-                tokio::time::sleep(tokio::time::Duration::from_secs(VALKEY_ERROR_DELAY_SECS)).await;
-                command_check_countdown = 0;
-                continue;
-            }
-        };
-
-        let (received_ms, payload) = ingest_stats::unwrap(&avro_bytes);
-        let process_result = alert_processor.process_alert(payload).await;
-        if let (Ok(ProcessAlertStatus::Added(candid)), Some(received_ms)) =
-            (&process_result, received_ms)
-        {
-            ingest_stats::mark_received(&con, &survey_name, *candid, received_ms).await;
-            stats
-                .entry(ingest_stats::minute_of(received_ms))
-                .or_default()
-                .received += 1;
         }
-        let mut attributes = match process_result {
-            Ok(ProcessAlertStatus::Added(_)) => &ok_added_attrs,
-            Ok(ProcessAlertStatus::Exists(_)) => &ok_exists_attrs,
-            Err(_) => &processing_error_attrs,
-        };
-        let handle_result = handle_process_result(
-            &con,
-            &survey_name,
-            &temp_queue_name,
-            &output_queue_name,
-            avro_bytes,
-            process_result,
-        )
-        .await
-        .inspect_err(as_error!("failed to handle process result"));
-        if handle_result.is_err() {
-            attributes = &output_error_attrs;
+        if batch.is_empty() {
+            ACTIVE.add(-1, &active_attrs);
+            let delay = if input_error {
+                tokio::time::Duration::from_secs(VALKEY_ERROR_DELAY_SECS)
+            } else {
+                tokio::time::Duration::from_millis(QUEUE_EMPTY_DELAY_MS)
+            };
+            tokio::time::sleep(delay).await;
+            continue;
         }
 
+        let mut flushed = alert_processor.flush().await.into_iter();
+        let mut output_error = None;
+        for (avro_bytes, received_ms, mut process_result) in batch {
+            if let Ok(ProcessAlertStatus::Staged(candid)) = process_result {
+                process_result = flushed.next().unwrap_or_else(|| {
+                    Err(AlertError::StagedWriteFailed(format!(
+                        "flush returned no result for {candid}"
+                    )))
+                });
+            }
+            if let (Ok(ProcessAlertStatus::Added(candid)), Some(received_ms)) =
+                (&process_result, received_ms)
+            {
+                ingest_stats::mark_received(&con, &survey_name, *candid, received_ms).await;
+                stats
+                    .entry(ingest_stats::minute_of(received_ms))
+                    .or_default()
+                    .received += 1;
+            }
+            let mut attributes = match process_result {
+                Ok(ProcessAlertStatus::Added(_)) => &ok_added_attrs,
+                Ok(ProcessAlertStatus::Exists(_)) => &ok_exists_attrs,
+                Ok(ProcessAlertStatus::Staged(_)) | Err(_) => &processing_error_attrs,
+            };
+            let handle_result = handle_process_result(
+                &con,
+                &survey_name,
+                &temp_queue_name,
+                &output_queue_name,
+                avro_bytes,
+                process_result,
+            )
+            .await
+            .inspect_err(as_error!("failed to handle process result"));
+            if handle_result.is_err() {
+                attributes = &output_error_attrs;
+            }
+            ALERT_PROCESSED.add(1, attributes);
+            count_processed_alert();
+            if let Err(e) = handle_result {
+                output_error = Some(e);
+                break;
+            }
+        }
         ACTIVE.add(-1, &active_attrs);
-        ALERT_PROCESSED.add(1, attributes);
-        count_processed_alert();
-
-        handle_result?;
+        if let Some(e) = output_error {
+            return Err(e);
+        }
+        if input_error {
+            tokio::time::sleep(tokio::time::Duration::from_secs(VALKEY_ERROR_DELAY_SECS)).await;
+        }
     }
     ingest_stats::flush(&db, &survey_name, &mut stats).await;
     Ok(())

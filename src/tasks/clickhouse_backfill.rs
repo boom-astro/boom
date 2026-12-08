@@ -117,7 +117,9 @@ pub async fn run(
         ));
     }
     for (field, n) in &dropped {
-        ctx.warn(format!("{field} left out of {n} point(s): no column for it"));
+        ctx.warn(format!(
+            "{field} left out of {n} point(s): no column for it"
+        ));
     }
     for (table, n) in ZTF_TABLES.iter().zip(rows) {
         ctx.record_mutation(

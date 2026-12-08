@@ -68,6 +68,12 @@ if [ "${BOOM_GPU__ENABLED:-false}" = "true" ] && [ "$PLATFORM" = "linux" ]; then
     COMPOSE_CONFIG+=("-f" "$TESTS_DIR/throughput/compose.cuda.yaml")
 fi
 
+# Further overrides, colon-separated, e.g. to start from prepared databases.
+if [ -n "${EXTRA_COMPOSE_FILES:-}" ]; then
+    IFS=: read -ra EXTRA <<< "$EXTRA_COMPOSE_FILES"
+    for f in "${EXTRA[@]}"; do COMPOSE_CONFIG+=("-f" "$f"); done
+fi
+
 # If LOW_STORAGE mode is enabled, use the override to prevent volume mounts
 if [ "${LOW_STORAGE:-}" = "true" ]; then
     COMPOSE_CONFIG+=("-f" "$TESTS_DIR/throughput/compose.low-storage.yaml")
@@ -154,7 +160,7 @@ if [ "$CUTOUTS_TYPE" = "s3" ]; then
     BG_PIDS+=($!)
 fi
 
-EXPECTED_ALERTS=29142
+EXPECTED_ALERTS=${EXPECTED_ALERTS:-29142}
 N_FILTERS=25
 TIMEOUT_SECS=${TIMEOUT_SECS:-300} # 5 minutes default
 
@@ -316,9 +322,17 @@ for (const a of ["prv_candidates", "prv_nondetections", "fp_hists"]) {
   lightCurveTotals[a + "_points"] = { $sum: { $size: { $ifNull: ["$" + a, []] } } };
   lightCurveTotals[a + "_bson_bytes"] = { $sum: { $bsonSize: { v: { $ifNull: ["$" + a, []] } } } };
 }
+const dbStats = d.stats();
 const out = {
   generated_at_utc: new Date().toISOString(),
   database: dbName,
+  database_totals: {
+    data_size_bytes: dbStats.dataSize,
+    storage_size_bytes: dbStats.storageSize,
+    index_size_bytes: dbStats.indexSize,
+    total_size_bytes: dbStats.totalSize
+  },
+  wiredtiger_cache_bytes: db.serverStatus().wiredTiger.cache["bytes currently in the cache"],
   collections: collectionNames.map(collectionStats),
   aux_light_curves: d.ZTF_alerts_aux.aggregate([{ $group: lightCurveTotals }]).toArray()[0] || null
 };

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Queues a clickhouse_backfill run for the task worker and waits for it, so the
-# restored aux history is in ClickHouse before any alert arrives.
+# restored aux history is in ClickHouse before any alert arrives, then removes
+# that history from aux.
 
 set -euo pipefail
 
@@ -25,7 +26,7 @@ while true; do
     case "$STATUS" in
         succeeded*)
             echo "clickhouse_backfill succeeded in $(($(date +%s) - START)) seconds"
-            exit 0
+            break
             ;;
         failed*|canceled*)
             echo "clickhouse_backfill did not succeed: $STATUS"
@@ -34,3 +35,12 @@ while true; do
     esac
     sleep 2
 done
+
+# The light curves now live only in ClickHouse, so aux starts the run the way it
+# would be after migrating; compact returns the freed space so sizes reflect it.
+START=$(date +%s)
+mongosh "$URI" --quiet --eval "
+    const r = db.ZTF_alerts_aux.updateMany({}, { \$unset: { prv_candidates: '', prv_nondetections: '', fp_hists: '' } });
+    print('unset light curves on ' + r.modifiedCount + ' aux documents');
+    db.runCommand({ compact: 'ZTF_alerts_aux' });"
+echo "aux light curves removed and compacted in $(($(date +%s) - START)) seconds"

@@ -977,6 +977,11 @@ pub struct ZtfEnrichmentWorker {
     enrichment_set: i64,
     /// Alerts per batch; also the fixed ONNX input shape. See [`EnrichmentWorkerConfig::batch_size`].
     batch_size: usize,
+    cider: bool,
+    /// Read only by a GPU build.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    villar: bool,
+    lightcurve_fits: bool,
 }
 
 fn position_index(indices: &[usize]) -> HashMap<usize, usize> {
@@ -1045,6 +1050,11 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         let gpu_active = models.gpu_ctx.is_some();
         #[cfg(not(feature = "gpu"))]
         let gpu_active = false;
+        let gpu_active = gpu_active
+            && config
+                .workers
+                .get(&Survey::Ztf)
+                .is_none_or(|w| w.enrichment.villar);
         let enrichment_set = crate::enrichment::version::resolve_current_set(
             &db,
             "ztf",
@@ -1064,12 +1074,12 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
             None
         };
 
-        let batch_size = config
+        let enrichment_config = &config
             .workers
             .get(&Survey::Ztf)
             .ok_or(EnrichmentWorkerError::WorkerConfigMissing(Survey::Ztf))?
-            .enrichment
-            .batch_size;
+            .enrichment;
+        let batch_size = enrichment_config.batch_size;
 
         let milvus_queue = if config.milvus.write_embeddings && config.milvus.backup_queue.enabled {
             match config.build_redis().await {
@@ -1109,6 +1119,9 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
             milvus,
             gpu_enabled: config.gpu.is_active(),
             batch_size,
+            cider: enrichment_config.cider,
+            villar: enrichment_config.villar,
+            lightcurve_fits: enrichment_config.lightcurve_fits,
         })
     }
 
@@ -1207,12 +1220,13 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
                     Err(e) => return Err(e),
                 };
             #[cfg(feature = "gpu")]
-            if self.models.gpu_ctx.is_some() {
+            if self.villar && self.models.gpu_ctx.is_some() {
                 villar_inputs.push((candid, fit_lightcurve.clone()));
             }
-            fit_inputs.push(fit_lightcurve);
-
-            gp_inputs.push((candid, gp_observations(&alert, &gp_config)));
+            if self.lightcurve_fits {
+                fit_inputs.push(fit_lightcurve);
+                gp_inputs.push((candid, gp_observations(&alert, &gp_config)));
+            }
             work_items.push(AlertWork {
                 candid,
                 programid,
@@ -1245,28 +1259,37 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
 
         // CPU-only, so the fits run on the Rayon pool while inference holds this thread.
         let span = tracing::Span::current();
-        let gp_span = span.clone();
-        let gp_task = tokio::task::spawn_blocking(move || {
-            gp_span.in_scope(|| gp_fit::fit_many(&gp_inputs, &gp_config))
-        });
-        let fits_task = tokio::task::spawn_blocking(move || {
-            span.in_scope(|| lightcurve_fits::fit_many(&fit_inputs))
+        let tasks = self.lightcurve_fits.then(|| {
+            let gp_span = span.clone();
+            let gp_task = tokio::task::spawn_blocking(move || {
+                gp_span.in_scope(|| gp_fit::fit_many(&gp_inputs, &gp_config))
+            });
+            let fits_task = tokio::task::spawn_blocking(move || {
+                span.in_scope(|| lightcurve_fits::fit_many(&fit_inputs))
+            });
+            (gp_task, fits_task)
         });
 
         let classifications_list = self.classify(&self.models, &work_items)?;
 
-        let mut gp_fits = gp_task
-            .await
-            .inspect_err(|e| warn!("GP fitting failed for the whole batch: {}", e))
-            .ok()
-            .map(Vec::into_iter);
-        let mut fits = fits_task
-            .await
-            .unwrap_or_else(|e| {
-                warn!("light curve fitting failed for the whole batch: {}", e);
-                Vec::new()
-            })
-            .into_iter();
+        // Both stay empty when the fits are off, so their keys are left unset.
+        let (mut gp_fits, mut fits) = match tasks {
+            Some((gp_task, fits_task)) => (
+                gp_task
+                    .await
+                    .inspect_err(|e| warn!("GP fitting failed for the whole batch: {}", e))
+                    .ok()
+                    .map(Vec::into_iter),
+                fits_task
+                    .await
+                    .unwrap_or_else(|e| {
+                        warn!("light curve fitting failed for the whole batch: {}", e);
+                        Vec::new()
+                    })
+                    .into_iter(),
+            ),
+            None => (None, Vec::new().into_iter()),
+        };
 
         for (item, mut classifications) in work_items.into_iter().zip(classifications_list) {
             // Extracting the fusion embedding from the classifications
@@ -2051,12 +2074,13 @@ impl ZtfEnrichmentWorker {
             return self.classify_gpu_batch(models, work_items);
         }
 
-        Self::classify_per_item(models, work_items)
+        Self::classify_per_item(models, work_items, self.cider)
     }
 
     fn classify_per_item(
         models: &SharedModels,
         work_items: &[AlertWork],
+        cider: bool,
     ) -> Result<Vec<Option<ZtfAlertClassifications>>, EnrichmentWorkerError> {
         let mut results = Vec::with_capacity(work_items.len());
         for item in work_items {
@@ -2081,7 +2105,7 @@ impl ZtfEnrichmentWorker {
                     Self::predict_acai_btsbot(models, &metadata, &btsbot_metadata, &triplet)?;
 
                 let cider_result =
-                    if item.cider_eligible() {
+                    if cider && item.cider_eligible() {
                         (|| -> Result<(AppleCiderFusion, AppleCiderOutputs, Vec<f32>), ModelError> {
                         let mut m = models.cider.lock().unwrap();
                         let meta = m.get_metadata(&[&item.alert], &[&item.all_bands_properties])?;
@@ -2172,7 +2196,7 @@ impl ZtfEnrichmentWorker {
         let cider_indices: Vec<usize> = selected
             .iter()
             .map(|&(idx, ..)| idx)
-            .filter(|&i| work_items[i].cider_eligible())
+            .filter(|&i| self.cider && work_items[i].cider_eligible())
             .collect();
         let cider_pos = position_index(&cider_indices);
 

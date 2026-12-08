@@ -1073,6 +1073,10 @@ pub struct WorkerConfig {
     pub lanes: HashMap<String, usize>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_enrichment_batch_size() -> usize {
     // The RPOP cap that was hardcoded before this field existed.
     1000
@@ -1088,6 +1092,15 @@ pub struct EnrichmentWorkerConfig {
     pub batch_size: usize,
     #[serde(default)]
     pub lanes: HashMap<String, usize>,
+    /// AppleCiDEr inference. ZTF only.
+    #[serde(default = "default_true")]
+    pub cider: bool,
+    /// Villar fits, which only a GPU build computes. ZTF only.
+    #[serde(default = "default_true")]
+    pub villar: bool,
+    /// GP, Arnett and thermal light-curve fits. ZTF only.
+    #[serde(default = "default_true")]
+    pub lightcurve_fits: bool,
 }
 
 fn default_filter_refresh_interval_minutes() -> u64 {

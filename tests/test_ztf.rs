@@ -8,7 +8,8 @@ use boom::{
     conf::{get_test_cutout_storage, get_test_db, AppConfig},
     enrichment::{
         add_decam_match, attach_photometry, create_ztf_alert_pipeline, fetch_alerts,
-        EnrichmentWorker, EnrichmentWorkerError, ZtfAlertForEnrichment, ZtfEnrichmentWorker,
+        fetch_ztf_lightcurves, EnrichmentWorker, EnrichmentWorkerError, ZtfAlertForEnrichment,
+        ZtfEnrichmentWorker,
     },
     filter::{alert_to_avro_bytes, load_alert_schema, FilterWorker, Origin, ZtfFilterWorker},
     utils::{
@@ -73,15 +74,21 @@ async fn test_process_ztf_alert() {
     assert!(aux.is_some());
     let aux = aux.unwrap();
     assert_eq!(aux.get_str("_id").unwrap(), &object_id);
-    // check that we have the arrays prv_candidates, prv_nondetections and fp_hists
-    let prv_candidates = aux.get_array("prv_candidates").unwrap();
-    assert_eq!(prv_candidates.len(), 8);
+    for field in ["prv_candidates", "prv_nondetections", "fp_hists"] {
+        assert!(!aux.contains_key(field), "aux should not hold {field}");
+    }
 
-    let prv_nondetections = aux.get_array("prv_nondetections").unwrap();
-    assert_eq!(prv_nondetections.len(), 3);
-
-    let fp_hists = aux.get_array("fp_hists").unwrap();
-    assert_eq!(fp_hists.len(), 10);
+    // the light curve is in ClickHouse
+    let config = AppConfig::from_path(TEST_CONFIG_FILE).unwrap();
+    let ch = ClickhouseClient::new(&config.clickhouse).unwrap();
+    let lightcurve = fetch_ztf_lightcurves(&ch, &[object_id.as_str()])
+        .await
+        .unwrap()
+        .remove(&object_id)
+        .unwrap();
+    assert_eq!(lightcurve.prv_candidates.len(), 8);
+    assert_eq!(lightcurve.prv_nondetections.len(), 3);
+    assert_eq!(lightcurve.fp_hists.len(), 10);
 
     drop_alert_from_collections(candid, &Survey::Ztf)
         .await
