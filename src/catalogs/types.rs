@@ -2709,6 +2709,64 @@ impl super::arrow::FromRecordBatch for Scope {
 
 impl HasCoordinates for Scope {}
 
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NedObjectDir {
+    #[serde(rename(serialize = "_id"))]
+    pub prefname: String,
+    pub ra: f64,
+    pub dec: f64,
+    pub ptype: Option<String>,
+    pub z: Option<f64>,
+    pub zunc: Option<f64>,
+    pub zflag: Option<String>,
+    pub z_bibcode: Option<String>,
+    pub uncmaja: Option<f64>,
+    pub n_ref: Option<i64>,
+}
+
+impl super::arrow::FromRecordBatch for NedObjectDir {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column, string_column};
+
+        let prefname = string_column(batch, "prefname")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let ptype = string_column(batch, "ptype")?;
+        let z = f64_column(batch, "z")?;
+        let zunc = f64_column(batch, "zunc")?;
+        let zflag = string_column(batch, "zflag")?;
+        let z_bibcode = string_column(batch, "z_bibcode")?;
+        let uncmaja = f64_column(batch, "uncmaja")?;
+        let n_ref = i64_column(batch, "n_ref")?;
+        let text = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(prefname), Some(ra), Some(dec)) = (text(&prefname[i]), ra[i], dec[i]) else {
+                continue;
+            };
+            rows.push(NedObjectDir {
+                prefname,
+                ra,
+                dec,
+                ptype: text(&ptype[i]),
+                z: z[i],
+                zunc: zunc[i],
+                zflag: text(&zflag[i]),
+                z_bibcode: text(&z_bibcode[i]),
+                uncmaja: uncmaja[i],
+                n_ref: n_ref[i],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for NedObjectDir {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

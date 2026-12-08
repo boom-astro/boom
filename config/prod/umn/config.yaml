@@ -863,6 +863,7 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+    NED_ObjectDir: null
   lsst:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -1238,6 +1239,7 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+    NED_ObjectDir: null
   decam:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -1613,6 +1615,7 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+    NED_ObjectDir: null
   argus: {}
   roman:
     LSPSC:
@@ -1981,6 +1984,7 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+    NED_ObjectDir: null
   winter:
     Gaia_DR3:
       radius: 2.0 # 2 arcseconds
@@ -2346,6 +2350,7 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+    NED_ObjectDir: null
     watchlist_wtp:
       radius: 2.75 # 2.75 arcseconds, one WISE pixel
       use_distance: false
@@ -2735,6 +2740,7 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+    NED_ObjectDir: null
   fritz:
     Gaia_DR3:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
