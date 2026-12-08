@@ -60,6 +60,9 @@ pub struct RomanDiaSource {
     /// Effective mid-observation time (UTC scale) [MJD].
     #[serde(rename = "midpointMjd")]
     pub midpoint_mjd: f64,
+    /// Time the alert was processed (UTC scale) [MJD].
+    #[serde(rename = "timeProcessedMjd")]
+    pub time_processed_mjd: Option<f64>,
     /// Exposure time [s].
     #[serde(rename = "exposureTime")]
     pub exposure_time: Option<f32>,
@@ -102,6 +105,12 @@ pub struct RomanDiaSource {
     /// Uncertainty in apFlux (schema stub) [nJy].
     #[serde(rename = "apFluxErr")]
     pub ap_flux_err: Option<f32>,
+    /// AB zero point of the image the fluxes were measured on: the magnitude of 1 DN/s [mag].
+    #[serde(rename = "zeroPoint")]
+    pub zero_point: Option<f32>,
+    /// Pixel area map value at the source position, a factor in the fluxes.
+    #[serde(rename = "pixelAreaFactor")]
+    pub pixel_area_factor: Option<f32>,
     /// Forced PSF flux on science image (schema stub) [nJy].
     #[serde(rename = "scienceFlux")]
     pub science_flux: Option<f32>,
@@ -135,12 +144,17 @@ pub struct RomanDiaSource {
     pub roundness1: Option<f32>,
     /// Source roundness statistic (second moment ratio).
     pub roundness2: Option<f32>,
+    /// Ratio of the source's windowed long to short width; 1 is round.
+    pub elongation: Option<f32>,
     /// Peak pixel value in the difference image footprint.
     pub peak: Option<f32>,
     /// Measure of extendedness (schema stub).
     pub extendedness: Option<f32>,
     /// Reliability score from the real-bogus ML classifier.
     pub reliability: Option<f32>,
+    /// Score at or above which the classifier calls a detection real.
+    #[serde(rename = "reliabilityThreshold")]
+    pub reliability_threshold: Option<f32>,
     /// Version of the reliability classifier.
     #[serde(rename = "reliabilityVersion")]
     pub reliability_version: Option<String>,
@@ -159,8 +173,6 @@ pub struct RomanDiaSource {
     /// Uncertainty in ixy.
     #[serde(rename = "ixyErr")]
     pub ixy_err: Option<f32>,
-    /// Source elongation.
-    pub elong: Option<f32>,
     /// Bitmask of PSF-fit failure flags.
     #[serde(rename = "psfFitFlags")]
     pub psf_fit_flags: i64,
@@ -193,6 +205,15 @@ pub struct RomanDiaSource {
     /// Source is a candidate solar-system object.
     #[serde(rename = "isSSCandidate")]
     pub is_ss_candidate: Option<bool>,
+    /// MJD of the earliest exposure of the reference image covering this position (UTC scale).
+    #[serde(rename = "firstRefMjd")]
+    pub first_ref_mjd: Option<f64>,
+    /// MJD of the latest exposure of the reference image covering this position (UTC scale).
+    #[serde(rename = "lastRefMjd")]
+    pub last_ref_mjd: Option<f64>,
+    /// Object first detected at or before lastRefMjd, so the reference may hold its light.
+    #[serde(rename = "refMayContainObject")]
+    pub ref_may_contain_object: Option<bool>,
     /// RAPID field identifier.
     pub field: i32,
     /// HEALPix index at order 6.
@@ -334,12 +355,12 @@ pub struct RomanDiaObject {
     /// Mean declination of the object centroid; ICRS [deg].
     #[serde(rename = "meanDec")]
     pub mean_dec: Option<f64>,
-    /// Uncertainty in ra [deg].
-    #[serde(rename = "raErr")]
-    pub ra_err: Option<f32>,
-    /// Uncertainty in dec [deg].
-    #[serde(rename = "decErr")]
-    pub dec_err: Option<f32>,
+    /// Standard deviation of associated right ascensions [deg].
+    #[serde(rename = "raSigma")]
+    pub ra_sigma: Option<f32>,
+    /// Standard deviation of associated declinations [deg].
+    #[serde(rename = "decSigma")]
+    pub dec_sigma: Option<f32>,
     /// Total number of associated diaSources.
     #[serde(rename = "nDiaSources")]
     pub n_dia_sources: i32,
@@ -352,14 +373,9 @@ pub struct RomanDiaObject {
     /// Start of the validity interval for this object summary (UTC scale).
     #[serde(rename = "validityStartMjd")]
     pub validity_start_mjd: f64,
-    /// Number of times the object position fell on an observed image (stub).
-    pub ncovhist: Option<i32>,
-    /// MJD of the earliest exposure in the reference image (stub).
-    #[serde(rename = "firstRefMjd")]
-    pub first_ref_mjd: Option<f64>,
-    /// MJD of the latest exposure in the reference image (stub).
-    #[serde(rename = "lastRefMjd")]
-    pub last_ref_mjd: Option<f64>,
+    /// Number of L2 images whose footprint held the object position.
+    #[serde(rename = "nDiaCoverage")]
+    pub n_dia_coverage: Option<i32>,
 }
 
 /// Forced photometry at the object position on a difference image.
@@ -386,6 +402,10 @@ pub struct RomanDiaForcedSource {
     pub science_flux: Option<f32>,
     #[serde(rename = "scienceFluxErr")]
     pub science_flux_err: Option<f32>,
+    #[serde(rename = "zeroPoint")]
+    pub zero_point: Option<f32>,
+    #[serde(rename = "pixelAreaFactor")]
+    pub pixel_area_factor: Option<f32>,
     /// Effective mid-observation time (UTC scale) [MJD].
     #[serde(rename = "midpointMjd")]
     pub midpoint_mjd: f64,
@@ -474,7 +494,7 @@ pub struct RomanSsMatch {
     pub pred_v_mag: Option<f32>,
 }
 
-/// RAPID Avro alert schema v00.02.
+/// RAPID Avro alert schema v00.09.
 #[derive(Debug, PartialEq, Clone, Deserialize, Serialize)]
 pub struct RomanRawAvroAlert {
     #[serde(rename(deserialize = "schemaVersion"))]
@@ -517,9 +537,9 @@ fn deserialize_optional_id<'de, D>(deserializer: D) -> Result<Option<i64>, D::Er
 where
     D: Deserializer<'de>,
 {
-    match <Option<i64> as Deserialize>::deserialize(deserializer)? {
-        Some(0) | None => Ok(None),
-        Some(id) => Ok(Some(id)),
+    match i64::deserialize(deserializer)? {
+        0 => Ok(None),
+        id => Ok(Some(id)),
     }
 }
 
@@ -1229,7 +1249,7 @@ mod tests {
 
         let alert = alert.unwrap();
         assert_eq!(alert.candid, candid);
-        assert_eq!(alert.schema_version.as_deref(), Some("00.02"));
+        assert_eq!(alert.schema_version.as_deref(), Some("00.09"));
 
         assert_eq!(alert.dia_source.band.clone().unwrap(), Band::F146);
 
@@ -1255,9 +1275,9 @@ mod tests {
         assert!(alert.fp_hists.is_none());
         assert!(alert.ss_matches.is_none());
 
-        assert_eq!(alert.cutout_science.len(), 83520);
-        assert_eq!(alert.cutout_reference.len(), 83520);
-        assert_eq!(alert.cutout_difference.len(), 83520);
+        assert_eq!(alert.cutout_science.len(), 34560);
+        assert_eq!(alert.cutout_reference.len(), 34560);
+        assert_eq!(alert.cutout_difference.len(), 34560);
     }
 
     #[tokio::test]
