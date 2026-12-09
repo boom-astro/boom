@@ -906,6 +906,13 @@ pub struct ZtfAlert {
 /// server's async-insert flush on its own.
 const ALERT_BATCH_SIZE: usize = 100;
 
+/// A flushed batch whose photometry is still being written; its alerts are
+/// inserted once that write lands.
+struct InFlightBatch {
+    alerts: Vec<ZtfAlert>,
+    photometry: tokio::task::JoinHandle<Result<(), AlertError>>,
+}
+
 pub struct ZtfAlertWorker {
     xmatch_configs: Vec<conf::CatalogXmatchConfig>,
     host_galaxy_config: HostGalaxyConfig,
@@ -920,6 +927,7 @@ pub struct ZtfAlertWorker {
     /// Encoded rows for `ZTF_TABLES`, in its order.
     staged_rows: [Vec<u8>; 3],
     staged_alerts: Vec<ZtfAlert>,
+    in_flight: Option<InFlightBatch>,
 }
 
 impl ZtfAlertWorker {
@@ -939,25 +947,22 @@ impl ZtfAlertWorker {
 
     #[instrument(skip(self), err)]
     async fn get_survey_matches(&self, ra: f64, dec: f64) -> Result<ZtfAliases, AlertError> {
-        let lsst_matches = self
-            .get_matches(
+        let (lsst_matches, decam_matches) = futures::try_join!(
+            self.get_matches(
                 ra,
                 dec,
                 lsst::LSST_DEC_RANGE,
                 ZTF_LSST_XMATCH_RADIUS,
                 &self.lsst_alert_aux_collection,
-            )
-            .await?;
-
-        let decam_matches = self
-            .get_matches(
+            ),
+            self.get_matches(
                 ra,
                 dec,
                 decam::DECAM_DEC_RANGE,
                 ZTF_DECAM_XMATCH_RADIUS,
                 &self.decam_alert_aux_collection,
-            )
-            .await?;
+            ),
+        )?;
         Ok(ZtfAliases {
             lsst: lsst_matches,
             decam: decam_matches,
@@ -1090,19 +1095,93 @@ impl ZtfAlertWorker {
         Ok(())
     }
 
-    /// Writes the staged rows, one insert per table.
-    async fn write_staged_photometry(&mut self) -> Result<(), AlertError> {
-        let rows = std::mem::take(&mut self.staged_rows);
+    /// Writes `rows`, encoded for `ZTF_TABLES` in its order, one insert per table.
+    async fn write_photometry(
+        photometry: ClickhouseClient,
+        rows: [Vec<u8>; 3],
+    ) -> Result<(), AlertError> {
         futures::future::try_join_all(
             ZTF_TABLES
                 .iter()
                 .zip(rows)
                 .filter(|(_, rows)| !rows.is_empty())
-                .map(|(table, rows)| self.photometry.insert_json_rows_batched(table.name, rows)),
+                .map(|(table, rows)| photometry.insert_json_rows_batched(table.name, rows)),
         )
         .await
         .inspect_err(as_error!())?;
         Ok(())
+    }
+
+    /// Waits for the batch's photometry, then inserts its alerts, one result each.
+    async fn land(&self, batch: InFlightBatch) -> Vec<Result<ProcessAlertStatus, AlertError>> {
+        let started = std::time::Instant::now();
+        let written = batch.photometry.await.unwrap_or_else(|e| {
+            Err(AlertError::StagedWriteFailed(format!(
+                "photometry write panicked: {e}"
+            )))
+        });
+        debug!(
+            alerts = batch.alerts.len(),
+            waited_ms = started.elapsed().as_millis() as u64,
+            "photometry landed"
+        );
+        if let Err(e) = written {
+            return batch
+                .alerts
+                .iter()
+                .map(|_| Err(AlertError::StagedWriteFailed(e.to_string())))
+                .collect();
+        }
+        self.insert_alerts(&batch.alerts).await
+    }
+
+    /// Inserts the alerts in one request: each is `Added`, or `Exists` when
+    /// its candid is already there.
+    async fn insert_alerts(
+        &self,
+        alerts: &[ZtfAlert],
+    ) -> Vec<Result<ProcessAlertStatus, AlertError>> {
+        let added = |alert: &ZtfAlert| Ok(ProcessAlertStatus::Added(alert.candid));
+        let error = match self
+            .alert_collection
+            .insert_many(alerts)
+            .ordered(false)
+            .await
+        {
+            Ok(_) => return alerts.iter().map(added).collect(),
+            Err(error) => error,
+        };
+        let write_errors = match &*error.kind {
+            mongodb::error::ErrorKind::InsertMany(failure)
+                if failure.write_concern_error.is_none() =>
+            {
+                failure.write_errors.clone().unwrap_or_default()
+            }
+            _ => {
+                warn!(%error, "failed to insert alerts");
+                return alerts
+                    .iter()
+                    .map(|_| Err(AlertError::StagedWriteFailed(error.to_string())))
+                    .collect();
+            }
+        };
+        let mut results: Vec<_> = alerts.iter().map(added).collect();
+        for write_error in write_errors {
+            let Some(alert) = alerts.get(write_error.index) else {
+                continue;
+            };
+            results[write_error.index] = if write_error.code == 11000 {
+                Ok(ProcessAlertStatus::Exists(alert.candid))
+            } else {
+                warn!(
+                    candid = alert.candid,
+                    error = write_error.message,
+                    "failed to insert alert"
+                );
+                Err(AlertError::StagedWriteFailed(write_error.message))
+            };
+        }
+        results
     }
 
     /// Writes the alert's points to ClickHouse, where repeats of a point
@@ -1196,6 +1275,7 @@ impl AlertWorker for ZtfAlertWorker {
             photometry,
             staged_rows: Default::default(),
             staged_alerts: Vec::new(),
+            in_flight: None,
         };
         Ok(worker)
     }
@@ -1210,11 +1290,15 @@ impl AlertWorker for ZtfAlertWorker {
 
     async fn process_alert(&mut self, avro_bytes: &[u8]) -> Result<ProcessAlertStatus, AlertError> {
         match self.stage_alert(avro_bytes).await? {
-            ProcessAlertStatus::Staged(candid) => self.flush().await.pop().unwrap_or_else(|| {
-                Err(AlertError::StagedWriteFailed(format!(
-                    "flush returned no result for {candid}"
-                )))
-            }),
+            ProcessAlertStatus::Staged(candid) => {
+                let mut results = self.flush().await;
+                results.extend(self.flush().await);
+                results.pop().unwrap_or_else(|| {
+                    Err(AlertError::StagedWriteFailed(format!(
+                        "flush returned no result for {candid}"
+                    )))
+                })
+            }
             status => Ok(status),
         }
     }
@@ -1223,27 +1307,23 @@ impl AlertWorker for ZtfAlertWorker {
         ALERT_BATCH_SIZE
     }
 
-    /// Writes the photometry of every staged alert, then the alerts.
+    /// Starts writing the staged alerts' photometry and returns the results of
+    /// the batch flushed before them, so the write's wait for ClickHouse's
+    /// async-insert flush overlaps staging the next batch.
     async fn flush(&mut self) -> Vec<Result<ProcessAlertStatus, AlertError>> {
+        let previous = self.in_flight.take();
         let alerts = std::mem::take(&mut self.staged_alerts);
-        if alerts.is_empty() {
-            return Vec::new();
+        if !alerts.is_empty() {
+            let rows = std::mem::take(&mut self.staged_rows);
+            self.in_flight = Some(InFlightBatch {
+                alerts,
+                photometry: tokio::spawn(Self::write_photometry(self.photometry.clone(), rows)),
+            });
         }
-        if let Err(e) = self.write_staged_photometry().await {
-            return alerts
-                .iter()
-                .map(|_| Err(AlertError::StagedWriteFailed(e.to_string())))
-                .collect();
+        match previous {
+            Some(batch) => self.land(batch).await,
+            None => Vec::new(),
         }
-        let mut results = Vec::with_capacity(alerts.len());
-        for alert in &alerts {
-            results.push(
-                self.format_and_insert_alert(alert.candid, alert, &self.alert_collection)
-                    .await
-                    .inspect_err(as_error!()),
-            );
-        }
-        results
     }
 
     /// Writes everything but the alert and its photometry, which [`Self::flush`]
@@ -1825,6 +1905,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_alert_repeated_within_a_batch_exists() {
+        let mut worker = ztf_alert_worker().await;
+        let (candid, _, _, _, bytes) = AlertRandomizer::new_randomized(Survey::Ztf).get().await;
+        for _ in 0..2 {
+            let status = worker.stage_alert(&bytes).await.unwrap();
+            assert_eq!(status, ProcessAlertStatus::Staged(candid));
+        }
+        assert!(worker.flush().await.is_empty());
+        let results: Vec<_> = worker
+            .flush()
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            results,
+            [
+                ProcessAlertStatus::Added(candid),
+                ProcessAlertStatus::Exists(candid)
+            ]
+        );
+        drop_alert_from_collections(candid, &Survey::Ztf)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn test_staged_alerts_are_written_by_flush() {
         let mut worker = ztf_alert_worker().await;
         let mut staged = Vec::new();
@@ -1840,6 +1947,7 @@ mod tests {
             staged.push((candid, object_id));
         }
 
+        assert!(worker.flush().await.is_empty());
         let results = worker.flush().await;
         assert_eq!(results.len(), staged.len());
         for ((candid, object_id), result) in staged.iter().zip(results) {

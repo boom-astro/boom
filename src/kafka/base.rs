@@ -584,8 +584,21 @@ pub trait AlertConsumer: Sized + Clone + Send + Sync + 'static {
             let router = router.clone();
             let config = config.clone();
             let kafka_config = kafka_config.clone();
-            let handle = tokio::spawn(async move {
-                let result = consume_into(
+            // Each consumer gets its own thread and runtime: `BaseConsumer::poll`
+            // blocks for up to `KAFKA_TIMEOUT_SECS`, and on a shared runtime that
+            // starves the other consumers' Valkey pushes until they time out.
+            let handle = tokio::task::spawn_blocking(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        log_error!(error, "failed to start consumer runtime");
+                        return;
+                    }
+                };
+                let result = runtime.block_on(consume_into(
                     &i.to_string(),
                     subscribe_to,
                     &output_queue,
@@ -596,8 +609,7 @@ pub trait AlertConsumer: Sized + Clone + Send + Sync + 'static {
                     &kafka_config,
                     exit_on_eof,
                     survey,
-                )
-                .await;
+                ));
                 if let Err(error) = result {
                     log_error!(error, "failed to consume partitions");
                 }

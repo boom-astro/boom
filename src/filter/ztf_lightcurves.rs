@@ -323,6 +323,7 @@ impl LightcurveStager {
                         objects_points::<Map<String, Value>>(
                             &self.photometry,
                             table,
+                            &[],
                             object_ids,
                             Some(min_jd - window),
                         )

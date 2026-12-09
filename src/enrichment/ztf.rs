@@ -80,6 +80,21 @@ pub struct ZtfAlertPhotometry {
     pub programid: i32,
 }
 
+/// The ClickHouse columns `ZtfAlertPhotometry` is read from.
+const ALERT_PHOTOMETRY_COLUMNS: &[&str] = &[
+    "jd",
+    "magpsf",
+    "sigmapsf",
+    "diffmaglim",
+    "psfFlux",
+    "psfFluxErr",
+    "band",
+    "ra",
+    "dec",
+    "snr_psf",
+    "programid",
+];
+
 #[serdavro]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// Represents ZTF forced photometry data we retrieve from the database
@@ -107,6 +122,22 @@ pub struct ZtfForcedPhotometry {
     pub programid: i32,
     pub procstatus: Option<String>,
 }
+
+/// The ClickHouse columns `ZtfForcedPhotometry` is read from; `ztf_fp_hists`
+/// has no `ra`/`dec`.
+const FORCED_PHOTOMETRY_COLUMNS: &[&str] = &[
+    "jd",
+    "magpsf",
+    "sigmapsf",
+    "diffmaglim",
+    "forcediffimflux",
+    "forcediffimfluxunc",
+    "band",
+    "magzpsci",
+    "snr_psf",
+    "programid",
+    "procstatus",
+];
 
 #[serdavro]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -391,9 +422,27 @@ pub async fn fetch_ztf_lightcurves(
     ids.sort_unstable();
     ids.dedup();
     let (mut detections, mut nondetections, mut forced) = tokio::try_join!(
-        objects_points::<ZtfAlertPhotometry>(ch, &ZTF_PRV_CANDIDATES, &ids, None),
-        objects_points::<ZtfAlertPhotometry>(ch, &ZTF_PRV_NONDETECTIONS, &ids, None),
-        objects_points::<ZtfForcedPhotometry>(ch, &ZTF_FP_HISTS, &ids, None),
+        objects_points::<ZtfAlertPhotometry>(
+            ch,
+            &ZTF_PRV_CANDIDATES,
+            ALERT_PHOTOMETRY_COLUMNS,
+            &ids,
+            None
+        ),
+        objects_points::<ZtfAlertPhotometry>(
+            ch,
+            &ZTF_PRV_NONDETECTIONS,
+            ALERT_PHOTOMETRY_COLUMNS,
+            &ids,
+            None
+        ),
+        objects_points::<ZtfForcedPhotometry>(
+            ch,
+            &ZTF_FP_HISTS,
+            FORCED_PHOTOMETRY_COLUMNS,
+            &ids,
+            None
+        ),
     )?;
     Ok(ids
         .into_iter()
@@ -2377,6 +2426,23 @@ mod enrichment_stamp_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photometry_columns_exist_in_their_tables() {
+        for (table, columns) in [
+            (&ZTF_PRV_CANDIDATES, ALERT_PHOTOMETRY_COLUMNS),
+            (&ZTF_PRV_NONDETECTIONS, ALERT_PHOTOMETRY_COLUMNS),
+            (&ZTF_FP_HISTS, FORCED_PHOTOMETRY_COLUMNS),
+        ] {
+            for column in columns {
+                assert!(
+                    table.columns.contains(&format!("`{column}` ")),
+                    "{} has no column {column}",
+                    table.name
+                );
+            }
+        }
+    }
 
     fn sample_classifications() -> ZtfAlertClassifications {
         ZtfAlertClassifications {

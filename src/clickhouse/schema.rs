@@ -15,7 +15,8 @@ pub struct Table {
 
 impl Table {
     /// Rows sharing `(objectId, jd)` collapse to the highest `_version` at
-    /// merge time; read with `FINAL` for an exact view before that.
+    /// merge time; until then a read keeps the highest itself, with `FINAL` or
+    /// as `photometry::objects_points` does.
     fn create_sql(&self, client: &ClickhouseClient) -> String {
         format!(
             "CREATE TABLE IF NOT EXISTS {} (\

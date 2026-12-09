@@ -5,7 +5,7 @@
 
 set -euo pipefail
 
-URI="mongodb://mongoadmin:mongoadminsecret@mongo:27017/$DB_NAME?authSource=admin"
+URI="${MONGO_BASE_URI:-mongodb://mongoadmin:mongoadminsecret@mongo:27017}/$DB_NAME?authSource=admin"
 
 mongosh "$URI" --quiet --eval "
     db.tasks.insertOne({

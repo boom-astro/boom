@@ -21,7 +21,7 @@ use crate::{
     },
 };
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::{collections::HashMap, fmt::Debug, future::Future, io::Read, sync::LazyLock};
 
 use apache_avro::{from_avro_datum, from_value, Schema};
@@ -1360,7 +1360,9 @@ pub trait AlertWorker: Send {
     }
 
     /// Writes what was staged, returning one result per `Staged` alert, in
-    /// staging order.
+    /// staging order. It may leave the latest alerts' writes in flight and
+    /// return their results from a later call; a call with nothing newly
+    /// staged returns every result still owed.
     async fn flush(&mut self) -> Vec<Result<ProcessAlertStatus, AlertError>> {
         Vec::new()
     }
@@ -1372,30 +1374,45 @@ pub fn alert_temp_queue_name(input_queue_name: &str) -> String {
     format!("{}_temp", input_queue_name)
 }
 
-/// Requeue alerts left in the temp queue by a dead worker. No worker must be running.
+/// One worker's temp queue. Removing a handled alert scans the queue, so a
+/// queue shared by every worker makes each removal cost the whole fleet's
+/// in-progress alerts.
+pub fn alert_worker_temp_queue_name(input_queue_name: &str, worker_id: &Uuid) -> String {
+    format!("{}_{}", alert_temp_queue_name(input_queue_name), worker_id)
+}
+
+/// Requeue alerts left in temp queues by dead workers. No worker must be running.
 pub async fn recover_temp_queue(
     con: &mut redis::aio::MultiplexedConnection,
     input_queue_name: &str,
 ) -> Result<usize, AlertWorkerError> {
-    let temp_queue_name = alert_temp_queue_name(input_queue_name);
-    let pending: usize = con.llen(&temp_queue_name).await?;
-    let mut recovered = 0;
-    // Onto the tail the worker pops next, the earliest-popped packet last, so
-    // they are retried first and in their original order.
-    for _ in 0..pending {
-        let moved: Option<Vec<u8>> = con
-            .lmove(
-                &temp_queue_name,
-                input_queue_name,
-                redis::Direction::Left,
-                redis::Direction::Right,
-            )
-            .await
-            .inspect_err(as_error!("failed to requeue an alert from the temp queue"))?;
-        if moved.is_none() {
-            break;
+    let shared = alert_temp_queue_name(input_queue_name);
+    let mut temp_queues = vec![shared.clone()];
+    {
+        let mut keys: redis::AsyncIter<String> = con.scan_match(format!("{shared}_*")).await?;
+        while let Some(key) = keys.next_item().await {
+            temp_queues.push(key?);
         }
-        recovered += 1;
+    }
+    let mut recovered = 0;
+    for temp_queue_name in &temp_queues {
+        // Onto the tail the worker pops next, the earliest-popped packet last, so
+        // they are retried first and in their original order.
+        loop {
+            let moved: Option<Vec<u8>> = con
+                .lmove(
+                    temp_queue_name,
+                    input_queue_name,
+                    redis::Direction::Left,
+                    redis::Direction::Right,
+                )
+                .await
+                .inspect_err(as_error!("failed to requeue an alert from the temp queue"))?;
+            if moved.is_none() {
+                break;
+            }
+            recovered += 1;
+        }
     }
     Ok(recovered)
 }
@@ -1454,7 +1471,7 @@ async fn remove_from_temp_queue(
     retry_valkey("valkey_lrem", survey, || {
         let mut con = con.clone();
         async move {
-            con.lrem::<&str, &Vec<u8>, isize>(temp_queue_name, 1, avro_bytes)
+            con.lrem::<&str, &Vec<u8>, isize>(temp_queue_name, -1, avro_bytes)
                 .await
         }
     })
@@ -1523,7 +1540,7 @@ pub async fn run_alert_worker<T: AlertWorker>(
     let input_queue_name = queues
         .input
         .unwrap_or_else(|| alert_processor.input_queue_name());
-    let temp_queue_name = alert_temp_queue_name(&input_queue_name);
+    let temp_queue_name = alert_worker_temp_queue_name(&input_queue_name, &worker_id);
     let output_queue_name = queues
         .output
         .unwrap_or_else(|| alert_processor.output_queue_name());
@@ -1573,6 +1590,9 @@ pub async fn run_alert_worker<T: AlertWorker>(
         KeyValue::new("status", "error"),
         KeyValue::new("reason", "output_queue"),
     ];
+    // Alerts staged but not yet handled, oldest first; see `AlertWorker::flush`.
+    let mut pending = VecDeque::new();
+    let mut terminating = false;
     loop {
         if !stats.is_empty() && last_stats_flush.elapsed() >= STATS_FLUSH_INTERVAL {
             ingest_stats::flush(&db, &survey_name, &mut stats).await;
@@ -1580,25 +1600,27 @@ pub async fn run_alert_worker<T: AlertWorker>(
         }
         // check for command from threadpool
         if command_check_countdown == 0 {
-            if should_terminate(&mut receiver) {
-                break;
-            }
+            terminating |= should_terminate(&mut receiver);
             command_check_countdown = command_interval;
+        }
+        if terminating && pending.is_empty() {
+            break;
         }
 
         ACTIVE.add(1, &active_attrs);
 
         // Stage what the queue holds, up to the batch size, then write it at once.
-        let mut batch = Vec::new();
+        let mut staged = 0;
         let mut input_error = false;
-        while batch.len() < batch_size && command_check_countdown > 0 {
+        while !terminating && staged < batch_size && command_check_countdown > 0 {
             command_check_countdown -= 1;
             match retrieve_avro_bytes(&con, &survey_name, &input_queue_name, &temp_queue_name).await
             {
                 Ok(Some(avro_bytes)) => {
                     let (received_ms, payload) = ingest_stats::unwrap(&avro_bytes);
                     let result = alert_processor.stage_alert(payload).await;
-                    batch.push((avro_bytes, received_ms, result));
+                    pending.push_back((avro_bytes, received_ms, result));
+                    staged += 1;
                 }
                 Ok(None) => {
                     trace!("queue is empty");
@@ -1612,7 +1634,7 @@ pub async fn run_alert_worker<T: AlertWorker>(
                 }
             }
         }
-        if batch.is_empty() {
+        if staged == 0 && pending.is_empty() {
             ACTIVE.add(-1, &active_attrs);
             let delay = if input_error {
                 tokio::time::Duration::from_secs(VALKEY_ERROR_DELAY_SECS)
@@ -1624,14 +1646,28 @@ pub async fn run_alert_worker<T: AlertWorker>(
         }
 
         let mut flushed = alert_processor.flush().await.into_iter();
+        let owes_everything = staged == 0;
         let mut output_error = None;
-        for (avro_bytes, received_ms, mut process_result) in batch {
-            if let Ok(ProcessAlertStatus::Staged(candid)) = process_result {
-                process_result = flushed.next().unwrap_or_else(|| {
-                    Err(AlertError::StagedWriteFailed(format!(
+        while let Some((_, _, result)) = pending.front() {
+            let owed = match result {
+                Ok(ProcessAlertStatus::Staged(candid)) => Some(*candid),
+                _ => None,
+            };
+            let flushed_result = match owed {
+                Some(candid) => match flushed.next() {
+                    Some(result) => Some(result),
+                    None if owes_everything => Some(Err(AlertError::StagedWriteFailed(format!(
                         "flush returned no result for {candid}"
-                    )))
-                });
+                    )))),
+                    // Still being written; handled after a later flush.
+                    None => break,
+                },
+                None => None,
+            };
+            let (avro_bytes, received_ms, mut process_result) =
+                pending.pop_front().expect("front was just read");
+            if let Some(result) = flushed_result {
+                process_result = result;
             }
             if let (Ok(ProcessAlertStatus::Added(candid)), Some(received_ms)) =
                 (&process_result, received_ms)
@@ -1681,12 +1717,19 @@ pub async fn run_alert_worker<T: AlertWorker>(
 
 #[cfg(test)]
 mod queue_tests {
-    use super::{alert_temp_queue_name, recover_temp_queue, retrieve_avro_bytes};
+    use super::{
+        alert_temp_queue_name, alert_worker_temp_queue_name, recover_temp_queue,
+        retrieve_avro_bytes,
+    };
     use crate::{conf, kafka::push_to_queue, utils::testing::TEST_CONFIG_FILE};
     use redis::AsyncCommands;
 
-    async fn pop(con: &redis::aio::MultiplexedConnection, input: &str) -> Option<String> {
-        retrieve_avro_bytes(con, "TEST", input, &alert_temp_queue_name(input))
+    async fn pop(
+        con: &redis::aio::MultiplexedConnection,
+        input: &str,
+        temp: &str,
+    ) -> Option<String> {
+        retrieve_avro_bytes(con, "TEST", input, temp)
             .await
             .unwrap()
             .map(|packet| String::from_utf8(packet).unwrap())
@@ -1695,25 +1738,37 @@ mod queue_tests {
     #[tokio::test]
     async fn test_packets_are_processed_in_arrival_order() {
         let input = "TEST_order_alerts_packets_queue";
-        let temp = alert_temp_queue_name(input);
+        let shared = alert_temp_queue_name(input);
+        let worker = alert_worker_temp_queue_name(input, &uuid::Uuid::new_v4());
         let config = conf::load_config(Some(TEST_CONFIG_FILE)).unwrap();
         let mut con = config.build_redis().await.unwrap();
-        con.del::<_, usize>(&[input, temp.as_str()]).await.unwrap();
+        con.del::<_, usize>(&[input, shared.as_str()])
+            .await
+            .unwrap();
 
-        for packet in ["a", "b", "c", "d"] {
+        for packet in ["a", "b", "c", "d", "e"] {
             push_to_queue(&con, input, packet.as_bytes()).await.unwrap();
         }
-        assert_eq!(pop(&con, input).await.as_deref(), Some("a"));
-        assert_eq!(pop(&con, input).await.as_deref(), Some("b"));
+        assert_eq!(pop(&con, input, &shared).await.as_deref(), Some("a"));
+        assert_eq!(pop(&con, input, &worker).await.as_deref(), Some("b"));
+        assert_eq!(pop(&con, input, &worker).await.as_deref(), Some("c"));
 
-        // The worker dies with "a" and "b" in flight; they are retried first.
-        assert_eq!(recover_temp_queue(&mut con, input).await.unwrap(), 2);
+        // Workers die with "a", "b" and "c" in flight; they are retried first,
+        // each worker's in its own order.
+        assert_eq!(recover_temp_queue(&mut con, input).await.unwrap(), 3);
         let mut order = vec![];
-        while let Some(packet) = pop(&con, input).await {
+        while let Some(packet) = pop(&con, input, &shared).await {
             order.push(packet);
         }
-        assert_eq!(order, ["a", "b", "c", "d"]);
+        let mut recovered = order[..3].to_vec();
+        let at = |packet: &str| order.iter().position(|p| p == packet);
+        assert!(at("b") < at("c"));
+        recovered.sort();
+        assert_eq!(recovered, ["a", "b", "c"]);
+        assert_eq!(order[3..], ["d", "e"]);
 
-        con.del::<_, usize>(&[input, temp.as_str()]).await.unwrap();
+        con.del::<_, usize>(&[input, shared.as_str(), worker.as_str()])
+            .await
+            .unwrap();
     }
 }

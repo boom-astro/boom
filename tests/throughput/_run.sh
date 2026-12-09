@@ -68,6 +68,11 @@ if [ "${BOOM_GPU__ENABLED:-false}" = "true" ] && [ "$PLATFORM" = "linux" ]; then
     COMPOSE_CONFIG+=("-f" "$TESTS_DIR/throughput/compose.cuda.yaml")
 fi
 
+if [ "${EXTERNAL_MONGO:-false}" = "true" ]; then
+    COMPOSE_CONFIG+=("-f" "$TESTS_DIR/throughput/compose.external-mongo.yaml")
+fi
+DB_NAME="${BOOM_DB_NAME:-boom-benchmarking}"
+
 # Further overrides, colon-separated, e.g. to start from prepared databases.
 if [ -n "${EXTRA_COMPOSE_FILES:-}" ]; then
     IFS=: read -ra EXTRA <<< "$EXTRA_COMPOSE_FILES"
@@ -107,10 +112,11 @@ run_mongo_query(){
     local query="$1"
     local as_admin="${2:-false}"
     local auth=""
-    if [ "$as_admin" == "true" ]; then
+    if [ "$as_admin" == "true" ] || [ "${EXTERNAL_MONGO:-false}" = "true" ]; then
         auth="/admin?authSource=admin"
     fi
-    docker compose "${COMPOSE_CONFIG[@]}" exec -T mongo mongosh "mongodb://mongoadmin:mongoadminsecret@localhost:27017${auth}" --quiet --eval "$query"
+    # The external login stays in the container's environment, off the command line.
+    docker compose "${COMPOSE_CONFIG[@]}" exec -T mongo sh -c 'mongosh "${MONGO_BASE_URI:-mongodb://mongoadmin:mongoadminsecret@localhost:27017}$0" --quiet --eval "$1"' "$auth" "$query"
 }
 
 # Run a MongoDB count query and return a clean integer string.
@@ -121,6 +127,33 @@ mongo_count() {
     raw=$(printf '%s\n' "$raw" | tail -n 1 | tr -d '\r')
     raw=$(printf '%s' "$raw" | tr -cd '0-9')
     echo "${raw:-0}"
+}
+
+# Each collection's latency counters (ops, total micros, histogram);
+# io_stats.py takes the difference of two of them.
+mongo_latency() {
+    run_mongo_query '
+const d = db.getSiblingDB("'"$DB_NAME"'");
+const out = {};
+for (const name of d.getCollectionNames().filter((n) => !'"${EXTERNAL_MONGO:-false}"' || /^(ZTF_|filters)/.test(n))) {
+  let s;
+  try {
+    s = d.getCollection(name).aggregate([{ $collStats: { latencyStats: { histograms: true } } }]).toArray()[0];
+  } catch (e) {
+    continue;
+  }
+  if (!s) continue;
+  out[name] = {};
+  for (const kind of ["reads", "writes", "commands"]) {
+    const l = s.latencyStats[kind];
+    out[name][kind] = {
+      ops: Number(l.ops),
+      micros: Number(l.latency),
+      histogram: (l.histogram || []).map((b) => [Number(b.micros), Number(b.count)]),
+    };
+  }
+}
+print(JSON.stringify(out));' | tail -n 1
 }
 
 # Remove any existing containers
@@ -231,8 +264,25 @@ fi
 # Wait for alerts ingestion
 # -----------------------------
 echo "$(current_datetime) - Waiting for all alerts to be ingested"
+# Read/write speeds cover from here to the last filter; see io_stats.py.
+IO_START=$(date -u +%s)
+mongo_latency > "$LOGS_DIR/mongo_latency_start.json" || echo "WARNING: no MongoDB latency snapshot"
 START_TIME=$(date +%s)
-while [ "$(mongo_count "db.getSiblingDB('boom-benchmarking').ZTF_alerts.countDocuments()")" -lt "$EXPECTED_ALERTS" ]; do
+# With ACCEPT_SHORT_SECS set, a count that stops growing for that long is all
+# that will arrive, as when several consumer processes replay a night.
+LAST_COUNT=-1
+LAST_CHANGE=$START_TIME
+while true; do
+    COUNT=$(mongo_count "db.getSiblingDB('$DB_NAME').ZTF_alerts.countDocuments()")
+    [ "$COUNT" -ge "$EXPECTED_ALERTS" ] && break
+    if [ "$COUNT" -ne "$LAST_COUNT" ]; then
+        LAST_COUNT=$COUNT
+        LAST_CHANGE=$(date +%s)
+    elif [ -n "${ACCEPT_SHORT_SECS:-}" ] && [ $(($(date +%s) - LAST_CHANGE)) -ge "$ACCEPT_SHORT_SECS" ]; then
+        echo -e "$(current_datetime) - ${YELLOW}Ingestion stopped at $COUNT of $EXPECTED_ALERTS alerts; continuing with $COUNT${END}"
+        EXPECTED_ALERTS=$COUNT
+        break
+    fi
     CURRENT_TIME=$(date +%s)
     ELAPSED_TIME=$((CURRENT_TIME - START_TIME))
     if [ $ELAPSED_TIME -ge $TIMEOUT_SECS ]; then
@@ -251,7 +301,7 @@ echo "$(current_datetime) - All $EXPECTED_ALERTS alerts ingested in $INGESTION_T
 # -----------------------------
 echo "$(current_datetime) - Waiting for all alerts to be classified"
 START_TIME=$(date +%s)
-while [ "$(mongo_count "db.getSiblingDB('boom-benchmarking').ZTF_alerts.countDocuments({ classifications: { \$exists: true } })")" -lt "$EXPECTED_ALERTS" ]; do
+while [ "$(mongo_count "db.getSiblingDB('$DB_NAME').ZTF_alerts.countDocuments({ classifications: { \$exists: true } })")" -lt "$EXPECTED_ALERTS" ]; do
     CURRENT_TIME=$(date +%s)
     ELAPSED_TIME=$((CURRENT_TIME - START_TIME))
     if [ $ELAPSED_TIME -ge $TIMEOUT_SECS ]; then
@@ -287,6 +337,8 @@ done
 END_TIME=$(date +%s)
 FILTERING_TIME=$((END_TIME - START_TIME))
 echo "$(current_datetime) - All $EXPECTED_ALERTS alerts filtered in $FILTERING_TIME seconds"
+IO_END=$(date -u +%s)
+mongo_latency > "$LOGS_DIR/mongo_latency_end.json" || echo "WARNING: no MongoDB latency snapshot"
 
 echo "$(current_datetime) - All alerts ingested, classified, and filtered"
 echo "$(current_datetime) - Reading from Kafka output topic"
@@ -298,7 +350,7 @@ uv run "$TESTS_DIR/throughput/read-kafka-output.py"
 echo "$(current_datetime) - Collecting MongoDB collection stats"
 
 MONGO_RESULT="$({ run_mongo_query '
-const dbName = "boom-benchmarking";
+const dbName = "'"$DB_NAME"'";
 const d = db.getSiblingDB(dbName);
 function collectionStats(name) {
 	const c = d.getCollection(name);
@@ -315,6 +367,8 @@ function collectionStats(name) {
 const collectionNames = d
 	.getCollectionInfos({ type: "collection" })
 	.map((info) => info.name)
+	// An external database also holds the catalogs, too large to count.
+	.filter((n) => !'"${EXTERNAL_MONGO:-false}"' || /^(ZTF_|filters)/.test(n))
 	.sort();
 // The share of aux that is light curves, to set against ClickHouse below.
 const lightCurveTotals = { _id: null, objects: { $sum: 1 }, bson_bytes: { $sum: { $bsonSize: "$$ROOT" } } };
@@ -365,6 +419,33 @@ run_clickhouse_query "
     FROM system.parts WHERE database = 'boom' AND active
     GROUP BY table ORDER BY table FORMAT JSON" > "$LOGS_DIR/clickhouse_stats.json"
 echo "$(current_datetime) - Wrote ClickHouse table stats to $LOGS_DIR/clickhouse_stats.json"
+
+echo "$(current_datetime) - Collecting read/write speeds"
+IO_WINDOW="event_time BETWEEN toDateTime($IO_START) AND toDateTime($IO_END)"
+{
+    run_clickhouse_query "SYSTEM FLUSH LOGS"
+    # Async inserts show 0 rows here; the async insert log below has them.
+    run_clickhouse_query "
+        SELECT replaceOne(tables[1], 'boom.', '') AS table,
+               multiIf(query_kind = 'Insert', 'write',
+                       startsWith(query, 'SELECT *'), 'read all columns', 'read') AS kind,
+               count() AS queries, round(avg(query_duration_ms)) AS avg_ms,
+               quantile(0.5)(query_duration_ms) AS p50_ms,
+               quantile(0.9)(query_duration_ms) AS p90_ms,
+               quantile(0.99)(query_duration_ms) AS p99_ms,
+               sum(result_rows) AS rows,
+               round(sum(result_bytes) / 1e6, 1) AS mb,
+               round(sum(read_bytes) / 1e6) AS mb_scanned
+        FROM system.query_log
+        WHERE type = 'QueryFinish' AND query_kind IN ('Insert', 'Select') AND user = 'boom'
+          AND length(tables) = 1 AND startsWith(tables[1], 'boom.') AND $IO_WINDOW
+        GROUP BY table, kind ORDER BY table, kind FORMAT JSON" > "$LOGS_DIR/clickhouse_queries.json"
+    run_clickhouse_query "
+        SELECT table, count() AS flushes, sum(rows) AS rows, sum(bytes) AS bytes
+        FROM system.asynchronous_insert_log WHERE status = 'Ok' AND $IO_WINDOW
+        GROUP BY table FORMAT JSON" > "$LOGS_DIR/clickhouse_async_inserts.json"
+    uv run "$TESTS_DIR/throughput/io_stats.py" "$LOGS_DIR" "$((IO_END - IO_START))"
+} || echo "WARNING: read/write speeds not collected"
 
 # -----------------------------
 # Stop all instances

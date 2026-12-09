@@ -90,11 +90,12 @@ struct Keyed<T> {
 }
 
 /// Several objects' rows in `table` from `min_jd` on, oldest first, keyed by
-/// `objectId`. A row that does not deserialize as `T` is skipped, and the
-/// count logged.
+/// `objectId`, holding only `columns`, or every column when it is empty. A row
+/// that does not deserialize as `T` is skipped, and the count logged.
 pub async fn objects_points<T: DeserializeOwned>(
     ch: &ClickhouseClient,
     table: &Table,
+    columns: &[&str],
     object_ids: &[&str],
     min_jd: Option<f64>,
 ) -> Result<HashMap<String, Vec<T>>, ClickhouseError> {
@@ -104,12 +105,23 @@ pub async fn objects_points<T: DeserializeOwned>(
     }
     let oids = array_param(object_ids);
     let min_jd = min_jd.unwrap_or(f64::NEG_INFINITY).to_string();
+    let select = if columns.is_empty() {
+        "*".to_string()
+    } else {
+        std::iter::once("objectId")
+            .chain(columns.iter().copied())
+            .map(|column| format!("`{column}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // `LIMIT 1 BY` keeps each point's newest version, the rows `FINAL` would
+    // return, without `FINAL`'s merge of every part the objects span.
     let body = ch
         .query(
             &format!(
-                "SELECT * FROM {} FINAL \
+                "SELECT {select} FROM {} \
                  WHERE objectId IN {{oids:Array(String)}} AND jd >= {{min_jd:Float64}} \
-                 ORDER BY objectId, jd \
+                 ORDER BY objectId, jd, _version DESC LIMIT 1 BY objectId, jd \
                  FORMAT JSONEachRow SETTINGS output_format_json_quote_64bit_integers = 0",
                 ch.qualified(table.name)
             ),
