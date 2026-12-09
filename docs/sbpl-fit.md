@@ -313,7 +313,7 @@ flux to magnitudes with `23.9 - 2.5 * log10(F)`.
 | Break epoch (JD) | `t0 + tb` | Where `loga` is defined |
 | Color | `-0.29 * beta` | *g − r*, constant in this model |
 | Break flux in a band | `10**loga * (ν_band / 1e15)**beta` | µJy |
-| Rise constrained? | `alpha1 < 10` and small `t0_err` | See [`alpha1`](#alpha1-alpha2--temporal-indices) |
+| Rise constrained? | `alpha1 < 10` and small `t0_err` | See [`alpha1`](#alpha1-alpha2-temporal-indices) |
 
 ## Caveats
 
@@ -344,5 +344,5 @@ specifically want the historical view.
 | What | Where |
 | --- | --- |
 | Model, bounds, PSO, L-BFGS refinement | [`sbpl-pso`](https://github.com/frenbox/sbpl-pso) |
-| Photometry selection, batch fitting, Mongo writes | [`src/enrichment/ztf.rs`](../src/enrichment/ztf.rs) |
-| GPU context setup | [`src/enrichment/models/mod.rs`](../src/enrichment/models/mod.rs) |
+| Photometry selection, batch fitting, Mongo writes | [`src/enrichment/ztf.rs`](https://github.com/boom-astro/boom/blob/main/src/enrichment/ztf.rs) |
+| GPU context setup | [`src/enrichment/models/mod.rs`](https://github.com/boom-astro/boom/blob/main/src/enrichment/models/mod.rs) |

@@ -72,6 +72,7 @@ nav:
   - Classification and fits:
       - AppleCiDER: applecider.md
       - Villar light-curve fits: villar-fit.md
+      - SBPL light-curve fits: sbpl-fit.md
       - Gaussian-process light-curve fits: gp-fit.md
       - Arnett and temperature fits: lightcurve-fits.md
       - Microlensing fits: microlensing-fit.md
