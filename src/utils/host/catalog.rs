@@ -839,6 +839,9 @@ mod projection_tests {
             "photometry_match_arcsec",
             "ps1_fallback",
             "stellar_mass_catalog",
+            "p_unobserved",
+            "require_host_over_none",
+            "surveys",
         ];
         for (name, config) in deployment_configs() {
             let Some(block) = config.split("\nhost_galaxy:").nth(1) else {
@@ -850,7 +853,11 @@ mod projection_tests {
                     break;
                 }
                 let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') || !trimmed.contains(':') {
+                if line.starts_with("   ")
+                    || trimmed.is_empty()
+                    || trimmed.starts_with('#')
+                    || !trimmed.contains(':')
+                {
                     continue;
                 }
                 let key = trimmed.split(':').next().unwrap().trim();
