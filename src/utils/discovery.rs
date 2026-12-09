@@ -489,6 +489,8 @@ fn at_site_precision(cfg: &TrackletConfig, site: Option<&Site>) -> TrackletConfi
     }
 }
 
+const MAX_PAIR_PARTNERS: usize = 3;
+
 /// Tracklets found independently in each night the detections span.
 pub fn tracklets_per_night(detections: &[Detection], cfg: &TrackletConfig) -> Vec<Tracklet> {
     let mut by_night: HashMap<(i64, Option<&str>), Vec<Detection>> = HashMap::new();
@@ -505,7 +507,18 @@ pub fn tracklets_per_night(detections: &[Detection], cfg: &TrackletConfig) -> Ve
     nights
         .par_iter()
         .flat_map(|((night, site), dets)| {
-            let found = find_tracklets(dets, &at_site_precision(cfg, dets[0].site.as_ref()));
+            let mut found = find_tracklets(dets, &at_site_precision(cfg, dets[0].site.as_ref()));
+            let mut partners: HashMap<i64, usize> = HashMap::new();
+            for id in found
+                .iter()
+                .filter(|t| t.ids.len() == 2)
+                .flat_map(|t| &t.ids)
+            {
+                *partners.entry(*id).or_default() += 1;
+            }
+            found.retain(|t| {
+                t.ids.len() > 2 || t.ids.iter().all(|id| partners[id] <= MAX_PAIR_PARTNERS)
+            });
             info!(
                 "night {}{}: {} detections -> {} tracklets",
                 night,
@@ -2135,6 +2148,32 @@ mod tests {
             .map(|d| Detection { site: None, ..*d })
             .collect();
         assert_eq!(tracklets_per_night(&at_utc_midnight, &cfg).len(), 2);
+    }
+
+    #[test]
+    fn test_a_pair_is_dropped_when_either_detection_pairs_with_many_others() {
+        let at = |id: i64, jd: f64, ra: f64, dec: f64| Detection {
+            id,
+            jd,
+            ra,
+            dec,
+            ..detection(id, jd)
+        };
+        let (t0, t1) = (2460000.70, 2460000.75);
+        let mut dets = vec![at(1, t0, 120.0, 20.0), at(2, t1, 120.0, 20.015)];
+        let crowded = [(0.016, 0.0), (-0.016, 0.0), (0.0, 0.015), (0.0, -0.015)];
+        dets.push(at(10, t0, 140.0, 20.0));
+        for (k, (dra, ddec)) in crowded.iter().enumerate() {
+            dets.push(at(11 + k as i64, t1, 140.0 + dra, 20.0 + ddec));
+        }
+        let cfg = TrackletConfig::default();
+        let ids: Vec<Vec<i64>> = tracklets_per_night(&dets, &cfg)
+            .into_iter()
+            .map(|t| t.ids)
+            .collect();
+        assert_eq!(ids, vec![vec![1, 2]]);
+        dets.truncate(2 + 1 + 3);
+        assert_eq!(tracklets_per_night(&dets, &cfg).len(), 4);
     }
 
     fn detection(id: i64, jd: f64) -> Detection {
