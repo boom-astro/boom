@@ -1541,7 +1541,7 @@ pub async fn post_filter_test_simulated(
                 return response::bad_request(&format!("Filter build failed with error: {e}"));
             }
         };
-    let warnings = ["classifications", "villar_fit", "track"]
+    let warnings = ["classifications", "villar_fit", "sbpl_fit", "track"]
         .into_iter()
         .filter(|field| uses_field_in_filter(&body.pipeline, field).is_some())
         .map(|field| {
@@ -1827,6 +1827,8 @@ pub struct ZtfAlertToFilter {
     pub host_galaxy: Option<HostGalaxyAssociation>,
     /// Absent without a GPU, NaN everywhere when the fit was skipped.
     pub villar_fit: Option<VillarFit>,
+    /// Absent without a GPU, NaN parameters when the fit was skipped.
+    pub sbpl_fit: Option<SbplFit>,
     /// Joined only for alerts with `properties.sso.designation`, others are dropped.
     pub sso_history: Option<Vec<SsoHistoryEntry>>,
 }
@@ -1865,6 +1867,28 @@ pub struct VillarFit {
     pub tau_fall_ztf_g: f64,
     #[serde(rename = "extra_sigma_ZTF_g")]
     pub extra_sigma_ztf_g: f64,
+}
+
+#[serdavro]
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SbplFit {
+    pub alpha1: f64,
+    pub alpha2: f64,
+    pub beta: f64,
+    pub logd: f64,
+    pub loga: f64,
+    pub tb: f64,
+    pub t0: f64,
+    pub alpha1_err: f64,
+    pub alpha2_err: f64,
+    pub beta_err: f64,
+    pub logd_err: f64,
+    pub loga_err: f64,
+    pub tb_err: f64,
+    pub t0_err: f64,
+    pub reduced_chi2: f64,
+    pub n_obs: i64,
+    pub n_bands: i64,
 }
 
 #[serdavro]

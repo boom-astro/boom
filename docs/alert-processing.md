@@ -135,9 +135,9 @@ Stamping only the alerts that came out complete would leave every declined one
 unstamped, so a `stale` run would select it, fail the same way, and never clear
 it.
 
-On a GPU deployment the set records `villar_fit` as well, but only when the GPU
-is enabled: the same image runs with it switched off in config, and then
-computes no fit.
+On a GPU deployment the set records `villar_fit` and `sbpl_fit` as well, but
+only when the GPU is enabled: the same image runs with it switched off in
+config, and then computes no fit.
 
 ### Models are hashed, derivation logic is declared
 
@@ -164,15 +164,16 @@ the matching version in `DERIVATIONS`.** The components are deliberately coarse:
 | `host_association` | `properties.hosted` and `properties.best_host`, from the `host_galaxy` the DLR scoring writes |
 | `applecider_postprocess` | `applecider_fusion`, `applecider_outputs` and the fusion embedding, which BOOM derives from the model's `alpha` |
 | `villar_fit` | `villar_fit`, on a GPU build. Fitted by BOOM's own PSO, so a change to the fit or its `PsoConfig` belongs here rather than in a model hash |
+| `sbpl_fit` | `sbpl_fit`, on a GPU build, including a change to the pinned `sbpl-pso` revision or to its `PsoConfig` |
 | `lightcurve_fits` | `arnett_fit` and `thermal_fit`, including a change to the pinned `lightcurve-fitting` revision that alters them |
 | `gp_fit` | `gp_fit`, including a change to the pinned `rust-gp` revision that alters it |
 
 These are the ZTF worker's. The LSST, DECam and WINTER workers write
 `properties` only, so a set of theirs names no models.
 
-`villar_fit` is declared in `GPU_DERIVATIONS` rather than `DERIVATIONS`,
-because a CPU build writes no fit at all and so produces genuinely different
-enrichment — the same reasoning that keeps a feature-gated model out of
+`villar_fit` and `sbpl_fit` are declared in `GPU_DERIVATIONS` rather than
+`DERIVATIONS`, because a CPU build writes neither fit and so produces genuinely
+different enrichment — the same reasoning that keeps a feature-gated model out of
 `ZTF_MODELS` when the feature is off. The two builds therefore get different
 set ids instead of a CPU-enriched alert claiming a fit it does not carry.
 
