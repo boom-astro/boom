@@ -276,6 +276,8 @@ pub struct AlertTrack {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     pub near_planet: Option<String>,
+    #[serde(default)]
+    pub flags: Vec<String>,
 }
 
 impl From<&StoredTrack> for AlertTrack {
@@ -291,6 +293,7 @@ impl From<&StoredTrack> for AlertTrack {
             designation: t.designation.clone(),
             kind: t.kind.clone(),
             near_planet: t.near_planet.clone(),
+            flags: t.flags.clone(),
         }
     }
 }
@@ -506,7 +509,8 @@ pub fn constrained(observed: &[Observed]) -> bool {
         *per_night.entry(night_at(*jd, site.as_ref())).or_default() += 1;
     }
     let pairs = per_night.values().filter(|&&n| n >= 2).count();
-    per_night.len() >= 4 || (per_night.len() >= 3 && pairs >= 2)
+    let nights = per_night.len();
+    nights >= 6 || (nights >= 4 && pairs >= 1) || (nights >= 3 && pairs >= 2)
 }
 
 fn longest_gap(jds: &[f64]) -> f64 {
@@ -1518,7 +1522,11 @@ pub(crate) mod tests {
         assert!(!constrained(&observed(&m, &j, &[])));
         let (m, j) = nights(&[2, 2, 1]);
         assert!(constrained(&observed(&m, &j, &[])));
-        let (m, j) = nights(&[1, 1, 1, 1]);
+        let (m, j) = nights(&[1, 1, 1, 1, 1]);
+        assert!(!constrained(&observed(&m, &j, &[])));
+        let (m, j) = nights(&[2, 1, 1, 1]);
+        assert!(constrained(&observed(&m, &j, &[])));
+        let (m, j) = nights(&[1, 1, 1, 1, 1, 1]);
         assert!(track_flags(&observed(&m, &j, &[]), None, None).is_empty());
     }
 
