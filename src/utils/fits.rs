@@ -1,6 +1,8 @@
 // we use zune_inflate as a replacement for flate2
 // which is a slightly faster alternative
 use crate::utils::cutouts::AlertCutout;
+use fitsio::{errors::check_status, sys, FitsFile};
+use std::ffi::CString;
 use zune_inflate::{DeflateDecoder, DeflateOptions};
 
 const NAXIS1_BYTES: &[u8] = "NAXIS1  =".as_bytes();
@@ -19,6 +21,38 @@ pub enum CutoutError {
     DecodeGzip(#[from] zune_inflate::errors::InflateDecodeErrors),
     #[error("integer parsing error")]
     ParseInt(#[from] std::num::ParseIntError),
+    #[error("io error")]
+    Io(#[from] std::io::Error),
+    #[error("error from cfitsio")]
+    Fits(#[from] fitsio::errors::Error),
+}
+
+/// Rewrites a tile-compressed FITS image as a plain one; any other FITS is returned unchanged.
+pub fn uncompress_image(cutout: Vec<u8>) -> Result<Vec<u8>, CutoutError> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("compressed.fits");
+    let output = dir.path().join("plain.fits");
+    std::fs::write(&input, &cutout)?;
+    let mut fits = FitsFile::open(&input)?;
+    if fits.hdu(1).is_err() {
+        return Ok(cutout);
+    }
+    let mut status = 0;
+    let compressed = unsafe { sys::fits_is_compressed_image(fits.as_raw(), &mut status) } != 0;
+    check_status(status)?;
+    if !compressed {
+        return Ok(cutout);
+    }
+    let output_name =
+        CString::new(output.to_string_lossy().as_bytes()).map_err(fitsio::errors::Error::from)?;
+    unsafe {
+        let mut plain = std::ptr::null_mut();
+        sys::ffinit(&mut plain, output_name.as_ptr(), &mut status);
+        sys::fits_img_decompress(fits.as_raw(), plain, &mut status);
+        sys::ffclos(plain, &mut status);
+    }
+    check_status(status)?;
+    Ok(std::fs::read(output)?)
 }
 
 fn u8_to_f32_vec(v: &[u8]) -> Vec<f32> {

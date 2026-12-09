@@ -283,6 +283,7 @@ mod tests {
             updated_at,
             orbit,
             neo_score: None,
+            trail_angle_offset_sigma: None,
             itf: Vec::new(),
         }
     }

@@ -25,6 +25,7 @@ const VELOCITY_WEIGHT: f64 = 0.1;
 const LSST_EXPOSURE_DAYS: f64 = 30.0 / 86_400.0;
 const MIN_TRAILED_RATE_DEG_PER_DAY: f64 = 3.0;
 const TRAIL_TOLERANCE: f64 = 0.4;
+const TRAIL_ANGLE_ERROR_FLOOR_DEG: f64 = 8.0;
 const SEED_RANGES: usize = 24;
 const SEED_RANGES_AU: (f64, f64) = (0.002, 3.0);
 const SEED_RANGE_RATES: [f64; 7] = [-0.03, -0.015, -0.006, 0.0, 0.006, 0.015, 0.03];
@@ -133,6 +134,72 @@ fn trailed_like(t: &Tracklet, trails: &HashMap<i64, f64>) -> bool {
                 .get(id)
                 .is_some_and(|&length| (length - expected).abs() < TRAIL_TOLERANCE * expected)
         })
+}
+
+pub async fn lsst_trail_angles(
+    db: &mongodb::Database,
+    detections: &[&Detection],
+) -> Result<HashMap<i64, (f64, Option<f64>)>, mongodb::error::Error> {
+    let ids: Vec<i64> = detections
+        .iter()
+        .filter_map(|d| match member_of(d) {
+            Some((Survey::Lsst, id)) => Some(id),
+            _ => None,
+        })
+        .collect();
+    let mut angles = HashMap::new();
+    if ids.is_empty() {
+        return Ok(angles);
+    }
+    let mut cursor = db
+        .collection::<Document>(&format!("{}_alerts", Survey::Lsst))
+        .find(doc! { "_id": { "$in": ids }, "candidate.trail_flag": { "$ne": true } })
+        .projection(doc! { "candidate.trailAngle": 1, "candidate.trailAngleErr": 1 })
+        .await?;
+    while let Some(doc) = cursor.next().await {
+        let doc = doc?;
+        let Ok(candidate) = doc.get_document("candidate") else {
+            continue;
+        };
+        let angle = candidate
+            .get_f64("trailAngle")
+            .ok()
+            .filter(|a| a.is_finite());
+        if let (Ok(id), Some(angle)) = (doc.get_i64("_id"), angle) {
+            let error = candidate.get_f64("trailAngleErr").ok();
+            angles.insert(detection_id(&Survey::Lsst, id), (angle, error));
+        }
+    }
+    Ok(angles)
+}
+
+pub fn trail_angle_offset_sigma(
+    detections: &[&Detection],
+    angles: &HashMap<i64, (f64, Option<f64>)>,
+) -> Option<f64> {
+    let mut by_night: BTreeMap<i64, Vec<&Detection>> = BTreeMap::new();
+    for &d in detections {
+        by_night.entry(d.night()).or_default().push(d);
+    }
+    by_night
+        .values()
+        .filter(|night| night.len() >= 2)
+        .filter_map(|night| {
+            let first = night.iter().min_by(|a, b| a.jd.total_cmp(&b.jd))?;
+            let last = night.iter().max_by(|a, b| a.jd.total_cmp(&b.jd))?;
+            let east = ((last.ra - first.ra + 180.0).rem_euclid(360.0) - 180.0)
+                * ((first.dec + last.dec) / 2.0).to_radians().cos();
+            let bearing = east.atan2(last.dec - first.dec).to_degrees();
+            night
+                .iter()
+                .filter_map(|d| angles.get(&d.id))
+                .map(|&(angle, error)| {
+                    let offset = ((angle - bearing + 90.0).rem_euclid(180.0) - 90.0).abs();
+                    offset / error.unwrap_or(0.0).max(TRAIL_ANGLE_ERROR_FLOOR_DEG)
+                })
+                .reduce(f64::max)
+        })
+        .reduce(f64::max)
 }
 
 fn fast_tracklets(
@@ -852,5 +919,44 @@ mod tests {
             "{}",
             tracks[0].fit.rms_arcsec
         );
+    }
+
+    #[test]
+    fn test_trail_angles_are_measured_against_the_nights_motion() {
+        let rubin = |id: i64, jd: f64, ra: f64, dec: f64| Detection {
+            id,
+            jd,
+            ra,
+            dec,
+            mag: Some(23.1),
+            mag_err: Some(0.15),
+            band: Some('i'),
+            site: Some(crate::utils::sso_geometry::RUBIN),
+        };
+        let pair = [
+            rubin(
+                1,
+                2461382.7537646634,
+                150.34847583072676,
+                1.5580404097001874,
+            ),
+            rubin(
+                2,
+                2461382.8106093677,
+                150.56211439206265,
+                1.5150323805762722,
+            ),
+        ];
+        let members: Vec<&Detection> = pair.iter().collect();
+
+        let bt195748 = HashMap::from([(1, (133.66, Some(7.50))), (2, (125.94, Some(8.39)))]);
+        let sigma = trail_angle_offset_sigma(&members, &bt195748).unwrap();
+        assert!((sigma - 32.27 / 8.0).abs() < 0.05, "{sigma}");
+
+        let along = HashMap::from([(1, (101.4 - 180.0, Some(2.0))), (2, (104.0, None))]);
+        let sigma = trail_angle_offset_sigma(&members, &along).unwrap();
+        assert!(sigma < 0.4, "{sigma}");
+
+        assert_eq!(trail_angle_offset_sigma(&members[..1], &bt195748), None);
     }
 }

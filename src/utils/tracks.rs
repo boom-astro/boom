@@ -173,6 +173,8 @@ pub struct StoredTrack {
     pub orbit: Option<StoredOrbit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neo_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail_angle_offset_sigma: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub itf: Vec<ItfObservation>,
 }
@@ -750,6 +752,7 @@ pub struct UpsertPlan {
     pub kind: Option<String>,
     pub near_planet: Option<String>,
     pub neo_score: Option<f64>,
+    pub trail_angle_offset_sigma: Option<f64>,
     /// Ids a merge would absorb and then delete.
     pub superseded: Vec<String>,
     /// Detections dropped because another track already owns them.
@@ -781,6 +784,41 @@ impl UpsertPlan {
             .map(|(rms, expected)| rms / expected)
     }
 
+    pub fn within_own_reach(self) -> (Self, bool) {
+        let itf: Vec<ItfObservation> = self
+            .itf
+            .iter()
+            .filter(|o| within_reach(&self.epochs, o.jd))
+            .cloned()
+            .collect();
+        if itf.len() == self.itf.len() {
+            return (self, false);
+        }
+        let (n_detections, n_nights, arc_days, first_jd, last_jd) =
+            summarise(&observed(&self.members, &self.epochs, &itf));
+        let plan = UpsertPlan {
+            itf,
+            n_detections,
+            n_nights,
+            arc_days,
+            first_jd,
+            last_jd,
+            unchanged_since: None,
+            ..self
+        };
+        (plan, true)
+    }
+
+    pub fn without_fit(self) -> Self {
+        UpsertPlan {
+            bound_fit: None,
+            bound_fit_residual_arcsec: None,
+            bound_fit_detections: None,
+            orbit: None,
+            ..self
+        }
+    }
+
     pub fn with_kind(mut self, kind: &str) -> Self {
         if self.kind.as_deref() != Some(kind) {
             self.kind = Some(kind.to_string());
@@ -792,6 +830,14 @@ impl UpsertPlan {
     pub fn with_neo_score(mut self, score: f64) -> Self {
         if self.neo_score != Some(score) {
             self.neo_score = Some(score);
+            self.unchanged_since = None;
+        }
+        self
+    }
+
+    pub fn with_trail_angle_offset_sigma(mut self, sigma: f64) -> Self {
+        if self.trail_angle_offset_sigma != Some(sigma) {
+            self.trail_angle_offset_sigma = Some(sigma);
             self.unchanged_since = None;
         }
         self
@@ -855,6 +901,7 @@ impl From<StoredTrack> for UpsertPlan {
             kind: track.kind,
             near_planet: track.near_planet,
             neo_score: track.neo_score,
+            trail_angle_offset_sigma: track.trail_angle_offset_sigma,
             superseded: Vec::new(),
             contested: Vec::new(),
             dropped: Vec::new(),
@@ -922,6 +969,12 @@ pub async fn plan_upsert(
             .iter()
             .find(|t| &&t.id == a)
             .and_then(|t| t.neo_score)
+    });
+    let trail_angle_offset_sigma = absorbed.iter().find_map(|a| {
+        existing
+            .iter()
+            .find(|t| &&t.id == a)
+            .and_then(|t| t.trail_angle_offset_sigma)
     });
     let mut owned_elsewhere: HashSet<Member> = HashSet::new();
     let mut itf_elsewhere: HashSet<i64> = HashSet::new();
@@ -1042,6 +1095,7 @@ pub async fn plan_upsert(
         kind,
         near_planet,
         neo_score,
+        trail_angle_offset_sigma,
         superseded,
         contested,
         dropped: Vec::new(),
@@ -1089,6 +1143,7 @@ pub async fn commit_upsert(
         near_planet: plan.near_planet,
         orbit: plan.orbit,
         neo_score: plan.neo_score,
+        trail_angle_offset_sigma: plan.trail_angle_offset_sigma,
         itf: plan.itf,
         updated_at: plan
             .unchanged_since
@@ -1437,6 +1492,7 @@ pub(crate) mod tests {
             updated_at: 0.0,
             orbit: None,
             neo_score: None,
+            trail_angle_offset_sigma: None,
             itf: Vec::new(),
         }
     }
@@ -1596,6 +1652,7 @@ pub(crate) mod tests {
             kind: None,
             near_planet: None,
             neo_score: None,
+            trail_angle_offset_sigma: None,
             superseded: Vec::new(),
             contested: ztf(&[11, 12]),
             dropped: Vec::new(),
@@ -1754,6 +1811,19 @@ pub(crate) mod tests {
         assert!(!within_reach(&own, 2460006.9));
         assert!(!within_reach(&own, 2459997.7));
         assert!(!within_reach(&own[..2], 2460000.85));
+    }
+
+    #[test]
+    fn test_a_plan_keeps_only_what_other_surveys_saw_within_its_own_reach() {
+        let mut track = stored("BT000001", &[10, 11, 12]);
+        track.itf = vec![itf(1, 2460001.5), itf(2, 2460004.5)];
+        let (plan, dropped) = UpsertPlan::from(track.clone()).within_own_reach();
+        assert!(dropped);
+        assert_eq!(plan.itf.iter().map(|o| o.id).collect::<Vec<_>>(), vec![1]);
+        track.epochs = vec![2460000.0, 2460000.02, 2460000.04];
+        let (plan, dropped) = UpsertPlan::from(track).within_own_reach();
+        assert!(dropped);
+        assert_eq!((plan.itf.len(), plan.n_nights), (0, 1));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::utils::attach::{match_track, reproduced, Pool, Target};
 use crate::utils::bson_number;
 use crate::utils::digest2::neo_score_of;
 use crate::utils::enums::Survey;
-use crate::utils::fast::{FastTrack, FAST_KIND};
+use crate::utils::fast::{lsst_trail_angles, trail_angle_offset_sigma, FastTrack, FAST_KIND};
 use crate::utils::heliolinc::{
     night_magnitude_spread, sky_track, test_orbits, unbound_test_orbits, Conics, SkyResolution,
     State, Track, KM_S_PER_AU_DAY,
@@ -31,8 +31,8 @@ use crate::utils::thor;
 use crate::utils::tracks::{
     acquire_lock, alerts_by_survey, commit_upsert, detection_id, itf_row, member_of, observed,
     plan_upsert, release_lock, renew_lock, site_survey, stamp_members, stamp_missing, summarise,
-    survey_site, within_reach, BoundFit, ItfObservation, Member, StoredOrbit, StoredTrack,
-    UpsertPlan, LOCK_LEASE, LOCK_RENEW_EVERY, MAX_TWO_NIGHT_MAG_SPREAD, MAX_TWO_NIGHT_RMS_RATIO,
+    survey_site, BoundFit, ItfObservation, Member, StoredOrbit, StoredTrack, UpsertPlan,
+    LOCK_LEASE, LOCK_RENEW_EVERY, MAX_TWO_NIGHT_MAG_SPREAD, MAX_TWO_NIGHT_RMS_RATIO,
     MIN_ALERTS_WITH_ITF, SHARED_FOR_IDENTITY, TRACKS_COLLECTION,
 };
 use futures::StreamExt;
@@ -1000,29 +1000,7 @@ async fn keep_reproduced(
     run: &HashMap<i64, &Detection>,
     stored: &HashMap<i64, Detection>,
 ) -> Result<UpsertPlan, mongodb::error::Error> {
-    let itf: Vec<ItfObservation> = plan
-        .itf
-        .iter()
-        .filter(|o| within_reach(&plan.epochs, o.jd))
-        .cloned()
-        .collect();
-    let refit = itf.len() < plan.itf.len();
-    let plan = if refit {
-        let (n_detections, n_nights, arc_days, first_jd, last_jd) =
-            summarise(&observed(&plan.members, &plan.epochs, &itf));
-        UpsertPlan {
-            itf,
-            n_detections,
-            n_nights,
-            arc_days,
-            first_jd,
-            last_jd,
-            unchanged_since: None,
-            ..plan
-        }
-    } else {
-        plan
-    };
+    let (plan, refit) = plan.within_own_reach();
     let Some(fitted_on) = plan.bound_fit_detections else {
         return Ok(plan);
     };
@@ -1094,17 +1072,7 @@ async fn keep_reproduced(
         fit,
     )) = best
     else {
-        return Ok(if refit {
-            UpsertPlan {
-                bound_fit: None,
-                bound_fit_residual_arcsec: None,
-                bound_fit_detections: None,
-                orbit: None,
-                ..plan
-            }
-        } else {
-            plan
-        });
+        return Ok(if refit { plan.without_fit() } else { plan });
     };
     Ok(UpsertPlan {
         members,
@@ -1691,6 +1659,10 @@ async fn persist(
                 continue;
             }
         };
+        let plan = match plan.within_own_reach() {
+            (plan, true) => plan.without_fit(),
+            (plan, false) => plan,
+        };
         let plan = match with_mag_spread(db, plan, &by_id, stored).await {
             Ok(plan) => plan,
             Err(e) => {
@@ -1708,6 +1680,23 @@ async fn persist(
             .and_then(|_| neo_score_of(&found))
         {
             Some(score) => plan.with_neo_score(score.noid),
+            None => plan,
+        };
+        let plan = match kind.filter(|k| *k == FAST_KIND) {
+            Some(_) => match lsst_trail_angles(db, &found).await {
+                Ok(angles) => match trail_angle_offset_sigma(&found, &angles) {
+                    Some(sigma) => plan.with_trail_angle_offset_sigma(sigma),
+                    None => plan,
+                },
+                Err(e) => {
+                    error!(
+                        "could not read the trail angles of one of the {}: {}",
+                        what, e
+                    );
+                    report.failed += 1;
+                    continue;
+                }
+            },
             None => plan,
         };
         if !plan.meets(min_detections, min_nights) {

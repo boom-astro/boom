@@ -10,6 +10,7 @@ use crate::{
     utils::{
         cutouts::{CutoutStorage, CutoutStorageError},
         db::mongify,
+        fits::CutoutError,
         o11y::{
             logging::{as_error, log_error, WARN},
             metrics::SCHEDULER_METER,
@@ -279,6 +280,8 @@ pub enum AlertError {
     InvalidDiffmaglim(f32),
     #[error("cutout storage error")]
     CutoutStorageError(#[from] CutoutStorageError),
+    #[error("cutout error")]
+    CutoutError(#[from] CutoutError),
     #[error("invalid timeseries input: {0}")]
     InvalidTimeseriesInput(String),
     #[error("failed to run fallback aux update (no match with existing aux for {0})")]
@@ -596,6 +599,50 @@ impl SchemaRegistry {
         let alert: T = from_value::<T>(&value)?;
 
         Ok(alert)
+    }
+}
+
+pub fn inline_named_types(root: &str, named: &[&str]) -> String {
+    let mut pending: HashMap<String, serde_json::Value> = named
+        .iter()
+        .map(|json| {
+            let value: serde_json::Value =
+                serde_json::from_str(json).expect("a bundled schema must be JSON");
+            let fullname = format!(
+                "{}.{}",
+                value["namespace"].as_str().unwrap_or_default(),
+                value["name"].as_str().unwrap_or_default()
+            );
+            (fullname, value)
+        })
+        .collect();
+    let mut root: serde_json::Value =
+        serde_json::from_str(root).expect("a bundled schema must be JSON");
+    inline_into(&mut root, &mut pending);
+    root.to_string()
+}
+
+fn inline_into(value: &mut serde_json::Value, pending: &mut HashMap<String, serde_json::Value>) {
+    match value {
+        serde_json::Value::String(name) => {
+            if let Some(mut definition) = pending.remove(name.as_str()) {
+                inline_into(&mut definition, pending);
+                *value = definition;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                inline_into(item, pending);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for key in ["type", "items", "values", "fields"] {
+                if let Some(child) = map.get_mut(key) {
+                    inline_into(child, pending);
+                }
+            }
+        }
+        _ => {}
     }
 }
 

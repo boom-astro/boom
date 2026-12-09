@@ -3,7 +3,10 @@ use std::sync::LazyLock;
 
 use crate::{
     alert::{
-        base::{AlertError, AlertWorker, AlertWorkerError, ProcessAlertStatus, SchemaCache},
+        base::{
+            inline_named_types, AlertError, AlertWorker, AlertWorkerError, ProcessAlertStatus,
+            SchemaCache,
+        },
         lsst, ztf, TimeSeries,
     },
     conf::{self, AppConfig},
@@ -49,50 +52,6 @@ pub static ARGUS_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
     let composed = inline_named_types(ALERT_SCHEMA, &[CANDIDATE_SCHEMA, EVENT_SCHEMA, SSO_SCHEMA]);
     Schema::parse_str(&composed).expect("the bundled Argus schema must parse")
 });
-
-fn inline_named_types(root: &str, named: &[&str]) -> String {
-    let mut pending: HashMap<String, serde_json::Value> = named
-        .iter()
-        .map(|json| {
-            let value: serde_json::Value =
-                serde_json::from_str(json).expect("the bundled Argus schema must be JSON");
-            let fullname = format!(
-                "{}.{}",
-                value["namespace"].as_str().unwrap_or_default(),
-                value["name"].as_str().unwrap_or_default()
-            );
-            (fullname, value)
-        })
-        .collect();
-    let mut root: serde_json::Value =
-        serde_json::from_str(root).expect("the bundled Argus schema must be JSON");
-    inline_into(&mut root, &mut pending);
-    root.to_string()
-}
-
-fn inline_into(value: &mut serde_json::Value, pending: &mut HashMap<String, serde_json::Value>) {
-    match value {
-        serde_json::Value::String(name) => {
-            if let Some(mut definition) = pending.remove(name.as_str()) {
-                inline_into(&mut definition, pending);
-                *value = definition;
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                inline_into(item, pending);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for key in ["type", "items", "values", "fields"] {
-                if let Some(child) = map.get_mut(key) {
-                    inline_into(child, pending);
-                }
-            }
-        }
-        _ => {}
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
