@@ -19,7 +19,6 @@ import {
   subsolarPoint,
   wrapLongitude,
 } from "@/lib/sun";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Site, type SpaceTelescope } from "@/lib/telescopes";
 
 const DEG = Math.PI / 180;
@@ -47,11 +46,11 @@ const FLOW_RAIL_Y = 0;
 const FLOW_CORNER_RADIUS = 10;
 const FLOW_CLEARANCE = 10;
 const LABEL_PLACEMENT = {
-  left: "mr-4 -translate-y-1/2",
-  "upper-left": "mr-1 -mt-1 -translate-y-full",
-  "lower-left": "mr-1 mt-1",
-  "upper-right": "ml-1 -mt-1 -translate-y-full",
-  "lower-right": "ml-1 mt-1",
+  left: "right-0 top-0 pr-5 -translate-y-1/2",
+  "upper-left": "right-0 bottom-0 pr-2 pb-2",
+  "lower-left": "right-0 top-0 pr-2 pt-2",
+  "upper-right": "left-0 bottom-0 pl-2 pb-2",
+  "lower-right": "left-0 top-0 pl-2 pt-2",
 };
 
 const PALETTES = {
@@ -472,6 +471,8 @@ export default function NightMap({ sites, satellites, sending, idle, timeRef, hu
   const coverageRef = useRef<ActiveCoverage[]>([]);
   const sendingRef = useRef(sending);
   const idleRef = useRef(idle);
+  const l2AnchorRef = useRef<HTMLDivElement>(null);
+  const l2ChipRef = useRef<HTMLDivElement>(null);
   const l2LabelRef = useRef<HTMLDivElement>(null);
   const l2IconRef = useRef<HTMLDivElement>(null);
   const [land, setLand] = useState<GeoPermissibleObjects | null>(null);
@@ -717,9 +718,11 @@ export default function NightMap({ sites, satellites, sending, idle, timeRef, hu
     }
 
     function paintL2(scene: Scene, ms: number) {
+      const anchor = l2AnchorRef.current;
+      const chip = l2ChipRef.current;
       const label = l2LabelRef.current;
       const icon = l2IconRef.current;
-      if (!label || !icon) return;
+      if (!anchor || !chip || !label || !icon) return;
       const sun = subsolarPoint(ms);
       const lat = -sun.lat;
       const at = scene.projection([wrapLongitude(sun.lon + 180), lat]);
@@ -737,17 +740,17 @@ export default function NightMap({ sites, satellites, sending, idle, timeRef, hu
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.globalAlpha = 1;
-      icon.style.left = `${x}px`;
-      icon.style.top = `${y}px`;
+      anchor.style.left = `${x}px`;
+      anchor.style.top = `${y}px`;
+      anchor.style.visibility = "visible";
       icon.style.color = color;
-      icon.style.visibility = "visible";
 
       const flip = x > scene.width * 0.8;
-      label.style.left = flip ? "" : `${x}px`;
-      label.style.right = flip ? `${scene.width - x}px` : "";
-      label.style.margin = flip ? "0 14px 0 0" : "0 0 0 14px";
-      label.style.top = `${y}px`;
-      label.style.visibility = "visible";
+      for (const element of [chip, label]) {
+        element.style.left = flip ? "" : "0";
+        element.style.right = flip ? "0" : "";
+        element.style.padding = flip ? "0 18px 0 0" : "0 0 0 18px";
+      }
     }
 
     function frame(now: number) {
@@ -803,86 +806,122 @@ export default function NightMap({ sites, satellites, sending, idle, timeRef, hu
     };
   }, [land, sites, satellites, timeRef, hubRef]);
 
+  const satellitesIdle = satellites.every((telescope) => idle.has(telescope.id));
+
   return (
     <div ref={containerRef} className="relative flow-root">
       <canvas ref={canvasRef} className="pointer-events-none block w-full" style={{ aspectRatio: "1000 / 520" }} />
       <canvas ref={flowCanvasRef} className="pointer-events-none absolute inset-x-0 top-0 z-1 w-full" />
-      {satellites.length > 0 && (
-        <div ref={l2IconRef} className="pointer-events-none invisible absolute -translate-1/2 drop-shadow">
-          <IconSatelliteFilled className="size-4" />
-        </div>
-      )}
       {labels.map(({ site, left, top }) => {
         const placement = site.label ?? "left";
         const siteIdle = site.telescopes.every((telescope) => idle.has(telescope.id));
-        const shortName = site.name.replace(/( National)? Observatory$/, "");
         return (
           <div
             key={site.id}
-            className={`absolute hidden sm:block ${LABEL_PLACEMENT[placement]}`}
-            style={placement.endsWith("right") ? { left: `${left}%`, top: `${top}%` } : { right: `${100 - left}%`, top: `${top}%` }}
+            className="group absolute hover:z-10"
+            style={{ left: `${left}%`, top: `${top}%` }}
           >
-            <div
-              className={`bg-background/80 rounded-md border px-1 py-1 text-[11px] leading-tight shadow-lg backdrop-blur-sm ${siteIdle ? "text-muted-foreground" : "text-foreground"}`}
-            >
-              {shortName === site.name ? (
-                <div className="px-1 font-medium">{site.name}</div>
-              ) : (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <div className="px-1 font-medium">{shortName}</div>
-                  </TooltipTrigger>
-                  <TooltipContent side="top">{site.name}</TooltipContent>
-                </Tooltip>
-              )}
-              {site.telescopes.map((telescope) => {
-                const selected = coverages.some((coverage) => coverage.id === `${site.id}-${telescope.id}`);
-                return (
-                  <button
-                    key={telescope.id}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => onSelect(`${site.id}-${telescope.id}`)}
-                    className={`hover:bg-accent mt-0.5 flex w-full cursor-pointer items-center gap-1 rounded px-1 py-0.5 transition-colors${idle.has(telescope.id) ? " text-muted-foreground" : ""}`}
-                    style={selected ? { backgroundColor: `color-mix(in oklch, ${telescope.color} 22%, transparent)` } : undefined}
-                  >
+            <div className="absolute size-5 -translate-1/2" />
+            <div className={`absolute hidden w-max group-hover:invisible sm:block ${LABEL_PLACEMENT[placement]}`}>
+              <div
+                className={`bg-background/80 flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[11px] leading-tight shadow-lg backdrop-blur-sm ${siteIdle ? "text-muted-foreground" : "text-foreground"}`}
+              >
+                {site.telescopes.map((telescope) => (
+                  <span key={telescope.id} className={`flex items-center gap-1${idle.has(telescope.id) ? " text-muted-foreground" : ""}`}>
                     <span
                       className="size-1.5 rounded-full"
                       style={{ backgroundColor: idle.has(telescope.id) ? "var(--muted-foreground)" : telescope.color }}
                     />
                     {telescope.name}
-                  </button>
-                );
-              })}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div
+              className={`invisible absolute hidden w-max group-hover:visible sm:block ${LABEL_PLACEMENT[placement]}`}
+            >
+              <div
+                className={`bg-background/80 max-w-44 rounded-md border px-1 py-1 text-[11px] leading-tight shadow-lg backdrop-blur-sm ${siteIdle ? "text-muted-foreground" : "text-foreground"}`}
+              >
+                <div className="px-1 font-medium">{site.name}</div>
+                {site.telescopes.map((telescope) => {
+                  const selected = coverages.some((coverage) => coverage.id === `${site.id}-${telescope.id}`);
+                  return (
+                    <button
+                      key={telescope.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => onSelect(`${site.id}-${telescope.id}`)}
+                      className={`hover:bg-accent mt-0.5 flex w-full cursor-pointer items-start gap-1.5 rounded px-1 py-0.5 text-left transition-colors${idle.has(telescope.id) ? " text-muted-foreground" : ""}`}
+                      style={selected ? { backgroundColor: `color-mix(in oklch, ${telescope.color} 22%, transparent)` } : undefined}
+                    >
+                      <span
+                        className="mt-1 size-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: idle.has(telescope.id) ? "var(--muted-foreground)" : telescope.color }}
+                      />
+                      <span>
+                        {telescope.name}
+                        <span className="text-muted-foreground block">{telescope.instrument}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         );
       })}
       {satellites.length > 0 && (
-        <div ref={l2LabelRef} className="invisible absolute hidden -translate-y-1/2 sm:block">
-          <div
-            className={`bg-background/80 rounded-md border px-1 py-1 text-[11px] leading-tight shadow-lg backdrop-blur-sm ${satellites.every((telescope) => idle.has(telescope.id)) ? "text-muted-foreground" : "text-foreground"}`}
-          >
-            <div className="px-1 font-medium">{satellites[0].orbit}</div>
-            {satellites.map((telescope) => {
-              const selected = coverages.some((coverage) => coverage.id === telescope.id);
-              return (
-                <button
-                  key={telescope.id}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => onSelect(telescope.id)}
-                  className={`hover:bg-accent mt-0.5 flex w-full cursor-pointer items-center gap-1 rounded px-1 py-0.5 transition-colors${idle.has(telescope.id) ? " text-muted-foreground" : ""}`}
-                  style={selected ? { backgroundColor: `color-mix(in oklch, ${telescope.color} 22%, transparent)` } : undefined}
-                >
+        <div ref={l2AnchorRef} className="group invisible absolute hover:z-10">
+          <div ref={l2IconRef} className="absolute -translate-1/2 drop-shadow">
+            <IconSatelliteFilled className="size-6" />
+          </div>
+          <div ref={l2ChipRef} className="absolute top-0 hidden w-max -translate-y-1/2 group-hover:invisible sm:block">
+            <div
+              className={`bg-background/80 flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[11px] leading-tight shadow-lg backdrop-blur-sm ${satellitesIdle ? "text-muted-foreground" : "text-foreground"}`}
+            >
+              {satellites.map((telescope) => (
+                <span key={telescope.id} className={`flex items-center gap-1${idle.has(telescope.id) ? " text-muted-foreground" : ""}`}>
                   <span
                     className="size-1.5 rounded-full"
                     style={{ backgroundColor: idle.has(telescope.id) ? "var(--muted-foreground)" : telescope.color }}
                   />
                   {telescope.name}
-                </button>
-              );
-            })}
+                </span>
+              ))}
+            </div>
+          </div>
+          <div
+            ref={l2LabelRef}
+            className="invisible absolute top-0 hidden w-max -translate-y-1/2 group-hover:visible sm:block"
+          >
+            <div
+              className={`bg-background/80 max-w-44 rounded-md border px-1 py-1 text-[11px] leading-tight shadow-lg backdrop-blur-sm ${satellitesIdle ? "text-muted-foreground" : "text-foreground"}`}
+            >
+              <div className="px-1 font-medium">{satellites[0].orbit}</div>
+              {satellites.map((telescope) => {
+                const selected = coverages.some((coverage) => coverage.id === telescope.id);
+                return (
+                  <button
+                    key={telescope.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => onSelect(telescope.id)}
+                    className={`hover:bg-accent mt-0.5 flex w-full cursor-pointer items-start gap-1.5 rounded px-1 py-0.5 text-left transition-colors${idle.has(telescope.id) ? " text-muted-foreground" : ""}`}
+                    style={selected ? { backgroundColor: `color-mix(in oklch, ${telescope.color} 22%, transparent)` } : undefined}
+                  >
+                    <span
+                      className="mt-1 size-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: idle.has(telescope.id) ? "var(--muted-foreground)" : telescope.color }}
+                    />
+                    <span>
+                      {telescope.name}
+                      <span className="text-muted-foreground block">{telescope.instrument}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
