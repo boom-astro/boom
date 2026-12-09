@@ -9,7 +9,7 @@ use crate::utils::attach::{match_track, reproduced, Pool, Target};
 use crate::utils::bson_number;
 use crate::utils::digest2::neo_score_of;
 use crate::utils::enums::Survey;
-use crate::utils::fast::{FastTrack, FAST_KIND};
+use crate::utils::fast::{lsst_trail_angles, trail_angle_offset_sigma, FastTrack, FAST_KIND};
 use crate::utils::heliolinc::{
     night_magnitude_spread, sky_track, test_orbits, unbound_test_orbits, Conics, SkyResolution,
     State, Track, KM_S_PER_AU_DAY,
@@ -1680,6 +1680,23 @@ async fn persist(
             .and_then(|_| neo_score_of(&found))
         {
             Some(score) => plan.with_neo_score(score.noid),
+            None => plan,
+        };
+        let plan = match kind.filter(|k| *k == FAST_KIND) {
+            Some(_) => match lsst_trail_angles(db, &found).await {
+                Ok(angles) => match trail_angle_offset_sigma(&found, &angles) {
+                    Some(sigma) => plan.with_trail_angle_offset_sigma(sigma),
+                    None => plan,
+                },
+                Err(e) => {
+                    error!(
+                        "could not read the trail angles of one of the {}: {}",
+                        what, e
+                    );
+                    report.failed += 1;
+                    continue;
+                }
+            },
             None => plan,
         };
         if !plan.meets(min_detections, min_nights) {
