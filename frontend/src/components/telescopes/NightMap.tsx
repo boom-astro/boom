@@ -67,6 +67,7 @@ const PALETTES = {
     terminator: "rgba(251, 191, 36, 0.45)",
     darkEdge: "rgba(129, 140, 248, 0.55)",
     markerEdge: "rgba(255, 255, 255, 0.9)",
+    markerShadow: "rgba(0, 0, 0, 0.8)",
     idle: "rgba(148, 163, 184, 0.7)",
     flow: "rgba(148, 163, 184, 0.45)",
   },
@@ -82,6 +83,7 @@ const PALETTES = {
     terminator: "rgba(217, 119, 6, 0.6)",
     darkEdge: "rgba(129, 140, 248, 0.7)",
     markerEdge: "rgba(255, 255, 255, 0.95)",
+    markerShadow: "rgba(15, 23, 42, 0.6)",
     idle: "rgba(100, 116, 139, 0.7)",
     flow: "rgba(71, 85, 105, 0.4)",
   },
@@ -676,26 +678,28 @@ export default function NightMap({ sites, satellites, sending, idle, timeRef, hu
             ctx.strokeStyle = siteColors[k % siteColors.length];
             ctx.lineWidth = 1.5;
             ctx.beginPath();
-            ctx.arc(x, y, 6 + phase * 30, 0, 2 * Math.PI);
+            ctx.arc(x, y, 9 + phase * 30, 0, 2 * Math.PI);
             ctx.stroke();
           }
         }
 
         ctx.globalAlpha = 1;
+        ctx.shadowColor = palette.markerShadow;
+        ctx.shadowBlur = 8;
+        ctx.fillStyle = palette.markerEdge;
+        ctx.beginPath();
+        ctx.arc(x, y, 8.5, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.shadowBlur = 0;
         const slice = (2 * Math.PI) / siteColors.length;
         siteColors.forEach((color, k) => {
           ctx.fillStyle = idleRef.current.has(site.telescopes[k].id) ? palette.idle : color;
           ctx.beginPath();
           ctx.moveTo(x, y);
-          ctx.arc(x, y, 5, -Math.PI / 2 + k * slice, -Math.PI / 2 + (k + 1) * slice);
+          ctx.arc(x, y, 7, -Math.PI / 2 + k * slice, -Math.PI / 2 + (k + 1) * slice);
           ctx.closePath();
           ctx.fill();
         });
-        ctx.lineWidth = 1.25;
-        ctx.strokeStyle = palette.markerEdge;
-        ctx.beginPath();
-        ctx.arc(x, y, 5.5, 0, 2 * Math.PI);
-        ctx.stroke();
       });
     }
 
