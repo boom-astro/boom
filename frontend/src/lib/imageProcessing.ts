@@ -5,6 +5,8 @@ const NAXIS2_BYTES = new TextEncoder().encode("NAXIS2  =");
 const NAXIS1_BYTES_LEN = NAXIS1_BYTES.length;
 const NAXIS2_BYTES_LEN = NAXIS2_BYTES.length;
 const FITS_HEADER_LEN = 2880;
+const FITS_CARD_LEN = 80;
+const END_CARD = new TextEncoder().encode("END     ");
 const SPACE_BYTES = new TextEncoder().encode(" ");
 const SPACE_BYTE = SPACE_BYTES[0];
 const BRIGHT_STAR_RATIO = 5;
@@ -183,7 +185,15 @@ function bytes2imgdata(bytes: Uint8Array | ArrayBuffer): { data: Float32Array, n
     rotpa = !isNaN(rotpa_float) ? rotpa_float : null;
   }
 
-  let data: Uint8Array | Float32Array = decompressedCutout.slice(FITS_HEADER_LEN, naxis1 * naxis2 * 4 + FITS_HEADER_LEN);
+  let dataStart = FITS_HEADER_LEN;
+  for (let i = 0; i < decompressedCutout.length; i += FITS_CARD_LEN) {
+    if (isEqualArray(decompressedCutout.slice(i, i + END_CARD.length), END_CARD)) {
+      dataStart = Math.ceil((i + FITS_CARD_LEN) / FITS_HEADER_LEN) * FITS_HEADER_LEN;
+      break;
+    }
+  }
+
+  let data: Uint8Array | Float32Array = decompressedCutout.slice(dataStart, dataStart + naxis1 * naxis2 * 4);
   if (data instanceof Uint8Array) {
     data = bytesToFloats(data);
   }

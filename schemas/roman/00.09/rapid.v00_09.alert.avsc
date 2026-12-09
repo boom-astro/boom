@@ -1,0 +1,187 @@
+{
+    "namespace": "rapid.v00_09",
+    "name": "alert",
+    "doc": "Top-level alert record",
+    "version": "00.09",
+    "type": "record",
+    "fields": [
+        {
+            "name": "schemaVersion",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "Version of the alert schema used to serialize this packet"
+        },
+        {
+            "name": "pipelineVersion",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "Version of the RAPID pipeline that produced this alert (stub)"
+        },
+        {
+            "name": "diaSourceId",
+            "type": "long",
+            "doc": "Identifier for the triggering diaSource: the source set's job and the source's id within the set packed as job * 2^24 + xsid; decode with job = id >> 24, xsid = id & (2^24 - 1)"
+        },
+        {
+            "name": "diaSource",
+            "type": "rapid.v00_09.diaSource",
+            "doc": "Triggering source detection"
+        },
+        {
+            "name": "prvDiaSources",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_09.diaSource"
+                }
+            ],
+            "default": null,
+            "doc": "Previous detections of the same object"
+        },
+        {
+            "name": "diaObject",
+            "type": [
+                "null",
+                "rapid.v00_09.diaObject"
+            ],
+            "default": null,
+            "doc": "Summary object record"
+        },
+        {
+            "name": "prvDiaForcedSources",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_09.diaForcedSource"
+                }
+            ],
+            "default": null,
+            "doc": "Forced photometry history at the object position"
+        },
+        {
+            "name": "ssMatches",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_09.ssMatch"
+                }
+            ],
+            "default": null,
+            "doc": "Nearest known solar system objects (max 3) within the cutout radius (SS_MATCH_RADIUS_ARCSEC, ~7 arcsec) of the triggering source; null if association was not run, empty if none found"
+        },
+        {
+            "name": "refStarMatches",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_09.refMatch"
+                }
+            ],
+            "default": null,
+            "doc": "Nearest star-classified reference-catalog sources (max 3, nearest first) within REF_MATCH_RADIUS_ARCSEC of the triggering source; null if matching was not run (catalog unavailable), empty if none within the radius; a full array (3) means the neighborhood may extend beyond what is reported (crowding)"
+        },
+        {
+            "name": "refGalaxyMatches",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_09.refMatch"
+                }
+            ],
+            "default": null,
+            "doc": "Nearest galaxy-classified reference-catalog sources (max 3, nearest first) within REF_MATCH_RADIUS_ARCSEC of the triggering source; null/empty semantics as refStarMatches"
+        },
+        {
+            "name": "nedMatches",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_09.nedMatch"
+                }
+            ],
+            "default": null,
+            "doc": "Nearest NED candidate host galaxies (max 3, nearest first) within NED_MATCH_RADIUS_ARCSEC of the triggering source; null if matching was not run (disabled, or NED unavailable/unreachable), empty if none within the radius; a full array (3) means the neighborhood may extend beyond what is reported. Restricted to host candidates by providers.select_host_candidates -- an unrestricted NED match is ~98% non-galaxy at this depth"
+        },
+        {
+            "name": "lvsMatches",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_09.lvsMatch"
+                }
+            ],
+            "default": null,
+            "doc": "Nearest NED-LVS galaxies (max 3, nearest first) within LVS_MATCH_RADIUS_ARCSEC (30 arcsec) of the triggering source -- NED's vetted local-volume sample (D < 1000 Mpc) with distances, angular diameters, photometry, SFR and stellar mass; null if matching was not run (disabled, or the table unavailable), empty if none within the radius; a full array (3) means the neighborhood may extend beyond what is reported. Joins to nedMatches by prefName"
+        },
+        {
+            "name": "gaiaMatches",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_09.gaiaMatch"
+                }
+            ],
+            "default": null,
+            "doc": "Nearest Gaia DR3 sources (max 3, nearest first) within GAIA_MATCH_RADIUS_ARCSEC (1 arcsec) of the triggering source, with catalog positions propagated by proper motion to its epoch -- a known-star veto and variable/non-single-star tag (Gaia reaches G ~ 21, so most detections match nothing); null if matching was not run (disabled, or the copy unavailable), empty if none within the radius. In the bulge the chance-coincidence rate at 1 arcsec is ~0.3 per detection: cut on sep"
+        },
+        {
+            "name": "cutoutDifference",
+            "type": [
+                "null",
+                "bytes"
+            ],
+            "default": null,
+            "doc": "RICE-compressed FITS cutout of difference image: an empty primary HDU and the image as a tile-compressed extension (HDU 1), as fpack writes; lossy, pixels quantized to a quarter of the background noise"
+        },
+        {
+            "name": "cutoutScience",
+            "type": [
+                "null",
+                "bytes"
+            ],
+            "default": null,
+            "doc": "RICE-compressed FITS cutout of science image: an empty primary HDU and the image as a tile-compressed extension (HDU 1), as fpack writes; lossy, pixels quantized to a quarter of the background noise"
+        },
+        {
+            "name": "cutoutReference",
+            "type": [
+                "null",
+                "bytes"
+            ],
+            "default": null,
+            "doc": "RICE-compressed FITS cutout of reference image: an empty primary HDU and the image as a tile-compressed extension (HDU 1), as fpack writes; lossy, pixels quantized to a quarter of the background noise"
+        },
+        {
+            "name": "observation_reason",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "Reason for observation (e.g. survey, ToO)"
+        },
+        {
+            "name": "target_name",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "Target name if targeted observation"
+        }
+    ]
+}

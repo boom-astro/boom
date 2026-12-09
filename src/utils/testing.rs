@@ -790,13 +790,7 @@ impl AlertRandomizer {
             if let Value::Record(fields) = item {
                 for (key, field) in fields.iter_mut() {
                     if key == "diaObjectId" {
-                        // Nullable on diaSource, a plain long on diaForcedSource.
-                        *field = match field {
-                            Value::Union(..) => {
-                                Value::Union(1_u32, Box::new(Value::Long(object_id)))
-                            }
-                            _ => Value::Long(object_id),
-                        };
+                        *field = Value::Long(object_id);
                     }
                 }
             }
@@ -840,7 +834,10 @@ impl AlertRandomizer {
                 "diaObjectId" => {
                     if let Some(ref id) = object_id {
                         let id_i64 = id.parse::<i64>().unwrap();
-                        *value = Value::Union(1_u32, Box::new(Value::Long(id_i64)));
+                        *value = match value {
+                            Value::Union(..) => Value::Union(1_u32, Box::new(Value::Long(id_i64))),
+                            _ => Value::Long(id_i64),
+                        };
                     } else {
                         *object_id = Some(Self::value_to_i64(value).to_string());
                     }
