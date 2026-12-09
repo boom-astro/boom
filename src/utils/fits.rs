@@ -1,8 +1,11 @@
 // we use zune_inflate as a replacement for flate2
 // which is a slightly faster alternative
 use crate::utils::cutouts::AlertCutout;
-use fitsio::{errors::check_status, sys, FitsFile};
-use std::ffi::CString;
+use fitsio_pure::compat::fitsfile::FitsFile;
+use fitsio_pure::hdu::{parse_fits, HduInfo};
+use fitsio_pure::header::serialize_header;
+use fitsio_pure::image::serialize_image;
+use fitsio_pure::tiled::{read_tiled_image, uncompressed_header};
 use zune_inflate::{DeflateDecoder, DeflateOptions};
 
 const NAXIS1_BYTES: &[u8] = "NAXIS1  =".as_bytes();
@@ -23,36 +26,32 @@ pub enum CutoutError {
     ParseInt(#[from] std::num::ParseIntError),
     #[error("io error")]
     Io(#[from] std::io::Error),
-    #[error("error from cfitsio")]
-    Fits(#[from] fitsio::errors::Error),
+    #[error("error from fitsio-pure")]
+    Fits(#[from] fitsio_pure::Error),
+    #[error("error from fitsio-pure")]
+    FitsCompat(#[from] fitsio_pure::compat::errors::Error),
 }
 
 /// Rewrites a tile-compressed FITS image as a plain one; any other FITS is returned unchanged.
 pub fn uncompress_image(cutout: Vec<u8>) -> Result<Vec<u8>, CutoutError> {
-    let dir = tempfile::tempdir()?;
-    let input = dir.path().join("compressed.fits");
-    let output = dir.path().join("plain.fits");
-    std::fs::write(&input, &cutout)?;
-    let mut fits = FitsFile::open(&input)?;
-    if fits.hdu(1).is_err() {
+    let fits = parse_fits(&cutout)?;
+    let Some(hdu) = fits.get(1) else {
+        return Ok(cutout);
+    };
+    if !matches!(hdu.info, HduInfo::CompressedImage { .. }) {
         return Ok(cutout);
     }
-    let mut status = 0;
-    let compressed = unsafe { sys::fits_is_compressed_image(fits.as_raw(), &mut status) } != 0;
-    check_status(status)?;
-    if !compressed {
-        return Ok(cutout);
-    }
-    let output_name =
-        CString::new(output.to_string_lossy().as_bytes()).map_err(fitsio::errors::Error::from)?;
-    unsafe {
-        let mut plain = std::ptr::null_mut();
-        sys::ffinit(&mut plain, output_name.as_ptr(), &mut status);
-        sys::fits_img_decompress(fits.as_raw(), plain, &mut status);
-        sys::ffclos(plain, &mut status);
-    }
-    check_status(status)?;
-    Ok(std::fs::read(output)?)
+    let header = uncompressed_header(hdu)?;
+    // As cfitsio writes it, an image compressed from an extension stays one,
+    // after an empty primary HDU.
+    let mut plain = if header[0].keyword_str() == "XTENSION" {
+        FitsFile::create_in_memory()?.into_bytes()?
+    } else {
+        Vec::new()
+    };
+    plain.extend(serialize_header(&header)?);
+    plain.extend(serialize_image(&read_tiled_image(&cutout, hdu)?));
+    Ok(plain)
 }
 
 fn u8_to_f32_vec(v: &[u8]) -> Vec<f32> {
