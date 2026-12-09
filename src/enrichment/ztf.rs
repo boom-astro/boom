@@ -962,10 +962,9 @@ fn to_villar_photometry(p: &PhotometryMag) -> Option<villar_pso::PhotometryMag> 
 /// detections under the same SNR cuts as the rest of enrichment, keeping only
 /// positive-difference points.
 ///
-/// Built from the alert rather than taken from the enrichment light curve,
-/// which also carries any matched LSST photometry. The sign is read from
-/// `psfFlux` because `magpsf` is the magnitude of its absolute value: without
-/// the test, a variable fading below its reference would read as a brightening.
+/// The sign is read from `psfFlux` because `magpsf` is the magnitude of its
+/// absolute value: without the test, a variable fading below its reference
+/// would read as a brightening.
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 fn sbpl_photometry(
     prv_candidates: &[ZtfPhotometry],

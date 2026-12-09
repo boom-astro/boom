@@ -529,7 +529,7 @@ mod tests {
             .iter()
             .filter_map(|f| f["name"].as_str())
             .collect();
-        for name in ["villar_fit", "sso_history", "cross_matches"] {
+        for name in ["villar_fit", "sbpl_fit", "sso_history", "cross_matches"] {
             assert!(names.contains(&name), "ZTF schema has no {name}");
         }
 

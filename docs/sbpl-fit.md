@@ -186,7 +186,7 @@ to go further and could not.
 The fit sees the alert's own ZTF photometry only:
 
 1. Takes the object's alert photometry and forced photometry up to the alert's
-   `jd`. Photometry from a matched LSST object is **not** included, unlike in
+   `jd`. Photometry from a matched LSST object is **not** included, as in
    `villar_fit`.
 2. Keeps what the rest of enrichment counts as a detection: every alert
    detection, and forced photometry with SNR ≥ 3.

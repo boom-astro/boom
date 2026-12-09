@@ -105,13 +105,13 @@ gpu = ["dep:villar-pso", "dep:sbpl-pso"]
 [target.'cfg(target_os = "macos")'.dependencies]
 ort = { version = "=2.0.0-rc.12", features = ["coreml"] }
 villar-pso = { git = "https://github.com/frenbox/villar-pso", rev = "94569a874fccb351b3b8d1fc2ab8fff7d6a8b09a", features = ["metal"], optional = true }
-sbpl-pso = { git = "https://github.com/frenbox/sbpl-pso", features = ["metal"], optional = true }
+sbpl-pso = { git = "https://github.com/frenbox/sbpl-pso", rev = "d57f89c0045d87d889dab707c6557dc08bd37585", features = ["metal"], optional = true }
 
 # Linux: ort with cuda + load-dynamic, the light-curve fitters with the CUDA backend.
 [target.'cfg(target_os = "linux")'.dependencies]
 ort = { version = "=2.0.0-rc.12", features = ["cuda", "load-dynamic"] }
 villar-pso = { git = "https://github.com/frenbox/villar-pso", rev = "94569a874fccb351b3b8d1fc2ab8fff7d6a8b09a", features = ["cuda"], optional = true }
-sbpl-pso = { git = "https://github.com/frenbox/sbpl-pso", features = ["cuda"], optional = true }
+sbpl-pso = { git = "https://github.com/frenbox/sbpl-pso", rev = "d57f89c0045d87d889dab707c6557dc08bd37585", features = ["cuda"], optional = true }
 
 [workspace]
 members = ["apache-avro-macros"]

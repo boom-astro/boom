@@ -682,6 +682,7 @@ pub async fn build_ztf_filter_pipeline(
                 "properties": 1,
                 "coordinates": 1,
                 "villar_fit": 1,
+                "sbpl_fit": 1,
                 "arnett_fit": 1,
                 "thermal_fit": 1,
                 "gp_fit": 1,

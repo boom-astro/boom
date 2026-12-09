@@ -32,7 +32,7 @@ async fn test_build_filter() {
     let filter = filter_result.unwrap();
     let pipeline: Vec<Document> = vec![
         doc! { "$match": { "_id": { "$in": [] } } },
-        doc! { "$project": { "objectId": 1, "candidate": 1, "classifications": 1, "properties": 1, "coordinates": 1, "villar_fit": 1, "arnett_fit": 1, "thermal_fit": 1, "gp_fit": 1, "track": 1, "snt": { "$literal": 3.0 } } },
+        doc! { "$project": { "objectId": 1, "candidate": 1, "classifications": 1, "properties": 1, "coordinates": 1, "villar_fit": 1, "sbpl_fit": 1, "arnett_fit": 1, "thermal_fit": 1, "gp_fit": 1, "track": 1, "snt": { "$literal": 3.0 } } },
         doc! { "$match": { "candidate.drb": { "$gt": 0.5 }, "candidate.ndethist": { "$gt": 1_f64 }, "candidate.magpsf": { "$lte": 18.5 } } },
         doc! { "$lookup": { "from": "ZTF_alerts_aux", "localField": "objectId", "foreignField": "_id", "as": "aux", "pipeline": [{ "$project": { "prv_candidates": 1 } }] } },
         doc! {
@@ -107,7 +107,7 @@ async fn test_build_multisurvey_filter() {
     let filter = filter_result.unwrap();
     let pipeline: Vec<Document> = vec![
         doc! { "$match": { "_id": { "$in": [] } } },
-        doc! { "$project": { "objectId": 1, "candidate": 1, "classifications": 1, "properties": 1, "coordinates": 1, "villar_fit": 1, "arnett_fit": 1, "thermal_fit": 1, "gp_fit": 1, "track": 1, "snt": { "$literal": 3.0 } } },
+        doc! { "$project": { "objectId": 1, "candidate": 1, "classifications": 1, "properties": 1, "coordinates": 1, "villar_fit": 1, "sbpl_fit": 1, "arnett_fit": 1, "thermal_fit": 1, "gp_fit": 1, "track": 1, "snt": { "$literal": 3.0 } } },
         doc! { "$match": {
             "candidate.drb": { "$gte": 0.5 },
             "candidate.magpsf": { "$lte": 18.5 }
