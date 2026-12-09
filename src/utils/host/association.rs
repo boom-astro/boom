@@ -137,7 +137,7 @@ impl From<&StoredHostCandidate> for HostSummary {
 #[serdavro]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HostGalaxyAssociation {
-    /// Duplicate of `candidates[0]`, so consumers need not index the array.
+    /// `candidates[0]` when it is more likely than no host, so consumers need not index the array.
     pub best_host: Option<StoredHostCandidate>,
     pub candidates: Vec<StoredHostCandidate>,
     /// Galaxies supplied by the cross-match, before any shape or offset cut.
