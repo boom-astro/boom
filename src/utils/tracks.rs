@@ -276,6 +276,8 @@ pub struct AlertTrack {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     pub near_planet: Option<String>,
+    #[serde(default)]
+    pub flags: Vec<String>,
 }
 
 impl From<&StoredTrack> for AlertTrack {
@@ -291,6 +293,7 @@ impl From<&StoredTrack> for AlertTrack {
             designation: t.designation.clone(),
             kind: t.kind.clone(),
             near_planet: t.near_planet.clone(),
+            flags: t.flags.clone(),
         }
     }
 }
