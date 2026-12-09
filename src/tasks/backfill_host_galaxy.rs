@@ -35,6 +35,8 @@ use mongodb::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use tokio::task::JoinSet;
 use utoipa::ToSchema;
 
 /// Stable identifier for this task type.
@@ -344,7 +346,7 @@ async fn probe_catalogs(
 /// Associate and write one worker's share of the stream.
 #[allow(clippy::too_many_arguments)]
 async fn worker(
-    ctx: &TaskContext,
+    ctx: TaskContext,
     rx: async_channel::Receiver<Document>,
     client: mongodb::Client,
     aux_ns: Namespace,
@@ -389,7 +391,7 @@ async fn worker(
         let Some((ra, dec)) = position(&record) else {
             unreadable += 1;
             say(
-                ctx,
+                &ctx,
                 unreadable,
                 format!("{object_id}: unreadable coordinates, left without host_galaxy"),
             );
@@ -398,7 +400,7 @@ async fn worker(
         let Some(mut matches) = galaxy_matches(record.remove("cross_matches"), &catalogs) else {
             unreadable += 1;
             say(
-                ctx,
+                &ctx,
                 unreadable,
                 format!("{object_id}: unreadable cross_matches, left without host_galaxy"),
             );
@@ -442,7 +444,7 @@ async fn worker(
             Err(e) => {
                 unreadable += 1;
                 say(
-                    ctx,
+                    &ctx,
                     unreadable,
                     format!("{object_id}: failed to encode the association, skipping: {e}"),
                 );
@@ -672,11 +674,11 @@ pub async fn run(
     let queue_capacity = params.processes * params.batch_size * QUEUE_MULTIPLIER;
     let (tx, rx) = async_channel::bounded::<Document>(queue_capacity);
 
-    // buffer_unordered over borrowed futures rather than tokio::spawn: the
-    // workers borrow `ctx` to log and to check cancellation.
-    let workers = futures::future::try_join_all((0..params.processes).map(|_| {
-        worker(
-            ctx,
+    // Spawned so association runs in parallel: the task body itself is polled on one thread.
+    let mut workers = JoinSet::new();
+    for _ in 0..params.processes {
+        workers.spawn(worker(
+            ctx.clone(),
             rx.clone(),
             db.client().clone(),
             aux_ns.clone(),
@@ -688,8 +690,8 @@ pub async fn run(
             params.dry_run,
             params.no_host_pass,
             refreshes.clone(),
-        )
-    }));
+        ));
+    }
     drop(rx);
 
     let mut projection =
@@ -730,65 +732,70 @@ pub async fn run(
     } else {
         vec![Document::new()]
     };
-    let fed = AtomicU64::new(0);
-    let feed = async {
-        let feeders: Vec<_> = shards
-            .iter()
-            .map(|shard| {
-                let tx = tx.clone();
-                let fed = &fed;
-                let (aux_collection, projection) = (&aux_collection, &projection);
-                let shard_filter = merge_filters(&find_filter, shard);
-                async move {
-                    let mut after: Option<Bson> = None;
-                    loop {
-                        let filter = match after.take() {
-                            Some(id) => {
-                                merge_filters(&shard_filter, &doc! { "_id": { "$gt": id } })
-                            }
-                            None => shard_filter.clone(),
-                        };
-                        // Read whole before blocking on the channel: an idle cursor dies with its session.
-                        let page = aux_collection
-                            .find(filter)
-                            // Only the galaxy catalogs' rows: `cross_matches` as a whole is
-                            // every catalog the pipeline queries, which is far more BSON than
-                            // association reads.
-                            .projection(projection.clone())
-                            .sort(doc! { "_id": 1 })
-                            .hint(Hint::Keys(doc! { "_id": 1 }))
-                            .limit(SCAN_PAGE)
-                            .batch_size(SCAN_PAGE as u32)
-                            .await
-                            .map_err(failed)?
-                            .try_collect::<Vec<Document>>()
-                            .await
-                            .map_err(failed)?;
-                        let last_page = (page.len() as i64) < SCAN_PAGE;
-                        after = page.last().and_then(|record| record.get("_id").cloned());
-                        for record in page {
-                            if ctx.is_canceled() || tx.send(record).await.is_err() {
-                                return Ok::<(), super::TaskError>(());
-                            }
-                            let n = fed.fetch_add(1, Ordering::Relaxed) + 1;
-                            if n % PROGRESS_EVERY == 0 {
-                                ctx.progress(n, estimated.max(n), format!("{n} record(s) scanned"))
-                                    .await;
-                            }
-                        }
-                        if last_page {
-                            return Ok(());
-                        }
+    let fed = Arc::new(AtomicU64::new(0));
+    let mut feeders = JoinSet::new();
+    for shard in &shards {
+        let (ctx, tx, fed) = (ctx.clone(), tx.clone(), Arc::clone(&fed));
+        let (aux_collection, projection) = (aux_collection.clone(), projection.clone());
+        let shard_filter = merge_filters(&find_filter, shard);
+        feeders.spawn(async move {
+            let mut after: Option<Bson> = None;
+            loop {
+                let filter = match after.take() {
+                    Some(id) => merge_filters(&shard_filter, &doc! { "_id": { "$gt": id } }),
+                    None => shard_filter.clone(),
+                };
+                // Read whole before blocking on the channel: an idle cursor dies with its session.
+                let page = aux_collection
+                    .find(filter)
+                    // Only the galaxy catalogs' rows: `cross_matches` as a whole is
+                    // every catalog the pipeline queries, which is far more BSON than
+                    // association reads.
+                    .projection(projection.clone())
+                    .sort(doc! { "_id": 1 })
+                    .hint(Hint::Keys(doc! { "_id": 1 }))
+                    .limit(SCAN_PAGE)
+                    .batch_size(SCAN_PAGE as u32)
+                    .await
+                    .map_err(failed)?
+                    .try_collect::<Vec<Document>>()
+                    .await
+                    .map_err(failed)?;
+                let last_page = (page.len() as i64) < SCAN_PAGE;
+                after = page.last().and_then(|record| record.get("_id").cloned());
+                for record in page {
+                    if ctx.is_canceled() || tx.send(record).await.is_err() {
+                        return Ok::<(), super::TaskError>(());
+                    }
+                    let n = fed.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n % PROGRESS_EVERY == 0 {
+                        ctx.progress(n, estimated.max(n), format!("{n} record(s) scanned"))
+                            .await;
                     }
                 }
-            })
-            .collect();
-        drop(tx);
-        futures::future::try_join_all(feeders).await?;
-        Ok::<u64, super::TaskError>(fed.load(Ordering::Relaxed))
-    };
+                if last_page {
+                    return Ok(());
+                }
+            }
+        });
+    }
+    drop(tx);
 
-    let (fed, per_worker) = futures::try_join!(feed, workers)?;
+    let feed = async {
+        while let Some(joined) = feeders.join_next().await {
+            joined.map_err(failed)??;
+        }
+        Ok::<(), super::TaskError>(())
+    };
+    let work = async {
+        let mut per_worker = Vec::with_capacity(params.processes);
+        while let Some(joined) = workers.join_next().await {
+            per_worker.push(joined.map_err(failed)??);
+        }
+        Ok::<_, super::TaskError>(per_worker)
+    };
+    let ((), per_worker) = futures::try_join!(feed, work)?;
+    let fed = fed.load(Ordering::Relaxed);
     let total: u64 = per_worker.iter().map(|(written, _, _)| written).sum();
     let alert_objects: u64 = per_worker.iter().map(|(_, objects, _)| objects).sum();
     let unreadable: u64 = per_worker.iter().map(|(_, _, unreadable)| unreadable).sum();
