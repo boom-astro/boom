@@ -8,7 +8,8 @@ import {
   type GeoProjection,
   type GeoSphere,
 } from "d3-geo";
-import { IconSatelliteFilled } from "@tabler/icons-react";
+import { IconPrismLight, IconSatelliteFilled, IconTelescope } from "@tabler/icons-react";
+import { SatelliteDish } from "lucide-react";
 import type { LineString } from "geojson";
 import { feature } from "topojson-client";
 import landUrl from "world-atlas/land-110m.json?url";
@@ -52,6 +53,7 @@ const LABEL_PLACEMENT = {
   "upper-right": "left-0 bottom-0 pl-2 pb-2",
   "lower-right": "left-0 top-0 pl-2 pt-2",
 };
+const SITE_ICON = { telescope: IconTelescope, radio: SatelliteDish, spectroscope: IconPrismLight };
 
 const PALETTES = {
   dark: {
@@ -814,6 +816,7 @@ export default function NightMap({ sites, satellites, sending, idle, timeRef, hu
       <canvas ref={flowCanvasRef} className="pointer-events-none absolute inset-x-0 top-0 z-1 w-full" />
       {labels.map(({ site, left, top }) => {
         const placement = site.label ?? "left";
+        const Icon = SITE_ICON[site.kind ?? "telescope"];
         const siteIdle = site.telescopes.every((telescope) => idle.has(telescope.id));
         return (
           <div
@@ -843,7 +846,10 @@ export default function NightMap({ sites, satellites, sending, idle, timeRef, hu
               <div
                 className={`bg-background/80 max-w-44 rounded-md border px-1 py-1 text-[11px] leading-tight shadow-lg backdrop-blur-sm ${siteIdle ? "text-muted-foreground" : "text-foreground"}`}
               >
-                <div className="px-1 font-medium">{site.name}</div>
+                <div className="flex items-center gap-1.5 px-1 font-medium">
+                  <Icon className="size-3.5" />
+                  {site.name}
+                </div>
                 {site.telescopes.map((telescope) => {
                   const selected = coverages.some((coverage) => coverage.id === `${site.id}-${telescope.id}`);
                   return (
@@ -898,7 +904,10 @@ export default function NightMap({ sites, satellites, sending, idle, timeRef, hu
             <div
               className={`bg-background/80 max-w-44 rounded-md border px-1 py-1 text-[11px] leading-tight shadow-lg backdrop-blur-sm ${satellitesIdle ? "text-muted-foreground" : "text-foreground"}`}
             >
-              <div className="px-1 font-medium">{satellites[0].orbit}</div>
+              <div className="flex items-center gap-1.5 px-1 font-medium">
+                <IconSatelliteFilled className="size-3.5" />
+                {satellites[0].orbit}
+              </div>
               {satellites.map((telescope) => {
                 const selected = coverages.some((coverage) => coverage.id === telescope.id);
                 return (
