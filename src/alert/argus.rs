@@ -723,7 +723,7 @@ impl AlertWorker for ArgusAlertWorker {
 
         Ok(ArgusAlertWorker {
             xmatch_configs,
-            host_galaxy_config: config.host_galaxy.clone(),
+            host_galaxy_config: config.host_galaxy.for_survey(&Survey::Argus),
             alert_collection: db.collection(ALERT_COLLECTION),
             alert_aux_collection: db.collection(ALERT_AUX_COLLECTION),
             alert_cutout_storage,
