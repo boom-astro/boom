@@ -781,6 +781,41 @@ impl UpsertPlan {
             .map(|(rms, expected)| rms / expected)
     }
 
+    pub fn within_own_reach(self) -> (Self, bool) {
+        let itf: Vec<ItfObservation> = self
+            .itf
+            .iter()
+            .filter(|o| within_reach(&self.epochs, o.jd))
+            .cloned()
+            .collect();
+        if itf.len() == self.itf.len() {
+            return (self, false);
+        }
+        let (n_detections, n_nights, arc_days, first_jd, last_jd) =
+            summarise(&observed(&self.members, &self.epochs, &itf));
+        let plan = UpsertPlan {
+            itf,
+            n_detections,
+            n_nights,
+            arc_days,
+            first_jd,
+            last_jd,
+            unchanged_since: None,
+            ..self
+        };
+        (plan, true)
+    }
+
+    pub fn without_fit(self) -> Self {
+        UpsertPlan {
+            bound_fit: None,
+            bound_fit_residual_arcsec: None,
+            bound_fit_detections: None,
+            orbit: None,
+            ..self
+        }
+    }
+
     pub fn with_kind(mut self, kind: &str) -> Self {
         if self.kind.as_deref() != Some(kind) {
             self.kind = Some(kind.to_string());
@@ -1754,6 +1789,19 @@ pub(crate) mod tests {
         assert!(!within_reach(&own, 2460006.9));
         assert!(!within_reach(&own, 2459997.7));
         assert!(!within_reach(&own[..2], 2460000.85));
+    }
+
+    #[test]
+    fn test_a_plan_keeps_only_what_other_surveys_saw_within_its_own_reach() {
+        let mut track = stored("BT000001", &[10, 11, 12]);
+        track.itf = vec![itf(1, 2460001.5), itf(2, 2460004.5)];
+        let (plan, dropped) = UpsertPlan::from(track.clone()).within_own_reach();
+        assert!(dropped);
+        assert_eq!(plan.itf.iter().map(|o| o.id).collect::<Vec<_>>(), vec![1]);
+        track.epochs = vec![2460000.0, 2460000.02, 2460000.04];
+        let (plan, dropped) = UpsertPlan::from(track).within_own_reach();
+        assert!(dropped);
+        assert_eq!((plan.itf.len(), plan.n_nights), (0, 1));
     }
 
     #[test]
