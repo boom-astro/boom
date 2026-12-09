@@ -22,6 +22,7 @@ export type Site = {
   lon: number;
   timeZone: string;
   label?: "upper-left" | "lower-left" | "upper-right" | "lower-right";
+  kind?: "radio" | "spectroscope";
   telescopes: Telescope[];
 };
 
@@ -91,6 +92,7 @@ export const SITES: Site[] = [
     lat: -26.697,
     lon: 116.631,
     timeZone: "Australia/Perth",
+    kind: "radio",
     telescopes: [
       {
         id: "askap",
@@ -131,6 +133,7 @@ export const SITES: Site[] = [
     lon: -111.6,
     timeZone: "America/Phoenix",
     label: "lower-left",
+    kind: "spectroscope",
     telescopes: [
       {
         id: "desi",
@@ -151,6 +154,7 @@ export const SITES: Site[] = [
     lon: -105.8203,
     timeZone: "America/Denver",
     label: "upper-right",
+    kind: "spectroscope",
     telescopes: [
       {
         id: "sdss",
@@ -171,6 +175,7 @@ export const SITES: Site[] = [
     lon: -70.6926,
     timeZone: "America/Santiago",
     label: "lower-right",
+    kind: "spectroscope",
     telescopes: [
       {
         id: "sdss",
@@ -190,6 +195,7 @@ export const SITES: Site[] = [
     lat: 40.3958,
     lon: 117.5775,
     timeZone: "Asia/Shanghai",
+    kind: "spectroscope",
     telescopes: [
       {
         id: "lamost",
@@ -210,6 +216,7 @@ export const SITES: Site[] = [
     lon: -70.4042,
     timeZone: "America/Santiago",
     label: "upper-left",
+    kind: "spectroscope",
     telescopes: [
       {
         id: "fourmost",
