@@ -229,8 +229,9 @@ pub async fn run(
                 missing_flags()
             },
             doc! {
-                "members": 1, "member_surveys": 1, "epochs": 1, "rms_ratio": 1, "mag_spread": 1,
-                "n_detections": 1, "n_nights": 1, "arc_days": 1, "first_jd": 1, "last_jd": 1,
+                "members": 1, "member_surveys": 1, "epochs": 1, "itf": 1, "rms_ratio": 1,
+                "mag_spread": 1, "n_detections": 1, "n_nights": 1, "arc_days": 1,
+                "first_jd": 1, "last_jd": 1,
             },
         ),
         flags_update,
