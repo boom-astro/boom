@@ -8,6 +8,7 @@
 use super::context::TaskContext;
 use super::ledger::{MutationTarget, Operation};
 use crate::clickhouse::{
+    photometry,
     schema::{ensure_tables, ZTF_TABLES},
     ClickhouseClient, ClickhouseError,
 };
@@ -172,14 +173,12 @@ pub fn rows_for_object(
             let mut row = serde_json::Map::with_capacity(point.len() + 2);
             row.insert("objectId".into(), object_id.into());
             row.insert("_version".into(), version.into());
-            let has_snr_psf = point.contains_key("snr_psf");
             for (key, value) in point {
-                // `snr` is the name `snr_psf` had before #406's migration.
-                let key = match key.as_str() {
-                    "snr" if has_snr_psf => continue,
-                    "snr" => "snr_psf",
-                    key => key,
-                };
+                // ClickHouse computes these; `snr` is `snr_psf` from before #406.
+                let key = key.as_str();
+                if key == "snr" || ZTF_TABLES[i].is_computed(key) {
+                    continue;
+                }
                 if columns.is_some_and(|columns| !columns[i].contains(key)) {
                     *out.dropped.entry(format!("{array}.{key}")).or_default() += 1;
                     continue;
@@ -194,8 +193,7 @@ pub fn rows_for_object(
                     }
                 }
             }
-            serde_json::to_writer(&mut out.rows[i], &row).map_err(|e| e.to_string())?;
-            out.rows[i].push(b'\n');
+            photometry::write_row(&mut out.rows[i], &row).map_err(|e| e.to_string())?;
             out.counts[i] += 1;
         }
     }
@@ -378,7 +376,8 @@ pub fn summarize(mut samples: Vec<Duration>) -> Option<Latency> {
 
 fn point_query(ch: &ClickhouseClient, table: &str) -> String {
     format!(
-        "SELECT * FROM {} FINAL WHERE objectId = {{oid:String}} ORDER BY jd FORMAT JSONEachRow",
+        "SELECT * FROM {} FINAL WHERE objectId = {{oid:String}} ORDER BY jd \
+         FORMAT JSONEachRow SETTINGS asterisk_include_alias_columns = 1",
         ch.qualified(table)
     )
 }
@@ -842,23 +841,31 @@ mod tests {
     }
 
     #[test]
-    fn legacy_snr_fills_snr_psf() {
+    fn computed_fields_and_legacy_snr_are_left_out() {
         let aux = doc! {
             "_id": "ZTF24aaaaaaa",
+            "prv_candidates": [
+                { "jd": 2460600.5, "magpsf": 19.1, "psfFlux": 5.0e4, "snr_psf": 9.0, "band": "g" },
+            ],
             "fp_hists": [
-                { "jd": 2460600.5, "snr": 12.0 },
-                { "jd": 2460601.5, "snr": 8.0, "snr_psf": 9.0 },
+                { "jd": 2460600.5, "forcediffimflux": 120.0, "magpsf": 19.0, "snr": 12.0 },
             ],
         };
         let rows = rows_for_object(&aux, 9, None).unwrap();
-        let points: Vec<serde_json::Value> = rows.rows[2]
-            .split(|b| *b == b'\n')
-            .filter(|line| !line.is_empty())
-            .map(|line| serde_json::from_slice(line).unwrap())
-            .collect();
-        assert_eq!(points[0]["snr_psf"], 12.0);
-        assert_eq!(points[1]["snr_psf"], 9.0);
-        assert!(points.iter().all(|p| p.get("snr").is_none()));
+        let first = |i: usize| -> serde_json::Value {
+            serde_json::from_slice(rows.rows[i].split(|b| *b == b'\n').next().unwrap()).unwrap()
+        };
+        let detection = first(0);
+        assert_eq!(detection["magpsf"], 19.1);
+        for key in ["psfFlux", "snr_psf", "band"] {
+            assert!(detection.get(key).is_none(), "{key}");
+        }
+        let forced = first(2);
+        assert_eq!(forced["forcediffimflux"], 120.0);
+        for key in ["magpsf", "snr", "snr_psf"] {
+            assert!(forced.get(key).is_none(), "{key}");
+        }
+        assert!(rows.dropped.is_empty());
     }
 
     #[test]

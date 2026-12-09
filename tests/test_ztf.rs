@@ -627,14 +627,15 @@ async fn test_filter_ztf_alert_skips_non_finite_photometry() {
         AlertRandomizer::new_randomized(Survey::Ztf).get().await;
     alert_worker.process_alert(&bytes_content).await.unwrap();
 
-    // A newer version of the first non-detection replaces it under `FINAL`.
+    // A newer version of the first non-detection replaces it under `FINAL`, with
+    // a limit so bright that its computed flux error overflows to infinity.
     let config = AppConfig::from_path(TEST_CONFIG_FILE).unwrap();
     let ch = ClickhouseClient::new(&config.clickhouse).unwrap();
     let table = ch.qualified("ztf_prv_nondetections");
     ch.query(
         &format!(
             "INSERT INTO {table} SELECT * REPLACE \
-             (toFloat64('inf') AS psfFluxErr, _version + 1 AS _version) \
+             (toFloat32(-1000) AS diffmaglim, _version + 1 AS _version) \
              FROM {table} FINAL WHERE objectId = {{oid:String}} ORDER BY jd LIMIT 1"
         ),
         &[("oid", object_id.as_str())],

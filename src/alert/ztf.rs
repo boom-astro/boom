@@ -176,6 +176,25 @@ pub struct ZtfPrvCandidate {
     pub drb: Option<f32>,
 }
 
+/// The fields of a `ZtfPrvCandidate` that ClickHouse stores; it computes the
+/// fluxes, SNRs and band.
+#[skip_serializing_none]
+#[derive(Serialize)]
+pub struct StoredPrvCandidate<'a> {
+    #[serde(flatten)]
+    pub prv_candidate: &'a PrvCandidate,
+    pub drb: Option<f32>,
+}
+
+impl ZtfPrvCandidate {
+    pub fn stored(&self) -> StoredPrvCandidate<'_> {
+        StoredPrvCandidate {
+            prv_candidate: &self.prv_candidate,
+            drb: self.drb,
+        }
+    }
+}
+
 impl TimeSeries for ZtfPrvCandidate {
     fn time(&self) -> f64 {
         self.prv_candidate.jd
@@ -403,6 +422,13 @@ impl TryFrom<FpHist> for ZtfForcedPhot {
             snr_psf,
             band,
         })
+    }
+}
+
+impl ZtfForcedPhot {
+    /// The fields ClickHouse stores; it computes the magnitudes, fluxes, SNR and band.
+    pub fn stored(&self) -> &FpHist {
+        &self.fp_hist
     }
 }
 
@@ -1081,13 +1107,21 @@ impl ZtfAlertWorker {
         let encode = |points: Result<Vec<u8>, serde_json::Error>| {
             points.map_err(|e| AlertError::Clickhouse(ClickhouseError::Encode(e)))
         };
-        let detections = encode(photometry::encode_rows(object_id, version, prv_candidates))?;
+        let detections = encode(photometry::encode_rows(
+            object_id,
+            version,
+            prv_candidates.iter().map(ZtfPrvCandidate::stored),
+        ))?;
         let nondetections = encode(photometry::encode_rows(
             object_id,
             version,
-            prv_nondetections,
+            prv_nondetections.iter().map(ZtfPrvCandidate::stored),
         ))?;
-        let forced = encode(photometry::encode_rows(object_id, version, fp_hists))?;
+        let forced = encode(photometry::encode_rows(
+            object_id,
+            version,
+            fp_hists.iter().map(ZtfForcedPhot::stored),
+        ))?;
         let [d, n, f] = &mut self.staged_rows;
         d.extend(detections);
         n.extend(nondetections);
@@ -1096,6 +1130,8 @@ impl ZtfAlertWorker {
     }
 
     /// Writes `rows`, encoded for `ZTF_TABLES` in its order, one insert per table.
+    /// The rows are already a batch, so this skips the server's async-insert
+    /// batching and its wait.
     async fn write_photometry(
         photometry: ClickhouseClient,
         rows: [Vec<u8>; 3],
@@ -1105,7 +1141,7 @@ impl ZtfAlertWorker {
                 .iter()
                 .zip(rows)
                 .filter(|(_, rows)| !rows.is_empty())
-                .map(|(table, rows)| photometry.insert_json_rows_batched(table.name, rows)),
+                .map(|(table, rows)| photometry.insert_json_rows(table.name, rows)),
         )
         .await
         .inspect_err(as_error!())?;
@@ -1200,21 +1236,21 @@ impl ZtfAlertWorker {
                 &ZTF_PRV_CANDIDATES,
                 object_id,
                 version,
-                prv_candidates
+                prv_candidates.iter().map(ZtfPrvCandidate::stored)
             ),
             photometry::insert_points(
                 &self.photometry,
                 &ZTF_PRV_NONDETECTIONS,
                 object_id,
                 version,
-                prv_nondetections
+                prv_nondetections.iter().map(ZtfPrvCandidate::stored)
             ),
             photometry::insert_points(
                 &self.photometry,
                 &ZTF_FP_HISTS,
                 object_id,
                 version,
-                fp_hists
+                fp_hists.iter().map(ZtfForcedPhot::stored)
             ),
         )
         .inspect_err(as_error!())?;
@@ -1875,6 +1911,179 @@ mod tests {
         for c in [candid, second] {
             drop_alert_from_collections(c, &Survey::Ztf).await.unwrap();
         }
+    }
+
+    /// A repeat of a point that merges have not collapsed reads back as the
+    /// first copy, as `FINAL` would give it.
+    #[tokio::test]
+    async fn test_objects_points_keep_the_first_copy() {
+        let mut worker = ztf_alert_worker().await;
+        let (candid, object_id, parsed_alert) = seed_ztf_alert(&mut worker).await;
+
+        let firsts: Vec<ZtfPrvCandidate> = parsed_alert
+            .prv_candidates
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.prv_candidate.magpsf.is_some())
+            .collect();
+        assert!(!firsts.is_empty());
+        let mut repeats = firsts.clone();
+        for p in repeats.iter_mut() {
+            p.prv_candidate.magpsf = p.prv_candidate.magpsf.map(|m| m + 1.0);
+        }
+        worker
+            .insert_photometry(&object_id, &repeats, &[], &[])
+            .await
+            .unwrap();
+
+        let read: HashMap<String, Vec<serde_json::Map<String, serde_json::Value>>> =
+            photometry::objects_points(
+                &worker.photometry,
+                &ZTF_PRV_CANDIDATES,
+                &["jd", "magpsf"],
+                &[object_id.as_str()],
+                None,
+            )
+            .await
+            .unwrap();
+        let read = &read[&object_id];
+        for first in &firsts {
+            let copies: Vec<_> = read
+                .iter()
+                .filter(|r| r["jd"].as_f64() == Some(first.prv_candidate.jd))
+                .collect();
+            assert_eq!(copies.len(), 1, "jd {}", first.prv_candidate.jd);
+            assert_eq!(
+                copies[0]["magpsf"].as_f64().map(|m| m as f32),
+                first.prv_candidate.magpsf
+            );
+        }
+
+        drop_alert_from_collections(candid, &Survey::Ztf)
+            .await
+            .unwrap();
+    }
+
+    /// Each stored field reads back as the alert has it, f32s to the bit.
+    #[tokio::test]
+    async fn test_stored_fields_read_back_exactly() {
+        let mut worker = ztf_alert_worker().await;
+        let (candid, object_id, parsed_alert) = seed_ztf_alert(&mut worker).await;
+
+        async fn check(
+            worker: &ZtfAlertWorker,
+            table: &crate::clickhouse::Table,
+            object_id: &str,
+            points: impl IntoIterator<Item = (f64, serde_json::Value)>,
+        ) {
+            let rows: std::collections::HashMap<u64, serde_json::Value> =
+                photometry_of(worker, table, object_id)
+                    .await
+                    .into_iter()
+                    .map(|r| (r["jd"].as_f64().unwrap().to_bits(), r))
+                    .collect();
+            let mut checked = 0;
+            for (jd, point) in points {
+                let row = &rows[&jd.to_bits()];
+                for (name, expected) in point.as_object().unwrap() {
+                    let column = table.columns.iter().find(|c| c.name == name).unwrap();
+                    if column.ty.contains("Float32") {
+                        let bits = |v: &serde_json::Value| v.as_f64().map(|v| (v as f32).to_bits());
+                        assert_eq!(bits(&row[name]), bits(expected), "{name}");
+                    } else {
+                        assert_eq!(&row[name], expected, "{name}");
+                    }
+                    checked += 1;
+                }
+            }
+            assert!(checked > 0, "{}", table.name);
+        }
+
+        let points = parsed_alert.prv_candidates.unwrap_or_default();
+        let (detections, nondetections): (Vec<_>, Vec<_>) = points
+            .iter()
+            .partition(|p| p.prv_candidate.magpsf.is_some());
+        for (table, points) in [
+            (&ZTF_PRV_CANDIDATES, detections),
+            (&ZTF_PRV_NONDETECTIONS, nondetections),
+        ] {
+            let points = points.into_iter().map(|p| {
+                (
+                    p.prv_candidate.jd,
+                    serde_json::to_value(p.stored()).unwrap(),
+                )
+            });
+            check(&worker, table, &object_id, points).await;
+        }
+        let forced = parsed_alert.fp_hists.unwrap_or_default();
+        let forced = forced
+            .iter()
+            .map(|p| (p.fp_hist.jd, serde_json::to_value(p.stored()).unwrap()));
+        check(&worker, &ZTF_FP_HISTS, &object_id, forced).await;
+
+        drop_alert_from_collections(candid, &Survey::Ztf)
+            .await
+            .unwrap();
+    }
+
+    /// ClickHouse's computed columns agree with the values ingest derives.
+    #[tokio::test]
+    async fn test_computed_columns_match_ingest() {
+        let mut worker = ztf_alert_worker().await;
+        let (candid, object_id, parsed_alert) = seed_ztf_alert(&mut worker).await;
+
+        let by_jd =
+            |rows: Vec<serde_json::Value>| -> std::collections::HashMap<u64, serde_json::Value> {
+                rows.into_iter()
+                    .map(|r| (r["jd"].as_f64().unwrap().to_bits(), r))
+                    .collect()
+            };
+        let check = |row: &serde_json::Value, name: &str, expected: Option<f32>| match expected {
+            Some(e) => {
+                let stored = row[name].as_f64().unwrap();
+                assert!(
+                    (stored - e as f64).abs() <= 1e-5 * (e as f64).abs(),
+                    "{name}: {stored} != {e}"
+                );
+            }
+            None => assert!(row[name].is_null(), "{name}: {} != null", row[name]),
+        };
+
+        let mut rows = by_jd(photometry_of(&worker, &ZTF_PRV_CANDIDATES, &object_id).await);
+        rows.extend(by_jd(
+            photometry_of(&worker, &ZTF_PRV_NONDETECTIONS, &object_id).await,
+        ));
+        let points = parsed_alert.prv_candidates.unwrap_or_default();
+        assert!(points.iter().any(|p| p.psf_flux.is_some()));
+        assert!(points.iter().any(|p| p.psf_flux.is_none()));
+        for p in &points {
+            let row = &rows[&p.prv_candidate.jd.to_bits()];
+            check(row, "psfFlux", p.psf_flux);
+            check(row, "psfFluxErr", p.psf_flux_err);
+            check(row, "snr_psf", p.snr_psf);
+            check(row, "apFlux", p.ap_flux);
+            check(row, "apFluxErr", p.ap_flux_err);
+            check(row, "snr_ap", p.snr_ap);
+            assert_eq!(row["band"], serde_json::to_value(&p.band).unwrap());
+        }
+
+        let rows = by_jd(photometry_of(&worker, &ZTF_FP_HISTS, &object_id).await);
+        let forced = parsed_alert.fp_hists.unwrap_or_default();
+        assert!(forced.iter().any(|p| p.magpsf.is_some()));
+        for p in &forced {
+            let row = &rows[&p.fp_hist.jd.to_bits()];
+            check(row, "magpsf", p.magpsf);
+            check(row, "sigmapsf", p.sigmapsf);
+            check(row, "psfFlux", p.psf_flux);
+            check(row, "psfFluxErr", p.psf_flux_err);
+            check(row, "snr_psf", p.snr_psf);
+            assert_eq!(row["isdiffpos"].as_bool(), p.isdiffpos);
+            assert_eq!(row["band"], serde_json::to_value(&p.band).unwrap());
+        }
+
+        drop_alert_from_collections(candid, &Survey::Ztf)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

@@ -2428,7 +2428,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn photometry_columns_exist_in_their_tables() {
+    fn photometry_columns_are_table_columns() {
         for (table, columns) in [
             (&ZTF_PRV_CANDIDATES, ALERT_PHOTOMETRY_COLUMNS),
             (&ZTF_PRV_NONDETECTIONS, ALERT_PHOTOMETRY_COLUMNS),
@@ -2436,8 +2436,8 @@ mod tests {
         ] {
             for column in columns {
                 assert!(
-                    table.columns.contains(&format!("`{column}` ")),
-                    "{} has no column {column}",
+                    table.columns.iter().any(|c| c.name == *column),
+                    "{} has no {column}",
                     table.name
                 );
             }
