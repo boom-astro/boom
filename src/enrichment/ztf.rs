@@ -2,7 +2,7 @@ use crate::alert::{Candidate, ZtfCandidate};
 use crate::conf::AppConfig;
 use crate::enrichment::{
     babamul::{Babamul, BabamulZtfAlert},
-    decam::{add_decam_match, DecamMatch},
+    decam::{add_decam_match, decam_match_projection, DecamMatch},
     fetch_alerts,
     lsst::{lsst_detections, lsst_nondetections},
     models::{
@@ -38,7 +38,7 @@ use crate::utils::variability::PerBandVariability;
 use apache_avro_derive::AvroSchema;
 use apache_avro_macros::serdavro;
 use futures::TryStreamExt;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use mongodb::options::{UpdateOneModel, WriteModel};
 use mongodb::{Collection, Database};
 use ndarray::Array;
@@ -288,6 +288,55 @@ pub fn ztf_nondetections<'a>(
         .map(|p| (p.jd, p.diffmaglim as f32, Survey::Ztf, &p.band))
 }
 
+/// Stored names of the point fields `ZtfAlertPhotometry` deserializes.
+const ALERT_POINT_FIELDS: [&str; 12] = [
+    "jd",
+    "magpsf",
+    "sigmapsf",
+    "diffmaglim",
+    "psfFlux",
+    "psfFluxErr",
+    "band",
+    "ra",
+    "dec",
+    "snr_psf",
+    "snr",
+    "programid",
+];
+
+/// Stored names of the point fields `ZtfForcedPhotometry` deserializes.
+const FORCED_POINT_FIELDS: [&str; 14] = [
+    "jd",
+    "magpsf",
+    "sigmapsf",
+    "diffmaglim",
+    "forcediffimflux",
+    "forcediffimfluxunc",
+    "band",
+    "magzpsci",
+    "ra",
+    "dec",
+    "snr_psf",
+    "snr",
+    "programid",
+    "procstatus",
+];
+
+/// Only the aux fields enrichment reads. Stored points keep every candidate
+/// field, so projecting the history per point is about a third of the bytes.
+fn ztf_aux_projection() -> Document {
+    let mut projection = doc! { "host_galaxy": 1, "aliases": 1 };
+    for array in ["prv_candidates", "prv_nondetections"] {
+        for field in ALERT_POINT_FIELDS {
+            projection.insert(format!("{array}.{field}"), 1);
+        }
+    }
+    for field in FORCED_POINT_FIELDS {
+        projection.insert(format!("fp_hists.{field}"), 1);
+    }
+    projection
+}
+
 pub fn create_ztf_alert_pipeline(include_classifications: bool) -> Vec<Document> {
     let mut pipeline = vec![
         doc! {
@@ -300,6 +349,7 @@ pub fn create_ztf_alert_pipeline(include_classifications: bool) -> Vec<Document>
                 "from": "ZTF_alerts_aux",
                 "localField": "objectId",
                 "foreignField": "_id",
+                "pipeline": [{ "$project": ztf_aux_projection() }],
                 "as": "aux"
             }
         },
@@ -314,6 +364,13 @@ pub fn create_ztf_alert_pipeline(include_classifications: bool) -> Vec<Document>
                 "from": "LSST_alerts_aux",
                 "localField": "aux.aliases.LSST.0",
                 "foreignField": "_id",
+                "pipeline": [{
+                    "$project": {
+                        "prv_candidates": 1,
+                        "fp_hists": 1,
+                        "coordinates.radec_geojson": 1,
+                    }
+                }],
                 "as": "lsst_aux"
             }
         },
@@ -361,6 +418,94 @@ pub fn create_ztf_alert_pipeline(include_classifications: bool) -> Vec<Document>
 #[derive(Deserialize, Serialize, Debug, Clone, AvroSchema)]
 pub struct ZtfSurveyMatches {
     pub lsst: Option<LsstMatch>,
+}
+
+/// The alert record fields enrichment reads; the history comes from the aux record.
+#[derive(Deserialize)]
+struct ZtfAlertCore {
+    #[serde(rename = "_id")]
+    candid: i64,
+    #[serde(rename = "objectId")]
+    object_id: String,
+    candidate: ZtfCandidate,
+}
+
+/// A `ZTF_alerts_aux` record read through `ztf_aux_projection`.
+#[derive(Deserialize, Clone)]
+struct ZtfAuxForEnrichment {
+    #[serde(rename = "_id")]
+    object_id: String,
+    #[serde(default, deserialize_with = "deserialize_ztf_alert_lightcurve")]
+    prv_candidates: Vec<ZtfPhotometry>,
+    #[serde(default, deserialize_with = "deserialize_ztf_alert_lightcurve")]
+    prv_nondetections: Vec<ZtfPhotometry>,
+    #[serde(default, deserialize_with = "deserialize_ztf_forced_lightcurve")]
+    fp_hists: Vec<ZtfPhotometry>,
+    #[serde(default)]
+    host_galaxy: Option<HostGalaxyAssociation>,
+    #[serde(default)]
+    aliases: Option<AuxAliases>,
+}
+
+#[derive(Deserialize, Clone, Default)]
+struct AuxAliases {
+    #[serde(rename = "LSST", default)]
+    lsst: Option<Vec<Bson>>,
+    #[serde(rename = "DECAM", default)]
+    decam: Option<Vec<Bson>>,
+}
+
+impl ZtfAuxForEnrichment {
+    fn lsst_alias(&self) -> Option<&Bson> {
+        self.aliases.as_ref()?.lsst.as_ref()?.first()
+    }
+
+    fn decam_alias(&self) -> Option<&Bson> {
+        self.aliases.as_ref()?.decam.as_ref()?.first()
+    }
+}
+
+/// Map key for an aux `_id` or alias, which may be a string or a number.
+fn id_key(id: &Bson) -> String {
+    match id {
+        Bson::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// `$project` stage that turns `LSST_alerts_aux` records into `LsstMatch`es.
+fn lsst_match_projection() -> Document {
+    doc! {
+        "objectId": "$_id",
+        "prv_candidates": 1,
+        "fp_hists": 1,
+        "ra": { "$add": [{ "$arrayElemAt": ["$coordinates.radec_geojson.coordinates", 0] }, 180] },
+        "dec": { "$arrayElemAt": ["$coordinates.radec_geojson.coordinates", 1] },
+    }
+}
+
+/// The records of another survey's aux collection with these ids, projected
+/// into matches and keyed by `id_key`.
+async fn fetch_survey_matches<T: serde::de::DeserializeOwned>(
+    collection: &Collection<Document>,
+    ids: Vec<Bson>,
+    projection: Document,
+) -> Result<HashMap<String, T>, EnrichmentWorkerError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let pipeline = vec![
+        doc! { "$match": { "_id": { "$in": ids } } },
+        doc! { "$project": projection },
+    ];
+    let docs: Vec<Document> = collection.aggregate(pipeline).await?.try_collect().await?;
+    let mut matches = HashMap::with_capacity(docs.len());
+    for doc in docs {
+        if let Some(key) = doc.get("_id").map(id_key) {
+            matches.insert(key, mongodb::bson::from_document(doc)?);
+        }
+    }
+    Ok(matches)
 }
 
 #[serdavro]
@@ -887,12 +1032,18 @@ pub struct ZtfEnrichmentWorker {
     /// Fitted per-object phase curves, rebuilt by `sso_baselines`.
     sso_baselines: Collection<Document>,
     alert_cutout_storage: CutoutStorage,
-    alert_pipeline: Vec<Document>,
+    alert_cores: Collection<ZtfAlertCore>,
+    alert_aux: Collection<ZtfAuxForEnrichment>,
+    lsst_aux: Collection<Document>,
+    decam_aux: Collection<Document>,
     /// Shared ONNX models (loaded once, shared across all enrichment workers
     /// via Arc). On Linux+`gpu` this also owns the per-device CUDA stream and
     /// villar-pso `GpuContext` so that PSO and ONNX inference share a stream.
     models: Arc<SharedModels>,
-    babamul: Option<Babamul>,
+    babamul: Option<Arc<Babamul>>,
+    /// The previous batch's Babamul send, finished in the background while the
+    /// next batch is enriched. At most one per worker, so memory stays bounded.
+    babamul_pending: Option<tokio::task::JoinHandle<()>>,
     /// Sink for fusion embeddings, upserted after classification. Inert when
     /// `milvus.write_embeddings` is false, and self-pausing while Milvus is
     /// unreachable so an outage there never stalls enrichment.
@@ -902,6 +1053,11 @@ pub struct ZtfEnrichmentWorker {
     enrichment_set: i64,
     /// Alerts per batch; also the fixed ONNX input shape. See [`EnrichmentWorkerConfig::batch_size`].
     batch_size: usize,
+    cider: bool,
+    /// Read only by a GPU build.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    villar: bool,
+    lightcurve_fits: bool,
 }
 
 fn position_index(indices: &[usize]) -> HashMap<usize, usize> {
@@ -970,6 +1126,11 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         let gpu_active = models.gpu_ctx.is_some();
         #[cfg(not(feature = "gpu"))]
         let gpu_active = false;
+        let gpu_active = gpu_active
+            && config
+                .workers
+                .get(&Survey::Ztf)
+                .is_none_or(|w| w.enrichment.villar);
         let enrichment_set = crate::enrichment::version::resolve_current_set(
             &db,
             "ztf",
@@ -983,18 +1144,18 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         let input_queue = "ZTF_alerts_enrichment_queue".to_string();
         let output_queue = "ZTF_alerts_filter_queue".to_string();
 
-        let babamul: Option<Babamul> = if config.babamul.enabled {
-            Some(Babamul::new(&config))
+        let babamul: Option<Arc<Babamul>> = if config.babamul.enabled {
+            Some(Arc::new(Babamul::new(&config)))
         } else {
             None
         };
 
-        let batch_size = config
+        let enrichment_config = &config
             .workers
             .get(&Survey::Ztf)
             .ok_or(EnrichmentWorkerError::WorkerConfigMissing(Survey::Ztf))?
-            .enrichment
-            .batch_size;
+            .enrichment;
+        let batch_size = enrichment_config.batch_size;
 
         let milvus_queue = if config.milvus.write_embeddings && config.milvus.backup_queue.enabled {
             match config.build_redis().await {
@@ -1027,12 +1188,19 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
             mpc_orbits,
             sso_baselines,
             alert_cutout_storage,
-            alert_pipeline: add_decam_match(create_ztf_alert_pipeline(false)),
+            alert_cores: db.collection("ZTF_alerts"),
+            alert_aux: db.collection("ZTF_alerts_aux"),
+            lsst_aux: db.collection("LSST_alerts_aux"),
+            decam_aux: db.collection("DECAM_alerts_aux"),
             models,
             babamul,
+            babamul_pending: None,
             milvus,
             gpu_enabled: config.gpu.is_active(),
             batch_size,
+            cider: enrichment_config.cider,
+            villar: enrichment_config.villar,
+            lightcurve_fits: enrichment_config.lightcurve_fits,
         })
     }
 
@@ -1053,7 +1221,13 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
     }
 
     async fn on_idle(&mut self) {
+        self.finish_babamul_send().await;
         self.milvus.drain_when_idle().await;
+    }
+
+    async fn on_shutdown(&mut self) -> Result<(), EnrichmentWorkerError> {
+        self.finish_babamul_send().await;
+        Ok(())
     }
 
     #[instrument(skip_all, err)]
@@ -1061,8 +1235,7 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         &mut self,
         candids: &[i64],
     ) -> Result<Vec<String>, EnrichmentWorkerError> {
-        let alerts: Vec<ZtfAlertForEnrichment> =
-            fetch_alerts(candids, &self.alert_pipeline, &self.alert_collection).await?;
+        let alerts = self.fetch_alerts_for_enrichment(candids).await?;
 
         if alerts.len() != candids.len() {
             warn!(
@@ -1130,12 +1303,13 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
                     Err(e) => return Err(e),
                 };
             #[cfg(feature = "gpu")]
-            if self.models.gpu_ctx.is_some() {
+            if self.villar && self.models.gpu_ctx.is_some() {
                 villar_inputs.push((candid, fit_lightcurve.clone()));
             }
-            fit_inputs.push(fit_lightcurve);
-
-            gp_inputs.push((candid, gp_observations(&alert, &gp_config)));
+            if self.lightcurve_fits {
+                fit_inputs.push(fit_lightcurve);
+                gp_inputs.push((candid, gp_observations(&alert, &gp_config)));
+            }
             work_items.push(AlertWork {
                 candid,
                 programid,
@@ -1168,28 +1342,37 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
 
         // CPU-only, so the fits run on the Rayon pool while inference holds this thread.
         let span = tracing::Span::current();
-        let gp_span = span.clone();
-        let gp_task = tokio::task::spawn_blocking(move || {
-            gp_span.in_scope(|| gp_fit::fit_many(&gp_inputs, &gp_config))
-        });
-        let fits_task = tokio::task::spawn_blocking(move || {
-            span.in_scope(|| lightcurve_fits::fit_many(&fit_inputs))
+        let tasks = self.lightcurve_fits.then(|| {
+            let gp_span = span.clone();
+            let gp_task = tokio::task::spawn_blocking(move || {
+                gp_span.in_scope(|| gp_fit::fit_many(&gp_inputs, &gp_config))
+            });
+            let fits_task = tokio::task::spawn_blocking(move || {
+                span.in_scope(|| lightcurve_fits::fit_many(&fit_inputs))
+            });
+            (gp_task, fits_task)
         });
 
         let classifications_list = self.classify(&self.models, &work_items)?;
 
-        let mut gp_fits = gp_task
-            .await
-            .inspect_err(|e| warn!("GP fitting failed for the whole batch: {}", e))
-            .ok()
-            .map(Vec::into_iter);
-        let mut fits = fits_task
-            .await
-            .unwrap_or_else(|e| {
-                warn!("light curve fitting failed for the whole batch: {}", e);
-                Vec::new()
-            })
-            .into_iter();
+        // Both stay empty when the fits are off, so their keys are left unset.
+        let (mut gp_fits, mut fits) = match tasks {
+            Some((gp_task, fits_task)) => (
+                gp_task
+                    .await
+                    .inspect_err(|e| warn!("GP fitting failed for the whole batch: {}", e))
+                    .ok()
+                    .map(Vec::into_iter),
+                fits_task
+                    .await
+                    .unwrap_or_else(|e| {
+                        warn!("light curve fitting failed for the whole batch: {}", e);
+                        Vec::new()
+                    })
+                    .into_iter(),
+            ),
+            None => (None, Vec::new().into_iter()),
+        };
 
         for (item, mut classifications) in work_items.into_iter().zip(classifications_list) {
             // Extracting the fusion embedding from the classifications
@@ -1347,11 +1530,15 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         }
 
         // Babamul is a side output: its failure must not keep the batch from
-        // reaching the filter queue.
+        // reaching the filter queue. Only the previous batch's send is waited on.
+        self.finish_babamul_send().await;
         if let Some(babamul) = self.babamul.as_ref() {
-            if let Err(error) = babamul.process_ztf_alerts(enriched_alerts).await {
-                log_error!(error, "failed to publish enriched ZTF alerts to Babamul");
-            }
+            let babamul = Arc::clone(babamul);
+            self.babamul_pending = Some(tokio::spawn(async move {
+                if let Err(error) = babamul.process_ztf_alerts(enriched_alerts).await {
+                    log_error!(error, "failed to publish enriched ZTF alerts to Babamul");
+                }
+            }));
         }
 
         Ok(processed_alerts)
@@ -1497,6 +1684,98 @@ impl EnrichmentWorker for ZtfSubsetWorker {
 }
 
 impl ZtfEnrichmentWorker {
+    /// The batch's alerts with their history and survey matches, from `$in`
+    /// finds joined here: a `$lookup` runs its sub-pipeline once per alert.
+    /// Alerts without an aux record are left out.
+    #[instrument(skip_all, err)]
+    async fn fetch_alerts_for_enrichment(
+        &self,
+        candids: &[i64],
+    ) -> Result<Vec<ZtfAlertForEnrichment>, EnrichmentWorkerError> {
+        let cores: Vec<ZtfAlertCore> = self
+            .alert_cores
+            .find(doc! { "_id": { "$in": candids } })
+            .projection(doc! { "objectId": 1, "candidate": 1 })
+            .await?
+            .try_collect()
+            .await?;
+
+        let mut remaining: HashMap<String, usize> = HashMap::new();
+        for core in &cores {
+            *remaining.entry(core.object_id.clone()).or_default() += 1;
+        }
+        let object_ids: Vec<&String> = remaining.keys().collect();
+        let aux: Vec<ZtfAuxForEnrichment> = self
+            .alert_aux
+            .find(doc! { "_id": { "$in": &object_ids } })
+            .projection(ztf_aux_projection())
+            .await?
+            .try_collect()
+            .await?;
+        let mut aux_by_object: HashMap<String, ZtfAuxForEnrichment> = aux
+            .into_iter()
+            .map(|a| (a.object_id.clone(), a))
+            .collect();
+
+        let lsst_ids: Vec<Bson> = aux_by_object
+            .values()
+            .filter_map(|a| a.lsst_alias().cloned())
+            .collect();
+        let decam_ids: Vec<Bson> = aux_by_object
+            .values()
+            .filter_map(|a| a.decam_alias().cloned())
+            .collect();
+        // Sequential: `tokio::join!` would hold a finished, non-`Send` error
+        // across the other await.
+        let lsst_by_id: HashMap<String, LsstMatch> =
+            fetch_survey_matches(&self.lsst_aux, lsst_ids, lsst_match_projection()).await?;
+        let decam_by_id: HashMap<String, DecamMatch> =
+            fetch_survey_matches(&self.decam_aux, decam_ids, decam_match_projection()).await?;
+
+        let mut alerts = Vec::with_capacity(cores.len());
+        for core in cores {
+            // The last alert of an object takes its aux record; earlier ones copy it.
+            let left = remaining.get_mut(&core.object_id).map_or(0, |n| {
+                *n -= 1;
+                *n
+            });
+            let aux = if left == 0 {
+                aux_by_object.remove(&core.object_id)
+            } else {
+                aux_by_object.get(&core.object_id).cloned()
+            };
+            let Some(aux) = aux else {
+                continue;
+            };
+            let lsst = aux
+                .lsst_alias()
+                .and_then(|id| lsst_by_id.get(&id_key(id)).cloned());
+            let decam_match = aux
+                .decam_alias()
+                .and_then(|id| decam_by_id.get(&id_key(id)).cloned());
+            alerts.push(ZtfAlertForEnrichment {
+                candid: core.candid,
+                object_id: core.object_id,
+                candidate: core.candidate,
+                prv_candidates: aux.prv_candidates,
+                prv_nondetections: aux.prv_nondetections,
+                fp_hists: aux.fp_hists,
+                host_galaxy: aux.host_galaxy,
+                survey_matches: Some(ZtfSurveyMatches { lsst }),
+                decam_match,
+            });
+        }
+        Ok(alerts)
+    }
+
+    async fn finish_babamul_send(&mut self) {
+        if let Some(pending) = self.babamul_pending.take() {
+            if let Err(error) = pending.await {
+                warn!(%error, "babamul send task failed");
+            }
+        }
+    }
+
     /// Keyed by `ssnamenr` as the alert carries it, not by the MPCORB key.
     async fn fetch_orbits(
         mpc_orbits: &Collection<Document>,
@@ -1971,12 +2250,13 @@ impl ZtfEnrichmentWorker {
             return self.classify_gpu_batch(models, work_items);
         }
 
-        Self::classify_per_item(models, work_items)
+        Self::classify_per_item(models, work_items, self.cider)
     }
 
     fn classify_per_item(
         models: &SharedModels,
         work_items: &[AlertWork],
+        cider: bool,
     ) -> Result<Vec<Option<ZtfAlertClassifications>>, EnrichmentWorkerError> {
         let mut results = Vec::with_capacity(work_items.len());
         for item in work_items {
@@ -2001,7 +2281,7 @@ impl ZtfEnrichmentWorker {
                     Self::predict_acai_btsbot(models, &metadata, &btsbot_metadata, &triplet)?;
 
                 let cider_result =
-                    if item.cider_eligible() {
+                    if cider && item.cider_eligible() {
                         (|| -> Result<(AppleCiderFusion, AppleCiderOutputs, Vec<f32>), ModelError> {
                         let mut m = models.cider.lock().unwrap();
                         let meta = m.get_metadata(&[&item.alert], &[&item.all_bands_properties])?;
@@ -2092,7 +2372,7 @@ impl ZtfEnrichmentWorker {
         let cider_indices: Vec<usize> = selected
             .iter()
             .map(|&(idx, ..)| idx)
-            .filter(|&i| work_items[i].cider_eligible())
+            .filter(|&i| self.cider && work_items[i].cider_eligible())
             .collect();
         let cider_pos = position_index(&cider_indices);
 
@@ -2273,6 +2553,60 @@ mod enrichment_stamp_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aux_projection_covers_every_photometry_field() {
+        let alert = ZtfAlertPhotometry {
+            jd: 1.0,
+            magpsf: Some(1.0),
+            sigmapsf: Some(1.0),
+            diffmaglim: 1.0,
+            flux: Some(1.0),
+            flux_err: 1.0,
+            band: Band::G,
+            ra: Some(1.0),
+            dec: Some(1.0),
+            snr_psf: Some(1.0),
+            snr_legacy: None,
+            programid: 1,
+        };
+        let forced = ZtfForcedPhotometry {
+            jd: 1.0,
+            magpsf: Some(1.0),
+            sigmapsf: Some(1.0),
+            diffmaglim: 1.0,
+            flux: Some(1.0),
+            flux_err: 1.0,
+            band: Band::G,
+            magzpsci: Some(1.0),
+            ra: Some(1.0),
+            dec: Some(1.0),
+            snr_psf: Some(1.0),
+            snr_legacy: None,
+            programid: 1,
+            procstatus: Some("0".to_string()),
+        };
+        let projection = ztf_aux_projection();
+        let check = |point: Document, arrays: &[&str]| {
+            for key in point.keys() {
+                for array in arrays {
+                    assert!(
+                        projection.contains_key(format!("{array}.{key}")),
+                        "{array}.{key} is deserialized but not projected"
+                    );
+                }
+            }
+        };
+        check(
+            mongodb::bson::to_document(&alert).unwrap(),
+            &["prv_candidates", "prv_nondetections"],
+        );
+        check(mongodb::bson::to_document(&forced).unwrap(), &["fp_hists"]);
+        // `snr` is read through a skip_serializing legacy field.
+        for array in ["prv_candidates", "prv_nondetections", "fp_hists"] {
+            assert!(projection.contains_key(format!("{array}.snr")));
+        }
+    }
 
     fn sample_classifications() -> ZtfAlertClassifications {
         ZtfAlertClassifications {

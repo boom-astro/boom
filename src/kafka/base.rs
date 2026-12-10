@@ -584,8 +584,21 @@ pub trait AlertConsumer: Sized + Clone + Send + Sync + 'static {
             let router = router.clone();
             let config = config.clone();
             let kafka_config = kafka_config.clone();
-            let handle = tokio::spawn(async move {
-                let result = consume_into(
+            // Each consumer gets its own thread and runtime: `BaseConsumer::poll`
+            // blocks for up to `KAFKA_TIMEOUT_SECS`, and on a shared runtime that
+            // starves the other consumers' Valkey pushes until they time out.
+            let handle = tokio::task::spawn_blocking(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        log_error!(error, "failed to start consumer runtime");
+                        return;
+                    }
+                };
+                let result = runtime.block_on(consume_into(
                     &i.to_string(),
                     subscribe_to,
                     &output_queue,
@@ -596,8 +609,7 @@ pub trait AlertConsumer: Sized + Clone + Send + Sync + 'static {
                     &kafka_config,
                     exit_on_eof,
                     survey,
-                )
-                .await;
+                ));
                 if let Err(error) = result {
                     log_error!(error, "failed to consume partitions");
                 }
@@ -999,6 +1011,24 @@ pub(crate) async fn push_to_queue(
     .await
 }
 
+/// Most alerts carried by one LPUSH. Payloads include cutouts (~60 KB each), so
+/// this bounds a command at roughly 12 MB.
+const PUSH_BATCH_SIZE: usize = 200;
+
+/// LPUSH of several values inserts them one after another at the head, so the
+/// tail-popping worker still sees them in arrival order.
+async fn push_batch_to_queue(
+    con: &redis::aio::MultiplexedConnection,
+    queue: &str,
+    payloads: &[&[u8]],
+) -> Result<usize, redis::RedisError> {
+    retry_valkey("valkey_lpush", || {
+        let mut con = con.clone();
+        async move { con.lpush::<&str, &[&[u8]], usize>(queue, payloads).await }
+    })
+    .await
+}
+
 // No `#[instrument]` here: this function is the long-lived Kafka poll loop;
 // instrumenting it would funnel every per-message span into one giant trace.
 pub async fn consumer(
@@ -1288,6 +1318,8 @@ async fn consume_into(
         .inspect_err(as_error!("failed to connect to redis"))?;
 
     let mut total: u64 = 0;
+    // Queue length is checked once per 1000 alerts pushed.
+    let mut next_queue_check: u64 = 0;
     // start timer
     let start = std::time::Instant::now();
 
@@ -1328,7 +1360,7 @@ async fn consume_into(
             );
             position_or_warn(&consumer, position_timestamp * 1000, &mut positioned);
         }
-        if max_in_queue > 0 && total % 1000 == 0 {
+        if max_in_queue > 0 && total >= next_queue_check {
             // Pause rather than sleep: a consumer that stops polling for
             // `max.poll.interval.ms` (5 min) is fenced out of the group.
             let mut paused = false;
@@ -1373,31 +1405,59 @@ async fn consume_into(
                 consumer.resume(&consumer.assignment()?)?;
                 info!("queue drained, resuming consumption");
             }
+            next_queue_check = total + 1000;
         }
         match consumer.poll(KAFKA_TIMEOUT_SECS) {
-            Some(Ok(message)) => {
-                let payload = queue_payload(&message);
-                push_to_queue(
-                    &con,
-                    queue_of(message.payload().unwrap_or_default()),
-                    &payload,
-                )
-                .await
-                .inspect_err(|error| {
-                    log_error!(error, "failed to push message to queue");
-                    ALERT_PROCESSED.add(1, &output_error_attrs);
-                })?;
-                trace!("Pushed message to redis");
-                // Mark processed so the periodic auto-commit advances the offset
-                // (only the prod path commits; a replay never stores).
-                if !replay {
-                    if let Err(error) = consumer.store_offset_from_message(&message) {
-                        log_error!(error, "failed to store offset");
+            Some(Ok(first)) => {
+                if total == 0 {
+                    info!("Consumer received first message, continuing...");
+                }
+                // Take what librdkafka has already fetched, without waiting, so one
+                // LPUSH per destination queue carries the whole batch.
+                let mut batch = vec![first];
+                let mut poll_error = None;
+                while batch.len() < PUSH_BATCH_SIZE {
+                    match consumer.poll(core::time::Duration::ZERO) {
+                        Some(Ok(message)) => batch.push(message),
+                        Some(Err(e)) => {
+                            poll_error = Some(e);
+                            break;
+                        }
+                        None => break,
                     }
                 }
-                ALERT_PROCESSED.add(1, &ok_attrs);
-                total += 1;
-                if total % 1000 == 0 {
+                let n = batch.len() as u64;
+                let wrapped: Vec<Vec<u8>> = batch.iter().map(queue_payload).collect();
+                let mut by_queue: Vec<(&str, Vec<&[u8]>)> = Vec::new();
+                for (message, payload) in batch.iter().zip(&wrapped) {
+                    let queue = queue_of(message.payload().unwrap_or_default());
+                    match by_queue.iter_mut().find(|(q, _)| *q == queue) {
+                        Some((_, payloads)) => payloads.push(payload),
+                        None => by_queue.push((queue, vec![payload])),
+                    }
+                }
+                for (queue, payloads) in &by_queue {
+                    push_batch_to_queue(&con, queue, payloads)
+                        .await
+                        .inspect_err(|error| {
+                            log_error!(error, "failed to push messages to queue");
+                            ALERT_PROCESSED.add(n, &output_error_attrs);
+                        })?;
+                }
+                trace!("Pushed {} messages to redis", n);
+                // Stored only after the push succeeds, so the periodic auto-commit
+                // never skips an alert (only the prod path commits; a replay never stores).
+                if !replay {
+                    for message in &batch {
+                        if let Err(error) = consumer.store_offset_from_message(message) {
+                            log_error!(error, "failed to store offset");
+                        }
+                    }
+                }
+                ALERT_PROCESSED.add(n, &ok_attrs);
+                let before = total;
+                total += n;
+                if total / 1000 > before / 1000 {
                     info!(
                         "Consumer {} pushed {} items since {:?}",
                         id,
@@ -1405,8 +1465,12 @@ async fn consume_into(
                         start.elapsed()
                     );
                 }
-                if total == 1 {
-                    info!("Consumer received first message, continuing...");
+                // Reported here because the next poll may not repeat it.
+                if let Some(e) = poll_error {
+                    ALERT_PROCESSED.add(1, &input_error_attrs);
+                    if !is_expired_partition(&e) {
+                        error!("Error while consuming from Kafka, retrying: {}", e);
+                    }
                 }
             }
             Some(Err(e)) => {

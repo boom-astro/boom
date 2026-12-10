@@ -1,0 +1,65 @@
+# External MongoDB overlay: benchmark against a running MongoDB that holds the
+# production catalogs. _run.sh includes it when EXTERNAL_MONGO=true (run.py
+# --external-mongo), which also sets MONGO_BASE_URI to mongodb://user:password@host:port.
+#
+# That MongoDB may listen on 127.0.0.1 only, so every container that talks to it
+# shares the host's network and reaches Kafka, Valkey and ClickHouse through
+# their published ports, as run.py writes into config.yaml.
+
+x-host-network: &host-network
+  network_mode: host
+  networks: !reset []
+
+x-mongo-password: &mongo-password
+  BOOM_DATABASE__PASSWORD: ${BOOM_DATABASE__PASSWORD:?Variable not set}
+  BOOM_CUTOUTS_STORAGE__PASSWORD: ${BOOM_CUTOUTS_STORAGE__PASSWORD:?Variable not set}
+
+services:
+  # Only a mongosh client, so _run.sh can keep querying through `exec mongo`.
+  mongo:
+    <<: *host-network
+    expose: !reset []
+    volumes: !reset []
+    ulimits: !reset {}
+    environment: !override
+      - MONGO_BASE_URI=${MONGO_BASE_URI:?Variable not set}
+    entrypoint: ["sleep", "infinity"]
+    restart: "no"
+    healthcheck:
+      test: mongosh "$$MONGO_BASE_URI/admin?authSource=admin" --quiet --eval 'db.runCommand("ping").ok'
+      interval: 5s
+      start_period: 5s
+      retries: 3
+
+  mongo-init:
+    <<: *host-network
+    environment: !override
+      - DB_NAME=${BOOM_DB_NAME:?Variable not set}
+      - DB_ADD_URI=
+      - MONGO_BASE_URI=${MONGO_BASE_URI:?Variable not set}
+      - EXTERNAL_MONGO=true
+      - CROSSMATCH_CATALOGS=${CROSSMATCH_CATALOGS:?Variable not set}
+      - EXPECTED_ALERTS=${EXPECTED_ALERTS:-}
+      - EXPECTED_AUX_ALERTS=${EXPECTED_AUX_ALERTS-27948}
+
+  clickhouse:
+    ports:
+      - "127.0.0.1:18123:8123"
+
+  task-worker:
+    <<: *host-network
+    environment: *mongo-password
+
+  clickhouse-backfill:
+    <<: *host-network
+    environment: !override
+      - DB_NAME=${BOOM_DB_NAME:?Variable not set}
+      - MONGO_BASE_URI=${MONGO_BASE_URI:?Variable not set}
+
+  consumer:
+    <<: *host-network
+    environment: *mongo-password
+
+  scheduler:
+    <<: *host-network
+    environment: *mongo-password

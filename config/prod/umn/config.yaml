@@ -209,6 +209,10 @@ workers:
       # Lowered from main's 1000 because AppleCiDER runs a second, larger model
       # per alert: 250 measured ~12 GB VRAM on this stack.
       batch_size: 250
+      # Optional stages, on in production; benchmarks of the base pipeline turn them off.
+      cider: true
+      villar: true # also needs a GPU build with the GPU on
+      lightcurve_fits: true # GP, Arnett and thermal
     filter:
       n_workers: 10
       refresh_interval_minutes: 15

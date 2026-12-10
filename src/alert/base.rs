@@ -1348,30 +1348,45 @@ pub fn alert_temp_queue_name(input_queue_name: &str) -> String {
     format!("{}_temp", input_queue_name)
 }
 
-/// Requeue alerts left in the temp queue by a dead worker. No worker must be running.
+/// One worker's temp queue. Removing a handled alert scans the queue, so a
+/// queue shared by every worker makes each removal cost the whole fleet's
+/// in-progress alerts.
+pub fn alert_worker_temp_queue_name(input_queue_name: &str, worker_id: &Uuid) -> String {
+    format!("{}_{}", alert_temp_queue_name(input_queue_name), worker_id)
+}
+
+/// Requeue alerts left in temp queues by dead workers. No worker must be running.
 pub async fn recover_temp_queue(
     con: &mut redis::aio::MultiplexedConnection,
     input_queue_name: &str,
 ) -> Result<usize, AlertWorkerError> {
-    let temp_queue_name = alert_temp_queue_name(input_queue_name);
-    let pending: usize = con.llen(&temp_queue_name).await?;
-    let mut recovered = 0;
-    // Onto the tail the worker pops next, the earliest-popped packet last, so
-    // they are retried first and in their original order.
-    for _ in 0..pending {
-        let moved: Option<Vec<u8>> = con
-            .lmove(
-                &temp_queue_name,
-                input_queue_name,
-                redis::Direction::Left,
-                redis::Direction::Right,
-            )
-            .await
-            .inspect_err(as_error!("failed to requeue an alert from the temp queue"))?;
-        if moved.is_none() {
-            break;
+    let shared = alert_temp_queue_name(input_queue_name);
+    let mut temp_queues = vec![shared.clone()];
+    {
+        let mut keys: redis::AsyncIter<String> = con.scan_match(format!("{shared}_*")).await?;
+        while let Some(key) = keys.next_item().await {
+            temp_queues.push(key?);
         }
-        recovered += 1;
+    }
+    let mut recovered = 0;
+    for temp_queue_name in &temp_queues {
+        // Onto the tail the worker pops next, the earliest-popped packet last, so
+        // they are retried first and in their original order.
+        loop {
+            let moved: Option<Vec<u8>> = con
+                .lmove(
+                    temp_queue_name,
+                    input_queue_name,
+                    redis::Direction::Left,
+                    redis::Direction::Right,
+                )
+                .await
+                .inspect_err(as_error!("failed to requeue an alert from the temp queue"))?;
+            if moved.is_none() {
+                break;
+            }
+            recovered += 1;
+        }
     }
     Ok(recovered)
 }
@@ -1395,81 +1410,66 @@ where
     .await
 }
 
+/// Alerts moved from the input queue per Valkey round trip.
+const CLAIM_BATCH_SIZE: usize = 16;
+
+/// Moves up to `n` alerts from the input queue to the worker's temp queue in
+/// one round trip, returned in pop order.
 #[instrument(skip_all, err)]
-async fn retrieve_avro_bytes(
+async fn claim_alerts(
     con: &redis::aio::MultiplexedConnection,
     survey: &str,
     input_queue_name: &str,
     temp_queue_name: &str,
-) -> Result<Option<Vec<u8>>, AlertWorkerError> {
-    let result = retry_valkey("valkey_rpoplpush", survey, || {
+    n: usize,
+) -> Result<Vec<Vec<u8>>, AlertWorkerError> {
+    let moved: Vec<Option<Vec<u8>>> = retry_valkey("valkey_rpoplpush", survey, || {
         let mut con = con.clone();
-        async move {
-            con.rpoplpush::<&str, &str, Option<Vec<Vec<u8>>>>(input_queue_name, temp_queue_name)
-                .await
+        let mut pipe = redis::pipe();
+        pipe.atomic();
+        for _ in 0..n {
+            pipe.rpoplpush(input_queue_name, temp_queue_name);
         }
+        async move { pipe.query_async(&mut con).await }
     })
     .await
     .inspect_err(as_error!("failed to pop from input queue"))?;
-
-    match result {
-        Some(mut value) => match value.remove(0) {
-            avro_bytes if !avro_bytes.is_empty() => Ok(Some(avro_bytes)),
-            _ => Err(AlertWorkerError::GetAvroBytesError),
-        },
-        None => Ok(None),
-    }
+    Ok(moved.into_iter().flatten().collect())
 }
 
-async fn remove_from_temp_queue(
+/// Settles a run of handled alerts in one round trip: queues the added ones for
+/// enrichment, keeps the failed ones for `recover_temp_queue`, and drops the
+/// run from the worker's temp queue, of which it is the oldest `handled` entries.
+#[instrument(skip_all, err)]
+#[allow(clippy::too_many_arguments)]
+async fn release_alerts(
     con: &redis::aio::MultiplexedConnection,
     survey: &str,
+    output_queue_name: &str,
+    failed_queue_name: &str,
     temp_queue_name: &str,
-    avro_bytes: &Vec<u8>,
+    added: &[i64],
+    failed: &[Vec<u8>],
+    handled: usize,
 ) -> Result<(), AlertWorkerError> {
-    retry_valkey("valkey_lrem", survey, || {
+    let Some(handled) = std::num::NonZeroUsize::new(handled) else {
+        return Ok(());
+    };
+    retry_valkey("valkey_release_alerts", survey, || {
         let mut con = con.clone();
-        async move {
-            con.lrem::<&str, &Vec<u8>, isize>(temp_queue_name, 1, avro_bytes)
-                .await
+        let mut pipe = redis::pipe();
+        pipe.atomic();
+        if !added.is_empty() {
+            pipe.lpush(output_queue_name, added).ignore();
         }
+        if !failed.is_empty() {
+            pipe.lpush(failed_queue_name, failed).ignore();
+        }
+        pipe.rpop(temp_queue_name, Some(handled)).ignore();
+        async move { pipe.query_async::<()>(&mut con).await }
     })
     .await
-    .inspect_err(as_error!("failed to remove alert from temp queue"))?;
-    Ok(())
-}
-
-#[instrument(skip_all, err)]
-async fn handle_process_result(
-    con: &redis::aio::MultiplexedConnection,
-    survey: &str,
-    temp_queue_name: &str,
-    output_queue_name: &str,
-    avro_bytes: Vec<u8>,
-    result: Result<ProcessAlertStatus, AlertError>,
-) -> Result<(), AlertWorkerError> {
-    match result {
-        Ok(ProcessAlertStatus::Added(candid)) => {
-            // queue the candid for processing by the classifier
-            retry_valkey("valkey_lpush", survey, || {
-                let mut con = con.clone();
-                async move {
-                    con.lpush::<&str, i64, isize>(output_queue_name, candid)
-                        .await
-                }
-            })
-            .await
-            .inspect_err(as_error!("failed to push to output queue"))?;
-            remove_from_temp_queue(con, survey, temp_queue_name, &avro_bytes).await?;
-        }
-        Ok(ProcessAlertStatus::Exists(candid)) => {
-            debug!(?candid, "alert already exists");
-            remove_from_temp_queue(con, survey, temp_queue_name, &avro_bytes).await?;
-        }
-        Err(error) => {
-            log_error!(WARN, error, "error processing alert, skipping");
-        }
-    }
+    .inspect_err(as_error!("failed to release handled alerts"))?;
     Ok(())
 }
 
@@ -1495,7 +1495,8 @@ pub async fn run_alert_worker<T: AlertWorker>(
     let input_queue_name = queues
         .input
         .unwrap_or_else(|| alert_processor.input_queue_name());
-    let temp_queue_name = alert_temp_queue_name(&input_queue_name);
+    let temp_queue_name = alert_worker_temp_queue_name(&input_queue_name, &worker_id);
+    let failed_queue_name = alert_temp_queue_name(&input_queue_name);
     let output_queue_name = queues
         .output
         .unwrap_or_else(|| alert_processor.output_queue_name());
@@ -1560,19 +1561,24 @@ pub async fn run_alert_worker<T: AlertWorker>(
 
         ACTIVE.add(1, &active_attrs);
 
-        command_check_countdown -= 1;
-        let result =
-            retrieve_avro_bytes(&con, &survey_name, &input_queue_name, &temp_queue_name).await;
-
-        let avro_bytes = match result {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => {
+        let n = CLAIM_BATCH_SIZE.min(command_check_countdown);
+        let claimed = match claim_alerts(
+            &con,
+            &survey_name,
+            &input_queue_name,
+            &temp_queue_name,
+            n,
+        )
+        .await
+        {
+            Ok(claimed) if claimed.is_empty() => {
                 trace!("queue is empty");
                 ACTIVE.add(-1, &active_attrs);
                 tokio::time::sleep(tokio::time::Duration::from_millis(QUEUE_EMPTY_DELAY_MS)).await;
                 command_check_countdown = 0;
                 continue;
             }
+            Ok(claimed) => claimed,
             Err(e) => {
                 log_error!(e, "failed to retrieve avro bytes");
                 ACTIVE.add(-1, &active_attrs);
@@ -1582,42 +1588,62 @@ pub async fn run_alert_worker<T: AlertWorker>(
                 continue;
             }
         };
+        command_check_countdown -= claimed.len().min(command_check_countdown);
 
-        let (received_ms, payload) = ingest_stats::unwrap(&avro_bytes);
-        let process_result = alert_processor.process_alert(payload).await;
-        if let (Ok(ProcessAlertStatus::Added(candid)), Some(received_ms)) =
-            (&process_result, received_ms)
-        {
-            ingest_stats::mark_received(&con, &survey_name, *candid, received_ms).await;
-            stats
-                .entry(ingest_stats::minute_of(received_ms))
-                .or_default()
-                .received += 1;
+        let (mut added, mut failed, mut outcomes) = (Vec::new(), Vec::new(), Vec::new());
+        for avro_bytes in claimed {
+            let (received_ms, payload) = ingest_stats::unwrap(&avro_bytes);
+            let process_result = alert_processor.process_alert(payload).await;
+            if let (Ok(ProcessAlertStatus::Added(candid)), Some(received_ms)) =
+                (&process_result, received_ms)
+            {
+                ingest_stats::mark_received(&con, &survey_name, *candid, received_ms).await;
+                stats
+                    .entry(ingest_stats::minute_of(received_ms))
+                    .or_default()
+                    .received += 1;
+            }
+            outcomes.push(match process_result {
+                Ok(ProcessAlertStatus::Added(candid)) => {
+                    added.push(candid);
+                    &ok_added_attrs
+                }
+                Ok(ProcessAlertStatus::Exists(candid)) => {
+                    debug!(?candid, "alert already exists");
+                    &ok_exists_attrs
+                }
+                Err(error) => {
+                    log_error!(WARN, error, "error processing alert, skipping");
+                    failed.push(avro_bytes);
+                    &processing_error_attrs
+                }
+            });
         }
-        let mut attributes = match process_result {
-            Ok(ProcessAlertStatus::Added(_)) => &ok_added_attrs,
-            Ok(ProcessAlertStatus::Exists(_)) => &ok_exists_attrs,
-            Err(_) => &processing_error_attrs,
-        };
-        let handle_result = handle_process_result(
+        let output_error = release_alerts(
             &con,
             &survey_name,
-            &temp_queue_name,
             &output_queue_name,
-            avro_bytes,
-            process_result,
+            &failed_queue_name,
+            &temp_queue_name,
+            &added,
+            &failed,
+            outcomes.len(),
         )
         .await
-        .inspect_err(as_error!("failed to handle process result"));
-        if handle_result.is_err() {
-            attributes = &output_error_attrs;
+        .err();
+        for attributes in outcomes {
+            let attributes = if output_error.is_some() {
+                &output_error_attrs
+            } else {
+                attributes
+            };
+            ALERT_PROCESSED.add(1, attributes);
+            count_processed_alert();
         }
-
         ACTIVE.add(-1, &active_attrs);
-        ALERT_PROCESSED.add(1, attributes);
-        count_processed_alert();
-
-        handle_result?;
+        if let Some(e) = output_error {
+            return Err(e);
+        }
     }
     ingest_stats::flush(&db, &survey_name, &mut stats).await;
     Ok(())
@@ -1625,14 +1651,15 @@ pub async fn run_alert_worker<T: AlertWorker>(
 
 #[cfg(test)]
 mod queue_tests {
-    use super::{alert_temp_queue_name, recover_temp_queue, retrieve_avro_bytes};
+    use super::{alert_temp_queue_name, claim_alerts, recover_temp_queue};
     use crate::{conf, kafka::push_to_queue, utils::testing::TEST_CONFIG_FILE};
     use redis::AsyncCommands;
 
     async fn pop(con: &redis::aio::MultiplexedConnection, input: &str) -> Option<String> {
-        retrieve_avro_bytes(con, "TEST", input, &alert_temp_queue_name(input))
+        claim_alerts(con, "TEST", input, &alert_temp_queue_name(input), 1)
             .await
             .unwrap()
+            .pop()
             .map(|packet| String::from_utf8(packet).unwrap())
     }
 

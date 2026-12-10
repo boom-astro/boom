@@ -7,6 +7,7 @@
 # ///
 
 import argparse
+import os
 from confluent_kafka import Consumer, KafkaException
 
 parser = argparse.ArgumentParser(description="Read the Kafka output from the BOOM throughput test.")
@@ -39,9 +40,10 @@ try:
 finally:
     consumer.close()
 
-n_expected = 22677
+# The default night's count; another night sets its own, or an empty value to skip.
+n_expected = os.environ.get("EXPECTED_OUTPUT_ALERTS", "22677")
 
-if n_alerts != n_expected:
+if n_expected and n_alerts != int(n_expected):
     raise RuntimeError(f"Expected {n_expected} alerts, but got {n_alerts}")
 
 print(f"Read {n_alerts} alerts from topic {topic}")

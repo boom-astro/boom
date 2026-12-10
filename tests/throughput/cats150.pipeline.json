@@ -163,7 +163,7 @@
                                             ]
                                         }, {
                                             "$gte": [
-                                                "$$cand.snr", 4
+                                                {"$ifNull": ["$$cand.snr_psf", "$$cand.snr"]}, 4
                                             ]
                                         }, {
                                             "$eq": [
@@ -348,7 +348,7 @@
                                     "$and": [
                                         {
                                             "$gte": [
-                                                "$$cand.snr", 4
+                                                {"$ifNull": ["$$cand.snr_psf", "$$cand.snr"]}, 4
                                             ]
                                         }, {
                                             "$eq": [
