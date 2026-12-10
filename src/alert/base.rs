@@ -1436,84 +1436,66 @@ where
     .await
 }
 
+/// Alerts claimed from the input queue per Valkey round trip.
+const CLAIM_BATCH_SIZE: usize = 16;
+
+/// Moves up to `n` alerts from the input queue to the worker's temp queue in
+/// one round trip, returned in pop order.
 #[instrument(skip_all, err)]
-async fn retrieve_avro_bytes(
+async fn claim_alerts(
     con: &redis::aio::MultiplexedConnection,
     survey: &str,
     input_queue_name: &str,
     temp_queue_name: &str,
-) -> Result<Option<Vec<u8>>, AlertWorkerError> {
-    let result = retry_valkey("valkey_rpoplpush", survey, || {
+    n: usize,
+) -> Result<Vec<Vec<u8>>, AlertWorkerError> {
+    let moved: Vec<Option<Vec<u8>>> = retry_valkey("valkey_rpoplpush", survey, || {
         let mut con = con.clone();
-        async move {
-            con.rpoplpush::<&str, &str, Option<Vec<Vec<u8>>>>(input_queue_name, temp_queue_name)
-                .await
+        let mut pipe = redis::pipe();
+        pipe.atomic();
+        for _ in 0..n {
+            pipe.rpoplpush(input_queue_name, temp_queue_name);
         }
+        async move { pipe.query_async(&mut con).await }
     })
     .await
     .inspect_err(as_error!("failed to pop from input queue"))?;
-
-    match result {
-        Some(mut value) => match value.remove(0) {
-            avro_bytes if !avro_bytes.is_empty() => Ok(Some(avro_bytes)),
-            _ => Err(AlertWorkerError::GetAvroBytesError),
-        },
-        None => Ok(None),
-    }
+    Ok(moved.into_iter().flatten().collect())
 }
 
-async fn remove_from_temp_queue(
+/// Settles a run of handled alerts in one round trip: queues the added ones for
+/// enrichment, keeps the failed ones for `recover_temp_queue`, and drops the
+/// run from the worker's temp queue, of which it is the oldest `handled` entries.
+#[instrument(skip_all, err)]
+#[allow(clippy::too_many_arguments)]
+async fn release_alerts(
     con: &redis::aio::MultiplexedConnection,
     survey: &str,
+    output_queue_name: &str,
+    failed_queue_name: &str,
     temp_queue_name: &str,
-    avro_bytes: &Vec<u8>,
+    added: &[i64],
+    failed: &[Vec<u8>],
+    handled: usize,
 ) -> Result<(), AlertWorkerError> {
-    retry_valkey("valkey_lrem", survey, || {
+    let Some(handled) = std::num::NonZeroUsize::new(handled) else {
+        return Ok(());
+    };
+    retry_valkey("valkey_release_alerts", survey, || {
         let mut con = con.clone();
-        async move {
-            con.lrem::<&str, &Vec<u8>, isize>(temp_queue_name, -1, avro_bytes)
-                .await
+        let mut pipe = redis::pipe();
+        pipe.atomic();
+        if !added.is_empty() {
+            pipe.lpush(output_queue_name, added).ignore();
         }
+        if !failed.is_empty() {
+            pipe.lpush(failed_queue_name, failed).ignore();
+        }
+        pipe.rpop(temp_queue_name, Some(handled)).ignore();
+        async move { pipe.query_async::<()>(&mut con).await }
     })
     .await
-    .inspect_err(as_error!("failed to remove alert from temp queue"))?;
-    Ok(())
-}
-
-#[instrument(skip_all, err)]
-async fn handle_process_result(
-    con: &redis::aio::MultiplexedConnection,
-    survey: &str,
-    temp_queue_name: &str,
-    output_queue_name: &str,
-    avro_bytes: Vec<u8>,
-    result: Result<ProcessAlertStatus, AlertError>,
-) -> Result<(), AlertWorkerError> {
-    match result {
-        Ok(ProcessAlertStatus::Added(candid)) => {
-            // queue the candid for processing by the classifier
-            retry_valkey("valkey_lpush", survey, || {
-                let mut con = con.clone();
-                async move {
-                    con.lpush::<&str, i64, isize>(output_queue_name, candid)
-                        .await
-                }
-            })
-            .await
-            .inspect_err(as_error!("failed to push to output queue"))?;
-            remove_from_temp_queue(con, survey, temp_queue_name, &avro_bytes).await?;
-        }
-        Ok(ProcessAlertStatus::Exists(candid)) => {
-            debug!(?candid, "alert already exists");
-            remove_from_temp_queue(con, survey, temp_queue_name, &avro_bytes).await?;
-        }
-        Ok(ProcessAlertStatus::Staged(candid)) => {
-            warn!(?candid, "alert left staged after flush, skipping");
-        }
-        Err(error) => {
-            log_error!(WARN, error, "error processing alert, skipping");
-        }
-    }
+    .inspect_err(as_error!("failed to release handled alerts"))?;
     Ok(())
 }
 
@@ -1541,6 +1523,7 @@ pub async fn run_alert_worker<T: AlertWorker>(
         .input
         .unwrap_or_else(|| alert_processor.input_queue_name());
     let temp_queue_name = alert_worker_temp_queue_name(&input_queue_name, &worker_id);
+    let failed_queue_name = alert_temp_queue_name(&input_queue_name);
     let output_queue_name = queues
         .output
         .unwrap_or_else(|| alert_processor.output_queue_name());
@@ -1613,18 +1596,22 @@ pub async fn run_alert_worker<T: AlertWorker>(
         let mut staged = 0;
         let mut input_error = false;
         while !terminating && staged < batch_size && command_check_countdown > 0 {
-            command_check_countdown -= 1;
-            match retrieve_avro_bytes(&con, &survey_name, &input_queue_name, &temp_queue_name).await
-            {
-                Ok(Some(avro_bytes)) => {
-                    let (received_ms, payload) = ingest_stats::unwrap(&avro_bytes);
-                    let result = alert_processor.stage_alert(payload).await;
-                    pending.push_back((avro_bytes, received_ms, result));
-                    staged += 1;
-                }
-                Ok(None) => {
-                    trace!("queue is empty");
-                    command_check_countdown = 0;
+            let n = CLAIM_BATCH_SIZE
+                .min(batch_size - staged)
+                .min(command_check_countdown);
+            match claim_alerts(&con, &survey_name, &input_queue_name, &temp_queue_name, n).await {
+                Ok(claimed) => {
+                    command_check_countdown -= claimed.len().max(1).min(command_check_countdown);
+                    if claimed.len() < n {
+                        trace!("queue is empty");
+                        command_check_countdown = 0;
+                    }
+                    for avro_bytes in claimed {
+                        let (received_ms, payload) = ingest_stats::unwrap(&avro_bytes);
+                        let result = alert_processor.stage_alert(payload).await;
+                        pending.push_back((avro_bytes, received_ms, result));
+                        staged += 1;
+                    }
                 }
                 Err(e) => {
                     log_error!(e, "failed to retrieve avro bytes");
@@ -1647,7 +1634,7 @@ pub async fn run_alert_worker<T: AlertWorker>(
 
         let mut flushed = alert_processor.flush().await.into_iter();
         let owes_everything = staged == 0;
-        let mut output_error = None;
+        let (mut added, mut failed, mut outcomes) = (Vec::new(), Vec::new(), Vec::new());
         while let Some((_, _, result)) = pending.front() {
             let owed = match result {
                 Ok(ProcessAlertStatus::Staged(candid)) => Some(*candid),
@@ -1678,30 +1665,47 @@ pub async fn run_alert_worker<T: AlertWorker>(
                     .or_default()
                     .received += 1;
             }
-            let mut attributes = match process_result {
-                Ok(ProcessAlertStatus::Added(_)) => &ok_added_attrs,
-                Ok(ProcessAlertStatus::Exists(_)) => &ok_exists_attrs,
-                Ok(ProcessAlertStatus::Staged(_)) | Err(_) => &processing_error_attrs,
+            outcomes.push(match process_result {
+                Ok(ProcessAlertStatus::Added(candid)) => {
+                    added.push(candid);
+                    &ok_added_attrs
+                }
+                Ok(ProcessAlertStatus::Exists(candid)) => {
+                    debug!(?candid, "alert already exists");
+                    &ok_exists_attrs
+                }
+                Ok(ProcessAlertStatus::Staged(candid)) => {
+                    warn!(?candid, "alert left staged after flush, skipping");
+                    failed.push(avro_bytes);
+                    &processing_error_attrs
+                }
+                Err(error) => {
+                    log_error!(WARN, error, "error processing alert, skipping");
+                    failed.push(avro_bytes);
+                    &processing_error_attrs
+                }
+            });
+        }
+        let output_error = release_alerts(
+            &con,
+            &survey_name,
+            &output_queue_name,
+            &failed_queue_name,
+            &temp_queue_name,
+            &added,
+            &failed,
+            outcomes.len(),
+        )
+        .await
+        .err();
+        for attributes in outcomes {
+            let attributes = if output_error.is_some() {
+                &output_error_attrs
+            } else {
+                attributes
             };
-            let handle_result = handle_process_result(
-                &con,
-                &survey_name,
-                &temp_queue_name,
-                &output_queue_name,
-                avro_bytes,
-                process_result,
-            )
-            .await
-            .inspect_err(as_error!("failed to handle process result"));
-            if handle_result.is_err() {
-                attributes = &output_error_attrs;
-            }
             ALERT_PROCESSED.add(1, attributes);
             count_processed_alert();
-            if let Err(e) = handle_result {
-                output_error = Some(e);
-                break;
-            }
         }
         ACTIVE.add(-1, &active_attrs);
         if let Some(e) = output_error {
@@ -1718,8 +1722,8 @@ pub async fn run_alert_worker<T: AlertWorker>(
 #[cfg(test)]
 mod queue_tests {
     use super::{
-        alert_temp_queue_name, alert_worker_temp_queue_name, recover_temp_queue,
-        retrieve_avro_bytes,
+        alert_temp_queue_name, alert_worker_temp_queue_name, claim_alerts, recover_temp_queue,
+        release_alerts,
     };
     use crate::{conf, kafka::push_to_queue, utils::testing::TEST_CONFIG_FILE};
     use redis::AsyncCommands;
@@ -1729,9 +1733,10 @@ mod queue_tests {
         input: &str,
         temp: &str,
     ) -> Option<String> {
-        retrieve_avro_bytes(con, "TEST", input, temp)
+        claim_alerts(con, "TEST", input, temp, 1)
             .await
             .unwrap()
+            .pop()
             .map(|packet| String::from_utf8(packet).unwrap())
     }
 
@@ -1768,6 +1773,51 @@ mod queue_tests {
         assert_eq!(order[3..], ["d", "e"]);
 
         con.del::<_, usize>(&[input, shared.as_str(), worker.as_str()])
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_release_drops_only_the_handled_run() {
+        let input = "TEST_release_alerts_packets_queue";
+        let output = "TEST_release_alerts_enrichment_queue";
+        let failed = alert_temp_queue_name(input);
+        let worker = alert_worker_temp_queue_name(input, &uuid::Uuid::new_v4());
+        let config = conf::load_config(Some(TEST_CONFIG_FILE)).unwrap();
+        let mut con = config.build_redis().await.unwrap();
+        con.del::<_, usize>(&[input, output, failed.as_str()])
+            .await
+            .unwrap();
+
+        for packet in ["a", "b", "c", "d", "e"] {
+            push_to_queue(&con, input, packet.as_bytes()).await.unwrap();
+        }
+        let claimed = claim_alerts(&con, "TEST", input, &worker, 16)
+            .await
+            .unwrap();
+        assert_eq!(claimed, [b"a", b"b", b"c", b"d", b"e"].map(|p| p.to_vec()));
+
+        // "a" and "b" were added, "c" failed; "d" and "e" are still pending.
+        release_alerts(
+            &con,
+            "TEST",
+            output,
+            &failed,
+            &worker,
+            &[1, 2],
+            &[b"c".to_vec()],
+            3,
+        )
+        .await
+        .unwrap();
+        let pending: Vec<String> = con.lrange(&worker, 0, -1).await.unwrap();
+        assert_eq!(pending, ["e", "d"]);
+        let added: Vec<i64> = con.lrange(output, 0, -1).await.unwrap();
+        assert_eq!(added, [2, 1]);
+        let failed_packets: Vec<String> = con.lrange(&failed, 0, -1).await.unwrap();
+        assert_eq!(failed_packets, ["c"]);
+
+        con.del::<_, usize>(&[input, output, failed.as_str(), worker.as_str()])
             .await
             .unwrap();
     }

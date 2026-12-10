@@ -24,7 +24,7 @@ use opentelemetry::{
     KeyValue,
 };
 use tokio::sync::mpsc;
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 use uuid::Uuid;
 
 // NOTE: Global instruments are defined here because reusing instruments is
@@ -132,6 +132,10 @@ pub trait EnrichmentWorker {
     /// Background catch-up that would otherwise compete with live batches
     /// belongs here. Must not fail: an idle worker has nothing to report.
     async fn on_idle(&mut self) {}
+    /// Called once after the worker loop exits, to finish work still in flight.
+    async fn on_shutdown(&mut self) -> Result<(), EnrichmentWorkerError> {
+        Ok(())
+    }
 }
 
 /// Fetch alerts from the database given a list of candids and an aggregation pipeline.
@@ -158,13 +162,25 @@ pub async fn fetch_alerts<T: for<'a> serde::Deserialize<'a>>(
             }
         };
     }
-    let mut alert_cursor = alert_collection.aggregate(alert_pipeline).await?;
+    let mut alert_cursor = alert_collection
+        .aggregate(alert_pipeline)
+        .with_type::<mongodb::bson::RawDocumentBuf>()
+        .await?;
 
     let mut alerts: Vec<T> = Vec::new();
     while let Some(result) = alert_cursor.next().await {
         match result {
-            Ok(document) => {
-                let alert: T = mongodb::bson::from_document(document)?;
+            Ok(raw) => {
+                // Decoding from the bytes skips building a `Document` for every field.
+                let alert: T = match mongodb::bson::from_slice(raw.as_bytes()) {
+                    Ok(alert) => alert,
+                    Err(error) => {
+                        warn!(%error, "raw alert deserialization failed; retrying via Document");
+                        let document = Document::try_from(raw)
+                            .map_err(<mongodb::bson::de::Error as serde::de::Error>::custom)?;
+                        mongodb::bson::from_document(document)?
+                    }
+                };
                 alerts.push(alert);
             }
             _ => {
@@ -322,5 +338,5 @@ pub async fn run_enrichment_worker<T: EnrichmentWorker + Send>(
         count_enriched_alerts(candids.len());
     }
 
-    Ok(())
+    enrichment_worker.on_shutdown().await
 }

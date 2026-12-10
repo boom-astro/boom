@@ -17,7 +17,7 @@ use crate::utils::mpcorb::{load_catalogue, MAX_EPOCH_GAP_DAYS};
 use crate::utils::o11y::logging::{log_error, WARN};
 use crate::utils::sso_geometry::{geometry_at, DECAM};
 use apache_avro_derive::AvroSchema;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use mongodb::options::{UpdateOneModel, WriteModel};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -250,6 +250,36 @@ fn decam_nondetections(
 }
 
 /// The pipeline must end with its `$project` stage.
+/// The `DecamMatch` fields, computed from expressions for a DECam aux record's
+/// `prv_candidates` and `fp_hists`.
+fn decam_match_fields(prv_candidates: Bson, fp_hists: Bson) -> Document {
+    doc! {
+        "prv_candidates": { "$ifNull": [prv_candidates, []] },
+        "fp_hists": {
+            "$filter": {
+                "input": { "$ifNull": [fp_hists.clone(), []] },
+                "as": "x",
+                "cond": { "$gte": [ "$$x.snr", SNT ] }
+            }
+        },
+        "fp_nondetections": {
+            "$filter": {
+                "input": { "$ifNull": [fp_hists, []] },
+                "as": "x",
+                "cond": { "$and": below_threshold() }
+            }
+        },
+    }
+}
+
+/// `$project` stage that turns `DECAM_alerts_aux` records into `DecamMatch`es.
+pub fn decam_match_projection() -> Document {
+    decam_match_fields(
+        Bson::String("$prv_candidates".to_string()),
+        Bson::String("$fp_hists".to_string()),
+    )
+}
+
 pub fn add_decam_match(mut pipeline: Vec<Document>) -> Vec<Document> {
     let project_index = pipeline.len() - 1;
     if let Ok(project) = pipeline[project_index].get_document_mut("$project") {
@@ -258,29 +288,10 @@ pub fn add_decam_match(mut pipeline: Vec<Document>) -> Vec<Document> {
             doc! {
                 "$cond": {
                     "if": { "$gt": [ { "$size": "$decam_aux" }, 0 ] },
-                    "then": {
-                        "prv_candidates": {
-                            "$ifNull": [{ "$arrayElemAt": [ "$decam_aux.prv_candidates", 0 ] }, []]
-                        },
-                        "fp_hists": {
-                            "$filter": {
-                                "input": {
-                                    "$ifNull": [{ "$arrayElemAt": [ "$decam_aux.fp_hists", 0 ] }, []]
-                                },
-                                "as": "x",
-                                "cond": { "$gte": [ "$$x.snr", SNT ] }
-                            }
-                        },
-                        "fp_nondetections": {
-                            "$filter": {
-                                "input": {
-                                    "$ifNull": [{ "$arrayElemAt": [ "$decam_aux.fp_hists", 0 ] }, []]
-                                },
-                                "as": "x",
-                                "cond": { "$and": below_threshold() }
-                            }
-                        },
-                    },
+                    "then": decam_match_fields(
+                        Bson::Document(doc! { "$arrayElemAt": [ "$decam_aux.prv_candidates", 0 ] }),
+                        Bson::Document(doc! { "$arrayElemAt": [ "$decam_aux.fp_hists", 0 ] }),
+                    ),
                     "else": null
                 }
             },

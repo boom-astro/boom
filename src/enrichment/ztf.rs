@@ -7,8 +7,7 @@ use crate::clickhouse::{
 use crate::conf::AppConfig;
 use crate::enrichment::{
     babamul::{Babamul, BabamulZtfAlert},
-    decam::{add_decam_match, DecamMatch},
-    fetch_alerts,
+    decam::{decam_match_projection, DecamMatch},
     lsst::{lsst_detections, lsst_nondetections},
     models::{
         applecider_postprocess::{self, AppleCiderFusion, AppleCiderModalities},
@@ -43,7 +42,7 @@ use crate::utils::variability::PerBandVariability;
 use apache_avro_derive::AvroSchema;
 use apache_avro_macros::serdavro;
 use futures::TryStreamExt;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, Bson, Document};
 use mongodb::options::{UpdateOneModel, WriteModel};
 use mongodb::{Collection, Database};
 use ndarray::Array;
@@ -478,6 +477,184 @@ pub async fn attach_photometry(
         alert.fp_hists = lightcurve.fp_hists;
     }
     Ok(())
+}
+
+/// The alert record fields enrichment reads.
+#[derive(Deserialize)]
+struct ZtfAlertCore {
+    #[serde(rename = "_id")]
+    candid: i64,
+    #[serde(rename = "objectId")]
+    object_id: String,
+    candidate: ZtfCandidate,
+}
+
+/// The `ZTF_alerts_aux` fields enrichment reads; the light curve is in ClickHouse.
+#[derive(Deserialize, Clone)]
+struct ZtfAuxForEnrichment {
+    #[serde(rename = "_id")]
+    object_id: String,
+    #[serde(default)]
+    host_galaxy: Option<HostGalaxyAssociation>,
+    #[serde(default)]
+    aliases: Option<AuxAliases>,
+}
+
+#[derive(Deserialize, Clone, Default)]
+struct AuxAliases {
+    #[serde(rename = "LSST", default)]
+    lsst: Option<Vec<Bson>>,
+    #[serde(rename = "DECAM", default)]
+    decam: Option<Vec<Bson>>,
+}
+
+impl ZtfAuxForEnrichment {
+    fn lsst_alias(&self) -> Option<&Bson> {
+        self.aliases.as_ref()?.lsst.as_ref()?.first()
+    }
+
+    fn decam_alias(&self) -> Option<&Bson> {
+        self.aliases.as_ref()?.decam.as_ref()?.first()
+    }
+}
+
+/// Map key for an aux `_id` or alias, which may be a string or a number.
+fn id_key(id: &Bson) -> String {
+    match id {
+        Bson::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// `$project` stage that turns `LSST_alerts_aux` records into `LsstMatch`es.
+fn lsst_match_projection() -> Document {
+    doc! {
+        "objectId": "$_id",
+        "prv_candidates": 1,
+        "fp_hists": 1,
+        "ra": { "$add": [{ "$arrayElemAt": ["$coordinates.radec_geojson.coordinates", 0] }, 180] },
+        "dec": { "$arrayElemAt": ["$coordinates.radec_geojson.coordinates", 1] },
+    }
+}
+
+/// The records of another survey's aux collection with these ids, projected
+/// into matches and keyed by `id_key`.
+async fn fetch_survey_matches<T: serde::de::DeserializeOwned>(
+    collection: &Collection<Document>,
+    ids: Vec<Bson>,
+    projection: Document,
+) -> Result<HashMap<String, T>, EnrichmentWorkerError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let pipeline = vec![
+        doc! { "$match": { "_id": { "$in": ids } } },
+        doc! { "$project": projection },
+    ];
+    let docs: Vec<Document> = collection.aggregate(pipeline).await?.try_collect().await?;
+    let mut matches = HashMap::with_capacity(docs.len());
+    for doc in docs {
+        if let Some(key) = doc.get("_id").map(id_key) {
+            matches.insert(key, mongodb::bson::from_document(doc)?);
+        }
+    }
+    Ok(matches)
+}
+
+/// Where enrichment reads a ZTF batch from: one `$in` find per collection,
+/// joined here, since a `$lookup` runs once per alert.
+pub struct ZtfEnrichmentSources {
+    alerts: Collection<ZtfAlertCore>,
+    aux: Collection<ZtfAuxForEnrichment>,
+    lsst_aux: Collection<Document>,
+    decam_aux: Collection<Document>,
+    photometry: ClickhouseClient,
+}
+
+impl ZtfEnrichmentSources {
+    pub fn new(db: &Database, config: &AppConfig) -> Result<Self, EnrichmentWorkerError> {
+        Ok(Self {
+            alerts: db.collection("ZTF_alerts"),
+            aux: db.collection("ZTF_alerts_aux"),
+            lsst_aux: db.collection("LSST_alerts_aux"),
+            decam_aux: db.collection("DECAM_alerts_aux"),
+            photometry: ClickhouseClient::new(&config.clickhouse)?,
+        })
+    }
+
+    /// The batch's alerts with their light curve and survey matches. Alerts
+    /// without an aux record are left out.
+    #[instrument(skip_all, err)]
+    pub async fn fetch(
+        &self,
+        candids: &[i64],
+    ) -> Result<Vec<ZtfAlertForEnrichment>, EnrichmentWorkerError> {
+        let cores: Vec<ZtfAlertCore> = self
+            .alerts
+            .find(doc! { "_id": { "$in": candids } })
+            .projection(doc! { "objectId": 1, "candidate": 1 })
+            .await?
+            .try_collect()
+            .await?;
+
+        let object_ids: Vec<&str> = cores
+            .iter()
+            .map(|c| c.object_id.as_str())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let aux_by_object: HashMap<String, ZtfAuxForEnrichment> = self
+            .aux
+            .find(doc! { "_id": { "$in": &object_ids } })
+            .projection(doc! { "host_galaxy": 1, "aliases": 1 })
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?
+            .into_iter()
+            .map(|a| (a.object_id.clone(), a))
+            .collect();
+
+        let lsst_ids: Vec<Bson> = aux_by_object
+            .values()
+            .filter_map(|a| a.lsst_alias().cloned())
+            .collect();
+        let decam_ids: Vec<Bson> = aux_by_object
+            .values()
+            .filter_map(|a| a.decam_alias().cloned())
+            .collect();
+        // Sequential: `tokio::join!` would hold a finished, non-`Send` error
+        // across the other await.
+        let lsst_by_id: HashMap<String, LsstMatch> =
+            fetch_survey_matches(&self.lsst_aux, lsst_ids, lsst_match_projection()).await?;
+        let decam_by_id: HashMap<String, DecamMatch> =
+            fetch_survey_matches(&self.decam_aux, decam_ids, decam_match_projection()).await?;
+
+        let mut alerts = Vec::with_capacity(cores.len());
+        for core in cores {
+            let Some(aux) = aux_by_object.get(&core.object_id) else {
+                continue;
+            };
+            let lsst = aux
+                .lsst_alias()
+                .and_then(|id| lsst_by_id.get(&id_key(id)).cloned());
+            let decam_match = aux
+                .decam_alias()
+                .and_then(|id| decam_by_id.get(&id_key(id)).cloned());
+            alerts.push(ZtfAlertForEnrichment {
+                candid: core.candid,
+                object_id: core.object_id,
+                candidate: core.candidate,
+                prv_candidates: Vec::new(),
+                prv_nondetections: Vec::new(),
+                fp_hists: Vec::new(),
+                host_galaxy: aux.host_galaxy.clone(),
+                survey_matches: Some(ZtfSurveyMatches { lsst }),
+                decam_match,
+            });
+        }
+        attach_photometry(&self.photometry, &mut alerts).await?;
+        Ok(alerts)
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, AvroSchema)]
@@ -1010,13 +1187,15 @@ pub struct ZtfEnrichmentWorker {
     /// Fitted per-object phase curves, rebuilt by `sso_baselines`.
     sso_baselines: Collection<Document>,
     alert_cutout_storage: CutoutStorage,
-    alert_pipeline: Vec<Document>,
-    photometry: ClickhouseClient,
+    sources: ZtfEnrichmentSources,
     /// Shared ONNX models (loaded once, shared across all enrichment workers
     /// via Arc). On Linux+`gpu` this also owns the per-device CUDA stream and
     /// villar-pso `GpuContext` so that PSO and ONNX inference share a stream.
     models: Arc<SharedModels>,
-    babamul: Option<Babamul>,
+    babamul: Option<Arc<Babamul>>,
+    /// The previous batch's Babamul send, finished in the background while the
+    /// next batch is enriched. At most one per worker, so memory stays bounded.
+    babamul_pending: Option<tokio::task::JoinHandle<()>>,
     /// Sink for fusion embeddings, upserted after classification. Inert when
     /// `milvus.write_embeddings` is false, and self-pausing while Milvus is
     /// unreachable so an outage there never stalls enrichment.
@@ -1117,8 +1296,8 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         let input_queue = "ZTF_alerts_enrichment_queue".to_string();
         let output_queue = "ZTF_alerts_filter_queue".to_string();
 
-        let babamul: Option<Babamul> = if config.babamul.enabled {
-            Some(Babamul::new(&config))
+        let babamul: Option<Arc<Babamul>> = if config.babamul.enabled {
+            Some(Arc::new(Babamul::new(&config)))
         } else {
             None
         };
@@ -1161,10 +1340,10 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
             mpc_orbits,
             sso_baselines,
             alert_cutout_storage,
-            alert_pipeline: add_decam_match(create_ztf_alert_pipeline(false)),
-            photometry: ClickhouseClient::new(&config.clickhouse)?,
+            sources: ZtfEnrichmentSources::new(&db, &config)?,
             models,
             babamul,
+            babamul_pending: None,
             milvus,
             gpu_enabled: config.gpu.is_active(),
             batch_size,
@@ -1191,7 +1370,13 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
     }
 
     async fn on_idle(&mut self) {
+        self.finish_babamul_send().await;
         self.milvus.drain_when_idle().await;
+    }
+
+    async fn on_shutdown(&mut self) -> Result<(), EnrichmentWorkerError> {
+        self.finish_babamul_send().await;
+        Ok(())
     }
 
     #[instrument(skip_all, err)]
@@ -1199,9 +1384,7 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         &mut self,
         candids: &[i64],
     ) -> Result<Vec<String>, EnrichmentWorkerError> {
-        let mut alerts: Vec<ZtfAlertForEnrichment> =
-            fetch_alerts(candids, &self.alert_pipeline, &self.alert_collection).await?;
-        attach_photometry(&self.photometry, &mut alerts).await?;
+        let alerts = self.sources.fetch(candids).await?;
 
         if alerts.len() != candids.len() {
             warn!(
@@ -1496,11 +1679,15 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         }
 
         // Babamul is a side output: its failure must not keep the batch from
-        // reaching the filter queue.
+        // reaching the filter queue. Only the previous batch's send is waited on.
+        self.finish_babamul_send().await;
         if let Some(babamul) = self.babamul.as_ref() {
-            if let Err(error) = babamul.process_ztf_alerts(enriched_alerts).await {
-                log_error!(error, "failed to publish enriched ZTF alerts to Babamul");
-            }
+            let babamul = Arc::clone(babamul);
+            self.babamul_pending = Some(tokio::spawn(async move {
+                if let Err(error) = babamul.process_ztf_alerts(enriched_alerts).await {
+                    log_error!(error, "failed to publish enriched ZTF alerts to Babamul");
+                }
+            }));
         }
 
         Ok(processed_alerts)
@@ -1513,8 +1700,7 @@ pub struct ZtfSubsetWorker {
     alert_collection: Collection<Document>,
     mpc_orbits: Collection<Document>,
     sso_baselines: Collection<Document>,
-    alert_pipeline: Vec<Document>,
-    photometry: ClickhouseClient,
+    sources: ZtfEnrichmentSources,
     properties: Vec<String>,
     gp_fit: bool,
 }
@@ -1533,8 +1719,7 @@ impl EnrichmentWorker for ZtfSubsetWorker {
             alert_collection: db.collection("ZTF_alerts"),
             mpc_orbits: db.collection(ORBITS_COLLECTION),
             sso_baselines: db.collection(BASELINES_COLLECTION),
-            alert_pipeline: add_decam_match(create_ztf_alert_pipeline(false)),
-            photometry: ClickhouseClient::new(&config.clickhouse)?,
+            sources: ZtfEnrichmentSources::new(&db, &config)?,
             properties: Vec::new(),
             gp_fit: false,
         })
@@ -1565,9 +1750,7 @@ impl EnrichmentWorker for ZtfSubsetWorker {
         &mut self,
         candids: &[i64],
     ) -> Result<Vec<String>, EnrichmentWorkerError> {
-        let mut alerts: Vec<ZtfAlertForEnrichment> =
-            fetch_alerts(candids, &self.alert_pipeline, &self.alert_collection).await?;
-        attach_photometry(&self.photometry, &mut alerts).await?;
+        let alerts = self.sources.fetch(candids).await?;
         if alerts.is_empty() {
             return Ok(vec![]);
         }
@@ -1649,6 +1832,14 @@ impl EnrichmentWorker for ZtfSubsetWorker {
 }
 
 impl ZtfEnrichmentWorker {
+    async fn finish_babamul_send(&mut self) {
+        if let Some(pending) = self.babamul_pending.take() {
+            if let Err(error) = pending.await {
+                warn!(%error, "babamul send task failed");
+            }
+        }
+    }
+
     /// Keyed by `ssnamenr` as the alert carries it, not by the MPCORB key.
     async fn fetch_orbits(
         mpc_orbits: &Collection<Document>,
