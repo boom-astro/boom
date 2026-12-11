@@ -20,6 +20,9 @@ kafka:
     decam:
       server: "vm051.bridges2.psc.edu:9093"
 
+linker:
+  recall: false
+
 host_galaxy:
   ps1_fallback: {}
 
