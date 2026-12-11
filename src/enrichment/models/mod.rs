@@ -54,9 +54,9 @@ pub fn model_path_for_test(field: &str) -> &'static str {
 /// Concurrent workers will serialize on the mutex, but model weights are loaded
 /// only once in memory (and on GPU VRAM if using CUDA).
 ///
-/// On Linux+GPU all sessions and the villar-pso and sbpl-pso `GpuContext`s share
-/// one CUDA stream, avoiding the legacy default stream's implicit cross-stream
-/// barriers.
+/// On Linux+GPU all sessions and `gpu_ctx` share one CUDA stream, avoiding the
+/// legacy default stream's implicit cross-stream barriers. The light-curve fits
+/// run on each worker's own [`FitContexts`].
 ///
 /// Fields drop in declaration order, so `_stream` must stay last: its
 /// `cudaStreamDestroy` has to run after everything that uses it.
@@ -68,14 +68,10 @@ pub struct SharedModels {
     pub acai_b: Mutex<AcaiModel>,
     pub btsbot: Mutex<BtsBotModel>,
     pub cider: Mutex<cider::CiderFusionModel>,
-    /// Villar-PSO context for this device; `None` for the CPU set. No mutex:
-    /// `&self` methods with per-call buffers, and stream enqueue is thread-safe.
+    /// Villar-PSO context for this device; `None` for the CPU set. Marks a GPU
+    /// set, names its device, and binds threads to it in `bind_device`.
     #[cfg(feature = "gpu")]
     pub gpu_ctx: Option<GpuContext>,
-    /// SBPL-PSO context for the same device and stream; `None` for the CPU
-    /// set. Unsynchronized for the same reason as `gpu_ctx`.
-    #[cfg(feature = "gpu")]
-    pub sbpl_ctx: Option<sbpl_gpu::GpuContext>,
     /// CUDA stream shared with the ORT sessions above. Must be dropped last
     /// — see struct-level docstring.
     #[cfg(all(feature = "gpu", target_os = "linux"))]
@@ -90,7 +86,7 @@ impl std::fmt::Debug for SharedModels {
 
 impl SharedModels {
     /// Load all ONNX models, optionally on a specific CUDA device. On
-    /// Linux+`gpu` every session and both fitters' `GpuContext`s share one stream.
+    /// Linux+`gpu` every session and `gpu_ctx` share one stream.
     pub fn load(device_id: Option<i32>) -> Result<Arc<Self>, ModelError> {
         info!(?device_id, "loading shared ONNX models");
 
@@ -153,26 +149,6 @@ impl SharedModels {
             None => None,
         };
 
-        // And the sbpl-pso one, on that same device + stream.
-        #[cfg(feature = "gpu")]
-        let sbpl_ctx: Option<sbpl_gpu::GpuContext> = match device_id {
-            #[cfg(target_os = "linux")]
-            Some(id) => Some(sbpl_gpu::GpuContext::new(id, stream_ptr).map_err(|e| {
-                ModelError::Ort(ort::Error::new(format!(
-                    "sbpl-pso GPU init failed for device {}: {}",
-                    id, e
-                )))
-            })?),
-            #[cfg(target_os = "macos")]
-            Some(id) => Some(sbpl_gpu::GpuContext::new(id).map_err(|e| {
-                ModelError::Ort(ort::Error::new(format!(
-                    "sbpl-pso GPU init failed for device {}: {}",
-                    id, e
-                )))
-            })?),
-            None => None,
-        };
-
         let models = Self {
             acai_h: Mutex::new(acai_h),
             acai_n: Mutex::new(acai_n),
@@ -183,8 +159,6 @@ impl SharedModels {
             cider: Mutex::new(cider),
             #[cfg(feature = "gpu")]
             gpu_ctx,
-            #[cfg(feature = "gpu")]
-            sbpl_ctx,
             #[cfg(all(feature = "gpu", target_os = "linux"))]
             _stream: stream,
         };
@@ -213,6 +187,53 @@ impl SharedModels {
             })?;
         }
         Ok(())
+    }
+}
+
+/// The villar-pso and sbpl-pso contexts one worker fits with. On Linux each
+/// has a CUDA stream of its own, so a worker's fits overlap each other and wait
+/// on no other worker's kernels or ONNX inference.
+///
+/// Fields drop in declaration order, so the streams must stay last.
+#[cfg(feature = "gpu")]
+pub struct FitContexts {
+    pub villar: GpuContext,
+    pub sbpl: sbpl_gpu::GpuContext,
+    #[cfg(target_os = "linux")]
+    _villar_stream: Stream,
+    #[cfg(target_os = "linux")]
+    _sbpl_stream: sbpl_gpu::Stream,
+}
+
+#[cfg(feature = "gpu")]
+impl FitContexts {
+    pub fn new(device_id: i32) -> Result<Self, ModelError> {
+        let init_error = |what: &str, e: String| {
+            ModelError::Ort(ort::Error::new(format!(
+                "{what} init failed for device {device_id}: {e}"
+            )))
+        };
+        #[cfg(target_os = "linux")]
+        {
+            let villar_stream = Stream::new_on_device(device_id)
+                .map_err(|e| init_error("villar-pso CUDA stream", e))?;
+            let sbpl_stream = sbpl_gpu::Stream::new_on_device(device_id)
+                .map_err(|e| init_error("sbpl-pso CUDA stream", e))?;
+            Ok(Self {
+                villar: GpuContext::new(device_id, villar_stream.as_ptr())
+                    .map_err(|e| init_error("villar-pso GPU", e))?,
+                sbpl: sbpl_gpu::GpuContext::new(device_id, sbpl_stream.as_ptr())
+                    .map_err(|e| init_error("sbpl-pso GPU", e))?,
+                _villar_stream: villar_stream,
+                _sbpl_stream: sbpl_stream,
+            })
+        }
+        #[cfg(target_os = "macos")]
+        Ok(Self {
+            villar: GpuContext::new(device_id).map_err(|e| init_error("villar-pso GPU", e))?,
+            sbpl: sbpl_gpu::GpuContext::new(device_id)
+                .map_err(|e| init_error("sbpl-pso GPU", e))?,
+        })
     }
 }
 
