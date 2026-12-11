@@ -1,5 +1,7 @@
 use crate::alert::{Candidate, ZtfCandidate};
 use crate::conf::AppConfig;
+#[cfg(feature = "gpu")]
+use crate::enrichment::models::FitContexts;
 use crate::enrichment::{
     babamul::{Babamul, BabamulZtfAlert},
     decam::{add_decam_match, DecamMatch},
@@ -894,10 +896,11 @@ pub struct ZtfEnrichmentWorker {
     alert_cutout_storage: CutoutStorage,
     alert_pipeline: Vec<Document>,
     /// Shared ONNX models (loaded once, shared across all enrichment workers
-    /// via Arc). On Linux+`gpu` this also owns the per-device CUDA stream and
-    /// the villar-pso and sbpl-pso `GpuContext`s, so that the fits and ONNX
-    /// inference share a stream.
+    /// via Arc). On Linux+`gpu` this also owns the per-device CUDA stream.
     models: Arc<SharedModels>,
+    /// This worker's own light-curve fit contexts; `None` for a CPU set.
+    #[cfg(feature = "gpu")]
+    fits: Option<FitContexts>,
     babamul: Option<Babamul>,
     /// Sink for fusion embeddings, upserted after classification. Inert when
     /// `milvus.write_embeddings` is false, and self-pausing while Milvus is
@@ -1097,6 +1100,12 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
             Some(models) => models,
             None => SharedModels::load(None)?,
         };
+        #[cfg(feature = "gpu")]
+        let fits = models
+            .gpu_ctx
+            .as_ref()
+            .map(|ctx| FitContexts::new(ctx.device_id()))
+            .transpose()?;
 
         crate::enrichment::version::initialize_indexes(&db).await?;
         // A GPU build with the GPU off in config computes no `villar_fit`.
@@ -1163,6 +1172,8 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
             alert_cutout_storage,
             alert_pipeline: add_decam_match(create_ztf_alert_pipeline(false)),
             models,
+            #[cfg(feature = "gpu")]
+            fits,
             babamul,
             milvus,
             gpu_enabled: config.gpu.is_active(),
@@ -1266,11 +1277,8 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
                     Err(e) => return Err(e),
                 };
             #[cfg(feature = "gpu")]
-            if self.models.gpu_ctx.is_some() {
+            if self.fits.is_some() {
                 villar_inputs.push((candid, fit_lightcurve.clone()));
-            }
-            #[cfg(feature = "gpu")]
-            if self.models.sbpl_ctx.is_some() {
                 sbpl_inputs.push((
                     candid,
                     sbpl_photometry(
@@ -1404,14 +1412,22 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
 
         // Light-curve fitting needs SharedModels loaded on a GPU device.
         #[cfg(feature = "gpu")]
-        {
-            let mut fit_updates: Vec<WriteModel> = Vec::new();
-            if let Some(gpu_ctx) = self.models.gpu_ctx.as_ref() {
-                fit_updates.extend(self.villar_fit_updates(gpu_ctx, &villar_inputs));
-            }
-            if let Some(sbpl_ctx) = self.models.sbpl_ctx.as_ref() {
-                fit_updates.extend(self.sbpl_fit_updates(sbpl_ctx, &sbpl_inputs));
-            }
+        if let Some(fits) = self.fits.as_ref() {
+            // Each fit alternates kernels with CPU work on its own stream, so
+            // side by side they overlap. Both crates bind the device per call.
+            let span = tracing::Span::current();
+            let (villar_updates, sbpl_updates) = std::thread::scope(|scope| {
+                let villar = scope.spawn(|| {
+                    span.in_scope(|| self.villar_fit_updates(&fits.villar, &villar_inputs))
+                });
+                let sbpl = self.sbpl_fit_updates(&fits.sbpl, &sbpl_inputs);
+                let villar = villar
+                    .join()
+                    .unwrap_or_else(|p| std::panic::resume_unwind(p));
+                (villar, sbpl)
+            });
+            let fit_updates: Vec<WriteModel> =
+                villar_updates.into_iter().chain(sbpl_updates).collect();
 
             if !fit_updates.is_empty() {
                 if let Err(e) = self.client.bulk_write(fit_updates).await {
