@@ -1,0 +1,70 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "nedMatch",
+    "doc": "NED object near the triggering source",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "prefName",
+            "type": "string",
+            "doc": "NED preferred object name"
+        },
+        {
+            "name": "ra",
+            "type": "double",
+            "doc": "Right ascension of the NED object; ICRS [deg]"
+        },
+        {
+            "name": "dec",
+            "type": "double",
+            "doc": "Declination of the NED object; ICRS [deg]"
+        },
+        {
+            "name": "sep",
+            "type": "float",
+            "doc": "Angular separation from the triggering source position [arcsec]"
+        },
+        {
+            "name": "pa",
+            "type": "float",
+            "doc": "Position angle from the triggering source to the NED object, East of North [deg]"
+        },
+        {
+            "name": "type",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "NED preferred object type, e.g. G, GPair, QSO (null=unclassified)"
+        },
+        {
+            "name": "z",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "NED-preferred redshift (see zFlag)"
+        },
+        {
+            "name": "zUnc",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in z (null=unpublished)"
+        },
+        {
+            "name": "zFlag",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "NED redshift code; leading 'S' (spectroscopic), 'P' (photometric), or 'M' (modeled)"
+        }
+    ]
+}

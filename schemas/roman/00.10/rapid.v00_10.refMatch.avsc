@@ -1,0 +1,98 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "refMatch",
+    "doc": "Reference-image catalog source near the triggering source",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "sourceId",
+            "type": "string",
+            "doc": "SExtractor NUMBER of the reference source, unique within this field's mosaic catalog"
+        },
+        {
+            "name": "ra",
+            "type": "double",
+            "doc": "Right ascension of the reference source; ICRS [deg]"
+        },
+        {
+            "name": "dec",
+            "type": "double",
+            "doc": "Declination of the reference source; ICRS [deg]"
+        },
+        {
+            "name": "sep",
+            "type": "float",
+            "doc": "Angular separation from the triggering source position [arcsec]"
+        },
+        {
+            "name": "pa",
+            "type": "float",
+            "doc": "Position angle from the triggering source to the reference source, East of North [deg]"
+        },
+        {
+            "name": "classStar",
+            "type": "float",
+            "doc": "SExtractor CLASS_STAR star/galaxy score (1=point-like, 0=extended)"
+        },
+        {
+            "name": "flags",
+            "type": "int",
+            "doc": "SExtractor extraction FLAGS bitmask of the reference source"
+        },
+        {
+            "name": "magAuto",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "SExtractor MAG_AUTO, Kron-like aperture magnitude [mag]"
+        },
+        {
+            "name": "magErrAuto",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in magAuto [mag]"
+        },
+        {
+            "name": "elongation",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "SExtractor ELONGATION (major/minor axis ratio)"
+        },
+        {
+            "name": "fwhm",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "FWHM assuming a Gaussian core (FWHM_IMAGE) [arcsec]"
+        },
+        {
+            "name": "halfLightRadius",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Radius enclosing half of the source flux [arcsec]"
+        },
+        {
+            "name": "kronRadius",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "SExtractor KRON_RADIUS, Kron aperture scale factor"
+        }
+    ]
+}
