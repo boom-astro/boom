@@ -9,10 +9,11 @@
 //! Each run then runs the filters that read `track` over the alerts of the
 //! tracks it changed, and publishes what passes on each survey's results topic.
 //!
-//! After publishing, it links the detections IPAC already identified over the
-//! most recent `linker.recall_window_nights`, stores nothing, and logs how many
-//! of those objects the search recovered. That recall says whether a change to
-//! the search misses things.
+//! After publishing, on one night in `linker.recall_every_nights`, it links the
+//! detections IPAC already identified over the most recent
+//! `linker.recall_window_nights`, stores nothing, and logs how many of those
+//! objects the search recovered. That recall says whether a change to the
+//! search misses things.
 //!
 //! The last night it finished is recorded in the database, so a restart does
 //! not search it again, and a night it could not finish is retried.
@@ -666,7 +667,7 @@ async fn run_night(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop:
 }
 
 async fn report_recall(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop: &Stop) {
-    if !cfg.recall {
+    if !cfg.recall || night % cfg.recall_every_nights as i64 != 0 {
         return;
     }
     if stop.requested() {
