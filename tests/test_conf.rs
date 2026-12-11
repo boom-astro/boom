@@ -47,16 +47,13 @@ fn test_load_workers_config() {
     assert_eq!(ztf_worker_config.command_interval, 500);
     assert_eq!(ztf_worker_config.filter.refresh_interval_minutes, 15);
     assert_eq!(ztf_worker_config.filter.max_match_rate, Some(5));
-    assert_eq!(
-        ztf_worker_config.filter.reference_night,
-        Some(chrono::NaiveDate::from_ymd_opt(2026, 3, 16).unwrap())
-    );
-    assert_eq!(ztf_worker_config.filter.reference_window_days, 1);
+    assert_eq!(ztf_worker_config.filter.reference_min_alerts, Some(50000));
+    assert_eq!(ztf_worker_config.filter.reference_nights, 1);
     let winter_worker_config = config
         .workers
         .get(&boom::utils::enums::Survey::Winter)
         .unwrap();
-    assert_eq!(winter_worker_config.filter.reference_window_days, 30);
+    assert_eq!(winter_worker_config.filter.reference_nights, 30);
 }
 
 #[test]

@@ -4,7 +4,6 @@ use crate::utils::{
     host::HostGalaxyConfig,
     o11y::logging::as_error,
 };
-use chrono::NaiveDate;
 use config::{Config, File, Value, ValueKind};
 use dotenvy;
 use mongodb::bson::{doc, Document};
@@ -1155,18 +1154,18 @@ where
     Ok(value)
 }
 
-fn default_reference_window_days() -> u32 {
+fn default_reference_nights() -> u32 {
     1
 }
 
-fn deserialize_reference_window_days<'de, D>(deserializer: D) -> Result<u32, D::Error>
+fn deserialize_reference_nights<'de, D>(deserializer: D) -> Result<u32, D::Error>
 where
     D: Deserializer<'de>,
 {
     let value = u32::deserialize(deserializer)?;
     if value == 0 {
         return Err(serde::de::Error::custom(
-            "reference_window_days must be at least 1",
+            "reference_nights must be at least 1",
         ));
     }
     Ok(value)
@@ -1182,25 +1181,15 @@ pub struct FilterWorkerConfig {
         deserialize_with = "deserialize_filter_refresh_interval"
     )]
     pub refresh_interval_minutes: u64,
-    /// Maximum percentage of alerts that a filter is allowed
-    /// to match before it is considered too permissive to activate. Required
-    /// alongside `reference_night` to allow filter activation on this survey;
-    /// if either is missing, filters cannot be activated.
     #[serde(default, deserialize_with = "deserialize_max_match_rate")]
     pub max_match_rate: Option<u8>,
-    /// Reference observing night used to gauge how selective a filter is.
-    /// Should be a recent, well-populated night for the survey. Required
-    /// alongside `max_match_rate` to allow filter activation on this survey;
-    /// if either is missing, filters cannot be activated.
     #[serde(default)]
-    pub reference_night: Option<NaiveDate>,
-    /// Number of consecutive nights, ending on `reference_night`, used to
-    /// gauge the filter. Raise it for surveys with few alerts per night.
+    pub reference_min_alerts: Option<u64>,
     #[serde(
-        default = "default_reference_window_days",
-        deserialize_with = "deserialize_reference_window_days"
+        default = "default_reference_nights",
+        deserialize_with = "deserialize_reference_nights"
     )]
-    pub reference_window_days: u32,
+    pub reference_nights: u32,
 }
 
 #[derive(Deserialize, Debug, Clone)]
