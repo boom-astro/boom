@@ -1361,7 +1361,7 @@ mod tests {
     fn test_roman_alert_from_kafka_packet() {
         let mut schema_cache = SchemaCache::default();
         for (schema_id, path) in [
-            (9, "tests/data/alerts/roman/alert_v00_09.avro"),
+            (9u32, "tests/data/alerts/roman/alert_v00_09.avro"),
             (10, "tests/data/alerts/roman/alert.avro"),
         ] {
             let payload = std::fs::read(path).unwrap();
