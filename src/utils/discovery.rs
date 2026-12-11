@@ -11,8 +11,8 @@ use crate::utils::digest2::neo_score_of;
 use crate::utils::enums::Survey;
 use crate::utils::fast::{lsst_trail_angles, trail_angle_offset_sigma, FastTrack, FAST_KIND};
 use crate::utils::heliolinc::{
-    night_magnitude_spread, sky_track, test_orbits, unbound_test_orbits, Conics, SkyResolution,
-    State, Track, KM_S_PER_AU_DAY,
+    magnitude_term, night_magnitude_spread, sky_track, test_orbits, unbound_test_orbits, v_offset,
+    Conics, SkyResolution, State, Track, KM_S_PER_AU_DAY,
 };
 use crate::utils::identify::{
     identify, known_tracklets, predict_radec, track_designation, IdentifyConfig, KnownRule, Match,
@@ -35,6 +35,7 @@ use crate::utils::tracks::{
     LOCK_LEASE, LOCK_RENEW_EVERY, MAX_TWO_NIGHT_MAG_SPREAD, MAX_TWO_NIGHT_RMS_RATIO,
     MIN_ALERTS_WITH_ITF, SHARED_FOR_IDENTITY, TRACKS_COLLECTION,
 };
+use crate::utils::ztf_images::ztf_images;
 use futures::StreamExt;
 use mongodb::bson::{doc, Bson, Document};
 use rayon::prelude::*;
@@ -42,7 +43,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tracing::{error, info};
 
-const ALERTS_COLLECTION: &str = "ZTF_alerts";
+pub(crate) const ALERTS_COLLECTION: &str = "ZTF_alerts";
 
 const TAI_MINUS_UTC_DAYS: f64 = 37.0 / 86_400.0;
 
@@ -1255,6 +1256,54 @@ pub async fn with_mag_spread(
     Ok(plan)
 }
 
+pub async fn with_ztf_images(
+    db: &mongodb::Database,
+    mut plan: UpsertPlan,
+    run: &HashMap<i64, &Detection>,
+    stored: &HashMap<i64, Detection>,
+) -> Result<UpsertPlan, mongodb::error::Error> {
+    if plan.unchanged_since.is_some() {
+        return Ok(plan);
+    }
+    plan.ztf_images = None;
+    let Some(orbit) = plan.orbit.filter(|_| plan.designation.is_none()) else {
+        return Ok(plan);
+    };
+    let state = State {
+        pos: orbit.pos,
+        vel: orbit.vel,
+    };
+    let ztf: Vec<Member> = plan
+        .members
+        .iter()
+        .filter(|(survey, _)| matches!(survey, Survey::Ztf))
+        .cloned()
+        .collect();
+    let found = member_detections(db, &ztf, run, stored).await?;
+    let mut reduced: Vec<f64> = found
+        .iter()
+        .flatten()
+        .filter_map(|d| {
+            Some(d.mag? + v_offset(d.band) - magnitude_term(&state, orbit.epoch_jd, d.jd)?)
+        })
+        .collect();
+    if reduced.is_empty() {
+        return Ok(plan);
+    }
+    reduced.sort_by(f64::total_cmp);
+    plan.ztf_images = ztf_images(
+        db,
+        &state,
+        orbit.epoch_jd,
+        plan.first_jd,
+        plan.last_jd,
+        reduced[reduced.len() / 2],
+        &ztf.iter().map(|(_, id)| *id).collect(),
+    )
+    .await?;
+    Ok(plan)
+}
+
 /// Positions of `members` from their alerts, by detection id.
 pub async fn load_positions(
     db: &mongodb::Database,
@@ -1681,6 +1730,17 @@ async fn persist(
             Err(e) => {
                 error!(
                     "could not load the magnitudes of one of the {}: {}",
+                    what, e
+                );
+                report.failed += 1;
+                continue;
+            }
+        };
+        let plan = match with_ztf_images(db, plan, &by_id, stored).await {
+            Ok(plan) => plan,
+            Err(e) => {
+                error!(
+                    "could not read the ZTF images along one of the {}: {}",
                     what, e
                 );
                 report.failed += 1;

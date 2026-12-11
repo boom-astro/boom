@@ -42,6 +42,7 @@ pub mod tracks;
 pub mod variability;
 pub mod vsop87;
 pub mod worker;
+pub mod ztf_images;
 
 /// A BSON number as `f64`, whatever width it was written at.
 ///

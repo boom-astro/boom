@@ -3,6 +3,7 @@ use super::ledger::{MutationTarget, Operation};
 use super::TaskError;
 use crate::utils::discovery::{
     fails_two_night_rule, held_to_precision, hold_to_precision, load_positions, with_mag_spread,
+    with_ztf_images,
 };
 use crate::utils::enums::Survey;
 use crate::utils::heliolinc::LinkConfig;
@@ -230,6 +231,7 @@ async fn settle(
     against: Against,
 ) -> Result<Outcome, mongodb::error::Error> {
     let plan = with_mag_spread(db, plan, &HashMap::new(), positions).await?;
+    let plan = with_ztf_images(db, plan, &HashMap::new(), positions).await?;
     if !plan.meets(
         TrackletConfig::default().min_detections,
         LinkConfig::default().min_nights,
@@ -383,6 +385,7 @@ async fn keep_on_known_orbit(
         .map(|(member, _)| member.clone())
         .collect();
     let plan = with_mag_spread(db, without(plan.clone(), &gone), run, positions).await?;
+    let plan = with_ztf_images(db, plan, run, positions).await?;
     if !plan.meets(
         TrackletConfig::default().min_detections,
         LinkConfig::default().min_nights,
