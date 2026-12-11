@@ -9,10 +9,10 @@
 //! Each run then runs the filters that read `track` over the alerts of the
 //! tracks it changed, and publishes what passes on each survey's results topic.
 //!
-//! It then links the detections IPAC already identified over the most recent
-//! `linker.recall_window_nights`, stores nothing, and logs how many of those
-//! objects the search recovered. That recall says whether a change to the
-//! search misses things.
+//! After publishing, it links the detections IPAC already identified over the
+//! most recent `linker.recall_window_nights`, stores nothing, and logs how many
+//! of those objects the search recovered. That recall says whether a change to
+//! the search misses things.
 //!
 //! The last night it finished is recorded in the database, so a restart does
 //! not search it again, and a night it could not finish is retried.
@@ -92,7 +92,6 @@ fn live(cfg: &LinkerConfig) -> LinkerConfig {
         link: false,
         thor: false,
         attach: false,
-        recall: false,
         itf: false,
         css: false,
         ..cfg.clone()
@@ -204,8 +203,7 @@ async fn record_night(db: &mongodb::Database, night: i64) {
     }
 }
 
-/// Search the window ending with `night`, store what it finds, and report the
-/// recall on objects IPAC identified.
+/// Search the window ending with `night` and store what it finds.
 ///
 /// True when the night is done: its window loaded, and every pass that stores
 /// tracks stored them. A night that is not done is worth trying again.
@@ -655,32 +653,6 @@ async fn run_night(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop:
         }
     }
 
-    // Diagnostic only, so a recall that fails or is skipped does not hold the
-    // night back.
-    if cfg.recall && stop.requested() {
-        info!(night, "asked to stop, skipping the recall");
-    } else if cfg.recall {
-        let pass = Instant::now();
-        let (start, span) = window(night, cfg.recall_window_nights);
-        match load_window(db, start, span, cfg.drb, true, None).await {
-            Ok((identified, names)) => {
-                let tracklets = tracklets_per_night(&identified, &TrackletConfig::default());
-                let (tracklets, tracks, _) = link(tracklets, &identified, Conics::Bound);
-                let r = recall(&tracks, &tracklets, &names);
-                info!(
-                    detections = identified.len(),
-                    linkable = r.linkable,
-                    recovered = r.recovered,
-                    recall = r.fraction(),
-                    mixed_tracks = r.mixed_tracks,
-                    seconds = pass.elapsed().as_secs_f64(),
-                    "recall on objects IPAC identified"
-                );
-            }
-            Err(error) => error!(%error, "could not load identified detections for recall"),
-        }
-    }
-
     if detections.is_empty() {
         warn!(night, "no unassociated detections in the window");
     }
@@ -691,6 +663,36 @@ async fn run_night(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop:
         "night over"
     );
     done
+}
+
+async fn report_recall(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop: &Stop) {
+    if !cfg.recall {
+        return;
+    }
+    if stop.requested() {
+        info!(night, "asked to stop, skipping the recall");
+        return;
+    }
+    let pass = Instant::now();
+    let (start, span) = window(night, cfg.recall_window_nights);
+    match load_window(db, start, span, cfg.drb, true, None).await {
+        Ok((identified, names)) => {
+            let tracklets = tracklets_per_night(&identified, &TrackletConfig::default());
+            let (tracklets, tracks, _) = link(tracklets, &identified, Conics::Bound);
+            let r = recall(&tracks, &tracklets, &names);
+            info!(
+                night,
+                detections = identified.len(),
+                linkable = r.linkable,
+                recovered = r.recovered,
+                recall = r.fraction(),
+                mixed_tracks = r.mixed_tracks,
+                seconds = pass.elapsed().as_secs_f64(),
+                "recall on objects IPAC identified"
+            );
+        }
+        Err(error) => error!(%error, "could not load identified detections for recall"),
+    }
 }
 
 /// Only tracks seen in the live window, so relinking past nights sends nothing.
@@ -783,6 +785,7 @@ async fn main() {
     if let Some(night) = cli.night {
         run_night(&db, &cfg, night, &stop).await;
         publish(&db, publisher, &cfg).await;
+        report_recall(&db, &cfg, night, &stop).await;
         return;
     }
     if cli.once {
@@ -792,6 +795,7 @@ async fn main() {
         if finished {
             record_night(&db, night).await;
         }
+        report_recall(&db, &cfg, night, &stop).await;
         return;
     }
 
@@ -834,6 +838,7 @@ async fn main() {
             if finished {
                 record_night(&db, night).await;
                 done = Some(night);
+                report_recall(&db, &cfg, night, &stop).await;
                 continue;
             }
             info!(
