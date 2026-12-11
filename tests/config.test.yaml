@@ -89,7 +89,7 @@ workers:
       n_workers: 1
       refresh_interval_minutes: 15
       max_match_rate: 5
-      reference_night: "2026-03-16"
+      reference_min_alerts: 50000
   lsst:
     command_interval: 500
     alert:
@@ -100,7 +100,7 @@ workers:
       n_workers: 1
       refresh_interval_minutes: 15
       max_match_rate: 5
-      reference_night: "2026-02-23"
+      reference_min_alerts: 20000
   decam:
     command_interval: 500
     alert:
@@ -111,7 +111,7 @@ workers:
       n_workers: 1
       refresh_interval_minutes: 15
       max_match_rate: 5
-      reference_night:
+      reference_min_alerts:
   winter:
     command_interval: 500
     alert:
@@ -122,8 +122,8 @@ workers:
       n_workers: 1
       refresh_interval_minutes: 15
       max_match_rate: 5
-      reference_night:
-      reference_window_days: 30
+      reference_min_alerts:
+      reference_nights: 30
   askap:
     command_interval: 500
     alert:
@@ -134,8 +134,8 @@ workers:
       n_workers: 1
       refresh_interval_minutes: 15
       max_match_rate: 5
-      reference_night:
-      reference_window_days: 30
+      reference_min_alerts:
+      reference_nights: 30
   roman:
     command_interval: 500
     alert:
@@ -146,7 +146,7 @@ workers:
       n_workers: 1
       refresh_interval_minutes: 15
       max_match_rate: 5
-      reference_night:
+      reference_min_alerts:
   fritz:
     command_interval: 500
     alert:
@@ -157,7 +157,7 @@ workers:
       n_workers: 1
       refresh_interval_minutes: 15
       max_match_rate: 5
-      reference_night:
+      reference_min_alerts:
   desi:
     command_interval: 500
     alert:
@@ -168,7 +168,7 @@ workers:
       n_workers: 1
       refresh_interval_minutes: 15
       max_match_rate: 5
-      reference_night:
+      reference_min_alerts:
   sdss:
     command_interval: 500
     alert:
@@ -179,7 +179,7 @@ workers:
       n_workers: 1
       refresh_interval_minutes: 15
       max_match_rate: 5
-      reference_night:
+      reference_min_alerts:
   lamost:
     command_interval: 500
     alert:
@@ -190,7 +190,7 @@ workers:
       n_workers: 1
       refresh_interval_minutes: 15
       max_match_rate: 5
-      reference_night:
+      reference_min_alerts:
   fourmost:
     command_interval: 500
     alert:
@@ -201,7 +201,7 @@ workers:
       n_workers: 1
       refresh_interval_minutes: 15
       max_match_rate: 5
-      reference_night:
+      reference_min_alerts:
 crossmatch:
   ztf:
     PS1_DR1:

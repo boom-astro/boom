@@ -206,6 +206,8 @@ async fn build_and_test_filter_version(
     run_test_pipeline(db, survey, test_pipeline).await
 }
 
+const REFERENCE_LOOKBACK_NIGHTS: i64 = 365;
+
 /// Validate that activating this filter is safe by running it against the
 /// reference observing nights and ensuring the filter does not match more than
 /// `max_match_rate` percent of the alerts the filter has access to on those nights.
@@ -216,8 +218,8 @@ async fn validate_filter_activation(
     pipeline: &Vec<serde_json::Value>,
     permissions: &HashMap<Survey, Vec<i32>>,
 ) -> Result<(), String> {
-    let (night_date, max_match_rate) = match (config.reference_night, config.max_match_rate) {
-        (Some(date), Some(rate)) => (date, rate),
+    let (min_alerts, max_match_rate) = match (config.reference_min_alerts, config.max_match_rate) {
+        (Some(min), Some(rate)) => (min, rate),
         _ => {
             return Err(format!(
                 "filter activation validation is not supported for survey {}",
@@ -243,19 +245,46 @@ async fn validate_filter_activation(
     } else {
         None
     };
-    let first_night = night_date - chrono::Duration::days(config.reference_window_days as i64 - 1);
-    let period = if first_night == night_date {
-        format!("reference night {}", night_date)
-    } else {
-        format!("reference nights {} to {}", first_night, night_date)
+    let now = chrono::Utc::now();
+    let mut nights = Vec::new();
+    for days_ago in 0..REFERENCE_LOOKBACK_NIGHTS {
+        let night = now.date_naive() - chrono::Duration::days(days_ago);
+        if survey.night_window(&night).1 > now {
+            continue;
+        }
+        let (start_jd, end_jd) = survey.night_jd_window(&night);
+        let count = count_alerts_in_jd_window(db, survey, start_jd, end_jd, None)
+            .await
+            .map_err(|e| format!("failed to count {} alerts on {}: {}", survey, night, e))?;
+        if count >= min_alerts {
+            nights.push((night, start_jd, end_jd));
+            if nights.len() == config.reference_nights as usize {
+                break;
+            }
+        }
+    }
+    let (latest, oldest) = match (nights.first(), nights.last()) {
+        (Some(latest), Some(oldest)) => (latest.0, oldest.0),
+        _ => return Ok(()),
     };
-    let (start_jd, _) = survey.night_jd_window(&first_night);
-    let (_, end_jd) = survey.night_jd_window(&night_date);
+    let period = if nights.len() == 1 {
+        format!("reference night {}", latest)
+    } else {
+        format!(
+            "{} reference nights from {} to {}",
+            nights.len(),
+            oldest,
+            latest
+        )
+    };
 
     let pid_slice = permission_programids.as_deref();
-    let total = count_alerts_in_jd_window(db, survey, start_jd, end_jd, pid_slice)
-        .await
-        .map_err(|e| format!("failed to count alerts for {}: {}", period, e))?;
+    let mut total = 0;
+    for &(_, start_jd, end_jd) in &nights {
+        total += count_alerts_in_jd_window(db, survey, start_jd, end_jd, pid_slice)
+            .await
+            .map_err(|e| format!("failed to count alerts for {}: {}", period, e))?;
+    }
     if total == 0 {
         return Err(if pid_slice.is_some() {
             format!(
@@ -273,9 +302,11 @@ async fn validate_filter_activation(
     let mut test_pipeline = build_filter_pipeline(pipeline, permissions, survey)
         .await
         .map_err(|e| e.to_string())?;
-    let mut match_stage = doc! {
-        "candidate.jd": { "$gte": start_jd, "$lt": end_jd },
-    };
+    let jd_windows: Vec<Document> = nights
+        .iter()
+        .map(|&(_, start_jd, end_jd)| doc! { "candidate.jd": { "$gte": start_jd, "$lt": end_jd } })
+        .collect();
+    let mut match_stage = doc! { "$or": jd_windows };
     if let Some(pids) = permission_programids.as_ref() {
         match_stage.insert("candidate.programid", doc! { "$in": pids });
     }
