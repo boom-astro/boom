@@ -1528,6 +1528,8 @@ pub struct LinkerConfig {
     /// alerts are known asteroids, so this pass can far outweigh the search.
     #[serde(default = "default_linker_recall_window_nights")]
     pub recall_window_nights: u32,
+    #[serde(default = "default_linker_recall_every_nights")]
+    pub recall_every_nights: u32,
     #[serde(default = "default_linker_pass")]
     pub attach: bool,
     #[serde(default = "default_linker_attach_lookback_nights")]
@@ -1573,8 +1575,14 @@ impl LinkerConfig {
                 self.run_after_utc_hour
             ));
         }
-        if self.window_nights == 0 || self.recall_window_nights == 0 {
-            return Err("window_nights and recall_window_nights must be at least 1".to_string());
+        if self.window_nights == 0
+            || self.recall_window_nights == 0
+            || self.recall_every_nights == 0
+        {
+            return Err(
+                "window_nights, recall_window_nights and recall_every_nights must be at least 1"
+                    .to_string(),
+            );
         }
         if self.thor_window_nights == 0 || self.thor_window_nights > self.window_nights {
             return Err(format!(
@@ -1652,6 +1660,7 @@ impl Default for LinkerConfig {
             persist: default_linker_pass(),
             recall: default_linker_pass(),
             recall_window_nights: default_linker_recall_window_nights(),
+            recall_every_nights: default_linker_recall_every_nights(),
             attach: default_linker_pass(),
             attach_lookback_nights: default_linker_attach_lookback_nights(),
             max_vinf_km_s: 0.0,
@@ -1703,6 +1712,10 @@ fn default_linker_fast_dense_max_rate() -> f64 {
 
 fn default_linker_recall_window_nights() -> u32 {
     5
+}
+
+fn default_linker_recall_every_nights() -> u32 {
+    7
 }
 
 fn default_linker_window_nights() -> u32 {
