@@ -531,6 +531,33 @@ fn exposures_on_path(
         .count()
 }
 
+fn without_fragments(mut tracklets: Vec<Tracklet>) -> Vec<Tracklet> {
+    let mut order: Vec<usize> = (0..tracklets.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (a, b) = (&tracklets[a], &tracklets[b]);
+        b.ids
+            .len()
+            .cmp(&a.ids.len())
+            .then(a.rms_arcsec.total_cmp(&b.rms_arcsec))
+    });
+    let mut claimed: HashSet<i64> = HashSet::new();
+    let mut keep = vec![true; tracklets.len()];
+    for k in order {
+        let ids = &tracklets[k].ids;
+        if ids.len() < 3 {
+            continue;
+        }
+        if 2 * ids.iter().filter(|id| claimed.contains(id)).count() > ids.len() {
+            keep[k] = false;
+        } else {
+            claimed.extend(ids.iter().copied());
+        }
+    }
+    let mut keep = keep.into_iter();
+    tracklets.retain(|_| keep.next().unwrap_or(true));
+    tracklets
+}
+
 /// Tracklets found independently in each night the detections span.
 pub fn tracklets_per_night(detections: &[Detection], cfg: &TrackletConfig) -> Vec<Tracklet> {
     let mut by_night: HashMap<(i64, Option<&str>), Vec<Detection>> = HashMap::new();
@@ -575,6 +602,7 @@ pub fn tracklets_per_night(detections: &[Detection], cfg: &TrackletConfig) -> Ve
                         >= MIN_COVERAGE * exposures_on_path(t, span, &exposures) as f64
                 })
                 .collect();
+            let found = without_fragments(found);
             info!(
                 "night {}{}: {} detections -> {} tracklets",
                 night,
@@ -2318,6 +2346,25 @@ mod tests {
         assert_eq!(ids, vec![(100..120).collect::<Vec<i64>>()]);
         dets.retain(|d| d.id < 300);
         assert_eq!(tracklets_per_night(&dets, &cfg).len(), 2);
+    }
+
+    #[test]
+    fn test_a_tracklet_mostly_inside_a_longer_one_is_dropped() {
+        let tracklet =
+            |ids: Vec<i64>| Tracklet::from_motion(ids, 2460000.7, 120.0, 20.0, 0.3, 0.0, 0.5);
+        let kept: Vec<Vec<i64>> = without_fragments(vec![
+            tracklet(vec![2, 3, 4, 5, 99]),
+            tracklet(vec![1, 2, 3, 4, 5, 6]),
+            tracklet(vec![6, 7, 8]),
+            tracklet(vec![1, 50]),
+        ])
+        .into_iter()
+        .map(|t| t.ids)
+        .collect();
+        assert_eq!(
+            kept,
+            vec![vec![1, 2, 3, 4, 5, 6], vec![6, 7, 8], vec![1, 50]]
+        );
     }
 
     fn detection(id: i64, jd: f64) -> Detection {
