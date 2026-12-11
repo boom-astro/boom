@@ -1,0 +1,43 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "ssMatch",
+    "doc": "Known solar system object predicted near the triggering source",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "designation",
+            "type": "string",
+            "doc": "MPC designation of the solar system object"
+        },
+        {
+            "name": "ra",
+            "type": "double",
+            "doc": "Predicted right ascension of the object at midpointMjd; ICRS [deg]"
+        },
+        {
+            "name": "dec",
+            "type": "double",
+            "doc": "Predicted declination of the object at midpointMjd; ICRS [deg]"
+        },
+        {
+            "name": "sep",
+            "type": "float",
+            "doc": "Angular separation from the triggering source position [arcsec]"
+        },
+        {
+            "name": "pa",
+            "type": "float",
+            "doc": "Position angle from the triggering source to the object, East of North [deg]"
+        },
+        {
+            "name": "predVMag",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Predicted V-band magnitude from MPC H/G (null=no catalogued H) [mag]"
+        }
+    ]
+}

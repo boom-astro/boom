@@ -26,7 +26,7 @@ use crate::{
 use std::collections::HashSet;
 use std::{collections::HashMap, fmt::Debug, future::Future, io::Read, sync::LazyLock};
 
-use apache_avro::{from_avro_datum, from_value, Schema};
+use apache_avro::{from_avro_datum, from_value, types::Value, Schema};
 use futures::{future::join_all, TryStreamExt};
 use mongodb::{
     bson::{doc, Bson, Document},
@@ -658,6 +658,13 @@ impl SchemaCache {
         &mut self,
         avro_bytes: &[u8],
     ) -> Result<T, AlertError> {
+        let value = self.value_from_avro_bytes(avro_bytes)?;
+        let alert: T = from_value::<T>(&value).inspect_err(as_error!())?;
+        Ok(alert)
+    }
+
+    #[instrument(skip_all, err)]
+    pub fn value_from_avro_bytes(&mut self, avro_bytes: &[u8]) -> Result<Value, AlertError> {
         // the header ends with the size of the data block, a variable-length integer whose
         // width depends on the size of the alert, so the start index cannot be cached
         let (schema_json, start_idx) =
@@ -673,9 +680,7 @@ impl SchemaCache {
         let value = from_avro_datum(schema, &mut &avro_bytes[start_idx..], None)
             .inspect_err(as_error!())?;
 
-        let alert: T = from_value::<T>(&value).inspect_err(as_error!())?;
-
-        Ok(alert)
+        Ok(value)
     }
 }
 
