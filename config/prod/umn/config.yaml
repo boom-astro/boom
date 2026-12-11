@@ -321,7 +321,7 @@ workers:
       n_workers: 1
       refresh_interval_minutes: 15
       max_match_rate: 5
-      reference_min_alerts:
+      reference_min_alerts: 1000
   fritz:
     command_interval: 500
     alert:

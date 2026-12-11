@@ -265,12 +265,7 @@ async fn validate_filter_activation(
     }
     let (latest, oldest) = match (nights.first(), nights.last()) {
         (Some(latest), Some(oldest)) => (latest.0, oldest.0),
-        _ => {
-            return Err(format!(
-                "no {} night with at least {} alerts in the last {} nights; cannot validate filter activation",
-                survey, min_alerts, REFERENCE_LOOKBACK_NIGHTS
-            ));
-        }
+        _ => return Ok(()),
     };
     let period = if nights.len() == 1 {
         format!("reference night {}", latest)
