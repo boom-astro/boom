@@ -272,6 +272,7 @@ mod tests {
             rms_ratio: None,
             flags: Vec::new(),
             mag_spread: None,
+            ztf_images: None,
             n_detections: 2,
             n_nights,
             arc_days: 1.0,

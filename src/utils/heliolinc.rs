@@ -662,7 +662,7 @@ pub fn propagate_position(state: &State, epoch_jd: f64, jd: f64) -> Option<[f64;
 const MAX_NIGHT_MAG_SPREAD: f64 = 3.0;
 
 /// MPC offsets taking a band to V, so nights observed in different bands compare.
-fn v_offset(band: Option<char>) -> f64 {
+pub fn v_offset(band: Option<char>) -> f64 {
     match band {
         Some('g') => -0.35,
         Some('r') => 0.14,
@@ -678,6 +678,19 @@ fn v_offset(band: Option<char>) -> f64 {
     }
 }
 
+pub fn magnitude_term(state: &State, epoch_jd: f64, jd: f64) -> Option<f64> {
+    let p = propagate_position(state, epoch_jd, jd)?;
+    let e = earth_position_utc(jd);
+    let to_object = [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
+    let (r, delta) = (norm(&p), norm(&to_object));
+    let phase_deg = (dot(&p, &to_object) / (r * delta))
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees()
+        .min(150.0);
+    Some(5.0 * (r * delta).log10() + hg12(phase_deg, DEFAULT_G12))
+}
+
 pub fn night_magnitude_spread(
     state: &State,
     epoch_jd: f64,
@@ -685,20 +698,13 @@ pub fn night_magnitude_spread(
 ) -> Option<f64> {
     let mut by_night: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
     for d in detections {
-        let (Some(mag), Some(p)) = (d.mag, propagate_position(state, epoch_jd, d.jd)) else {
+        let (Some(mag), Some(term)) = (d.mag, magnitude_term(state, epoch_jd, d.jd)) else {
             continue;
         };
-        let e = earth_position_utc(d.jd);
-        let to_object = [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
-        let (r, delta) = (norm(&p), norm(&to_object));
-        let phase_deg = (dot(&p, &to_object) / (r * delta))
-            .clamp(-1.0, 1.0)
-            .acos()
-            .to_degrees()
-            .min(150.0);
-        by_night.entry(d.night()).or_default().push(
-            mag + v_offset(d.band) - 5.0 * (r * delta).log10() - hg12(phase_deg, DEFAULT_G12),
-        );
+        by_night
+            .entry(d.night())
+            .or_default()
+            .push(mag + v_offset(d.band) - term);
     }
     let medians: Vec<f64> = by_night
         .into_values()
