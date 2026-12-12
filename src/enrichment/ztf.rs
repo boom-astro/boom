@@ -1,3 +1,8 @@
+#[path = "remote_ztf.rs"]
+mod remote_ztf;
+
+use self::remote_ztf::RemoteResults;
+use super::remote_inference::RemoteInference;
 use crate::alert::{Candidate, ZtfCandidate};
 use crate::conf::AppConfig;
 use crate::enrichment::{
@@ -898,6 +903,7 @@ pub struct ZtfEnrichmentWorker {
     /// the villar-pso and sbpl-pso `GpuContext`s, so that the fits and ONNX
     /// inference share a stream.
     models: Arc<SharedModels>,
+    remote_inference: Option<RemoteInference>,
     babamul: Option<Babamul>,
     /// Sink for fusion embeddings, upserted after classification. Inert when
     /// `milvus.write_embeddings` is false, and self-pausing while Milvus is
@@ -1163,6 +1169,8 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
             alert_cutout_storage,
             alert_pipeline: add_decam_match(create_ztf_alert_pipeline(false)),
             models,
+            remote_inference: RemoteInference::from_environment()
+                .map_err(|error| EnrichmentWorkerError::ConfigurationError(error.to_string()))?,
             babamul,
             milvus,
             gpu_enabled: config.gpu.is_active(),
@@ -1323,7 +1331,8 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
             span.in_scope(|| lightcurve_fits::fit_many(&fit_inputs))
         });
 
-        let classifications_list = self.classify(&self.models, &work_items)?;
+        let remote = self.classify_remotely(&work_items).await;
+        let classifications_list = self.classify(&self.models, &work_items, &remote)?;
 
         let mut gp_fits = gp_task
             .await
@@ -2179,6 +2188,7 @@ impl ZtfEnrichmentWorker {
         metadata: &ndarray::Array2<f32>,
         btsbot_metadata: &ndarray::Array2<f32>,
         triplet: &ndarray::Array4<f32>,
+        remote_btsbot: Option<Vec<f32>>,
     ) -> Result<[Vec<f32>; 6], ModelError> {
         Ok([
             models.acai_h.lock().unwrap().predict(metadata, triplet)?,
@@ -2186,11 +2196,14 @@ impl ZtfEnrichmentWorker {
             models.acai_v.lock().unwrap().predict(metadata, triplet)?,
             models.acai_o.lock().unwrap().predict(metadata, triplet)?,
             models.acai_b.lock().unwrap().predict(metadata, triplet)?,
-            models
-                .btsbot
-                .lock()
-                .unwrap()
-                .predict(btsbot_metadata, triplet)?,
+            match remote_btsbot {
+                Some(scores) => scores,
+                None => models
+                    .btsbot
+                    .lock()
+                    .unwrap()
+                    .predict(btsbot_metadata, triplet)?,
+            },
         ])
     }
 
@@ -2198,21 +2211,23 @@ impl ZtfEnrichmentWorker {
         &self,
         models: &SharedModels,
         work_items: &[AlertWork],
+        remote: &RemoteResults,
     ) -> Result<Vec<Option<ZtfAlertClassifications>>, EnrichmentWorkerError> {
         if self.gpu_enabled {
             models.bind_device()?;
-            return self.classify_gpu_batch(models, work_items);
+            return self.classify_gpu_batch(models, work_items, remote);
         }
 
-        Self::classify_per_item(models, work_items)
+        Self::classify_per_item(models, work_items, remote)
     }
 
     fn classify_per_item(
         models: &SharedModels,
         work_items: &[AlertWork],
+        remote: &RemoteResults,
     ) -> Result<Vec<Option<ZtfAlertClassifications>>, EnrichmentWorkerError> {
         let mut results = Vec::with_capacity(work_items.len());
-        for item in work_items {
+        for (index, item) in work_items.iter().enumerate() {
             let triplet = match AcaiModel::get_triplet(&[&item.cutouts]) {
                 Ok(triplet) => triplet,
                 Err(err) => {
@@ -2230,11 +2245,18 @@ impl ZtfEnrichmentWorker {
             let cls = if let (Ok(metadata), Ok(btsbot_metadata)) =
                 (metadata_result, btsbot_metadata_result)
             {
-                let [acai_h, acai_n, acai_v, acai_o, acai_b, btsbot] =
-                    Self::predict_acai_btsbot(models, &metadata, &btsbot_metadata, &triplet)?;
+                let [acai_h, acai_n, acai_v, acai_o, acai_b, btsbot] = Self::predict_acai_btsbot(
+                    models,
+                    &metadata,
+                    &btsbot_metadata,
+                    &triplet,
+                    remote.btsbot.get(&index).map(|&score| vec![score]),
+                )?;
 
                 let cider_result =
-                    if item.cider_eligible() {
+                    if let Some(cider) = remote.cider.get(&index) {
+                        Some(cider.clone())
+                    } else if item.cider_eligible() {
                         (|| -> Result<(AppleCiderFusion, AppleCiderOutputs, Vec<f32>), ModelError> {
                         let mut m = models.cider.lock().unwrap();
                         let meta = m.get_metadata(&[&item.alert], &[&item.all_bands_properties])?;
@@ -2284,6 +2306,7 @@ impl ZtfEnrichmentWorker {
         &self,
         models: &SharedModels,
         work_items: &[AlertWork],
+        remote: &RemoteResults,
     ) -> Result<Vec<Option<ZtfAlertClassifications>>, EnrichmentWorkerError> {
         let mut results = vec![None; work_items.len()];
 
@@ -2323,7 +2346,7 @@ impl ZtfEnrichmentWorker {
         let cider_indices: Vec<usize> = selected
             .iter()
             .map(|&(idx, ..)| idx)
-            .filter(|&i| work_items[i].cider_eligible())
+            .filter(|&i| work_items[i].cider_eligible() && !remote.cider.contains_key(&i))
             .collect();
         let cider_pos = position_index(&cider_indices);
 
@@ -2413,7 +2436,20 @@ impl ZtfEnrichmentWorker {
                     .assign(&bts_metadata_all.row(bpos));
             }
 
-            let scores = Self::predict_acai_btsbot(models, &metadata, &btsbot_metadata, &triplet)?;
+            let remote_btsbot: Option<Vec<_>> = chunk
+                .iter()
+                .map(|&(i, ..)| remote.btsbot.get(&i).copied())
+                .collect();
+            let scores = Self::predict_acai_btsbot(
+                models,
+                &metadata,
+                &btsbot_metadata,
+                &triplet,
+                remote_btsbot.map(|mut scores| {
+                    scores.resize(self.batch_size, 0.0);
+                    scores
+                }),
+            )?;
             for (name, got) in ACAI_BTS_NAMES.iter().zip(scores.iter().map(Vec::len)) {
                 if got != n_rows {
                     return Err(EnrichmentWorkerError::ConfigurationError(format!(
@@ -2433,11 +2469,28 @@ impl ZtfEnrichmentWorker {
                     acai_v: acai_v[batch_idx],
                     acai_o: acai_o[batch_idx],
                     acai_b: acai_b[batch_idx],
-                    btsbot: btsbot[batch_idx],
-                    applecider_fusion: derived.map(|(p, _)| p.clone()),
-                    applecider_outputs: derived.map(|(_, o)| o.clone()),
-                    fusion_embedding: cider_row
-                        .map(|(row, (_, embeddings))| embeddings[row].clone()),
+                    btsbot: remote
+                        .btsbot
+                        .get(&item_idx)
+                        .copied()
+                        .unwrap_or(btsbot[batch_idx]),
+                    applecider_fusion: remote
+                        .cider
+                        .get(&item_idx)
+                        .map(|row| row.0.clone())
+                        .or_else(|| derived.map(|(p, _)| p.clone())),
+                    applecider_outputs: remote
+                        .cider
+                        .get(&item_idx)
+                        .map(|row| row.1.clone())
+                        .or_else(|| derived.map(|(_, o)| o.clone())),
+                    fusion_embedding: remote
+                        .cider
+                        .get(&item_idx)
+                        .map(|row| row.2.clone())
+                        .or_else(|| {
+                            cider_row.map(|(row, (_, embeddings))| embeddings[row].clone())
+                        }),
                 });
             }
         }
@@ -2540,6 +2593,31 @@ mod tests {
     fn a_public_alert_makes_the_object_public() {
         assert_eq!(milvus_programid(1, &[]), Some(1));
         assert_eq!(milvus_programid(1, &[detection(2), detection(3)]), Some(1));
+    }
+
+    #[test]
+    fn remote_inference_requires_public_alert_and_public_history() {
+        let public = detection(1);
+        let private = detection(2);
+        let unknown = detection(0);
+        let jd = public.jd;
+        assert!(remote_ztf::history_is_public(1, jd, [&public].into_iter()));
+        assert!(!remote_ztf::history_is_public(2, jd, [&public].into_iter()));
+        assert!(!remote_ztf::history_is_public(
+            1,
+            jd,
+            [&public, &private].into_iter()
+        ));
+        assert!(!remote_ztf::history_is_public(
+            1,
+            jd,
+            [&unknown].into_iter()
+        ));
+        assert!(remote_ztf::history_is_public(
+            1,
+            jd - 1.0,
+            [&private].into_iter()
+        ));
     }
 
     #[test]
@@ -2979,3 +3057,6 @@ mod tests {
         );
     }
 }
+
+#[path = "replay_export.rs"]
+pub mod replay_export;

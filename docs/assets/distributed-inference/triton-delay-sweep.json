@@ -1,0 +1,1305 @@
+{
+  "setup": {
+    "gpu": "NVIDIA RTX A6000, 615.71.09, 49140 MiB",
+    "network": "Caltech to Nautilus HTTPS, 1200-byte listener MSS, no proxy or tunnel",
+    "same_pod_gpu_models_adapter_and_ingress": true,
+    "common_pod_limits": {
+      "cpu": 2,
+      "memory_gib": 4
+    },
+    "nautilus_staged_alerts": 0,
+    "distinct_alerts_per_model": 128,
+    "models": "AppleCiDEr and BTSbot, Triton 26.05 CUDA ONNX Runtime, TF32 disabled",
+    "adapter": "Same unpadded direct protocol and 16-request admission limit for all arms.",
+    "modes": {
+      "off": "No dynamic_batching stanza",
+      "0ms": 0,
+      "1ms": 1000,
+      "5ms": 5000
+    },
+    "max_model_batch_rows": 64,
+    "max_dynamic_queue_requests": 16,
+    "first_sweep_order": [
+      "off",
+      "1ms",
+      "5ms",
+      "0ms"
+    ],
+    "second_sweep_order": [
+      "5ms",
+      "0ms",
+      "1ms",
+      "off"
+    ],
+    "pacing": "Eight requests every 350 ms. Throughput uses common schedule window or full duration if longer.",
+    "latency": "HTTPS request start to validated response, pooled nearest-rank percentiles, no retries or local fallback.",
+    "throughput": "Successful alert count divided by total throughput window across repetitions.",
+    "input_sha256": {
+      "batch-000.bin": "4aca09aa0e58abcde4c891258fc04ef98ea1e8446556721e16cc28b9dacab2e9",
+      "batch-001.bin": "4d235615e7920a447b8a320d7de43b433660972b8a767b65fba2b863885b9a38",
+      "btsbot-batch-000.bin": "32ebc0e89525f345029752e0f226035c20c08b9b0a8d813ab7892f8a79650bf7",
+      "btsbot-batch-001.bin": "edf7f47edc1bb1563686360d36e06b9c33432c50204fb96413e584de86cafab7"
+    }
+  },
+  "cases": {
+    "8x1": {
+      "applecider": {
+        "off": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 1,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 64
+          },
+          "throughput_window_seconds": 7.931343944743276,
+          "successful_alerts_per_second": 64.55400289875747,
+          "throughput_by_run": [
+            64.55400289875747
+          ],
+          "successful_p50_ms": 122.7793600410223,
+          "successful_p95_ms": 128.67411226034164,
+          "successful_p99_ms": 148.5619731247425,
+          "successful_p95_by_run_ms": [
+            128.67411226034164
+          ],
+          "triton_successful_requests": 64,
+          "triton_execution_count": 64,
+          "triton_row_batch_histogram": {
+            "8": 64
+          }
+        },
+        "0ms": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 1,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 64
+          },
+          "throughput_window_seconds": 7.88481754437089,
+          "successful_alerts_per_second": 64.93492044917714,
+          "throughput_by_run": [
+            64.93492044917714
+          ],
+          "successful_p50_ms": 122.25810810923576,
+          "successful_p95_ms": 128.45134362578392,
+          "successful_p99_ms": 142.62989349663258,
+          "successful_p95_by_run_ms": [
+            128.45134362578392
+          ],
+          "triton_successful_requests": 64,
+          "triton_execution_count": 64,
+          "triton_row_batch_histogram": {
+            "8": 64
+          }
+        },
+        "1ms": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 1,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 64
+          },
+          "throughput_window_seconds": 7.930520540103316,
+          "successful_alerts_per_second": 64.56070536743479,
+          "throughput_by_run": [
+            64.56070536743479
+          ],
+          "successful_p50_ms": 123.19404818117619,
+          "successful_p95_ms": 127.43823602795601,
+          "successful_p99_ms": 133.41429084539413,
+          "successful_p95_by_run_ms": [
+            127.43823602795601
+          ],
+          "triton_successful_requests": 64,
+          "triton_execution_count": 64,
+          "triton_row_batch_histogram": {
+            "8": 64
+          }
+        },
+        "5ms": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 1,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 64
+          },
+          "throughput_window_seconds": 8.220568913966417,
+          "successful_alerts_per_second": 62.28279397185425,
+          "throughput_by_run": [
+            62.28279397185425
+          ],
+          "successful_p50_ms": 127.91241146624088,
+          "successful_p95_ms": 132.5160749256611,
+          "successful_p99_ms": 139.04976658523083,
+          "successful_p95_by_run_ms": [
+            132.5160749256611
+          ],
+          "triton_successful_requests": 64,
+          "triton_execution_count": 64,
+          "triton_row_batch_histogram": {
+            "8": 64
+          }
+        }
+      },
+      "btsbot": {
+        "off": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 1,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 64
+          },
+          "throughput_window_seconds": 6.474767981097102,
+          "successful_alerts_per_second": 79.0761926133522,
+          "throughput_by_run": [
+            79.0761926133522
+          ],
+          "successful_p50_ms": 100.50402767956257,
+          "successful_p95_ms": 104.17378507554531,
+          "successful_p99_ms": 115.43212831020355,
+          "successful_p95_by_run_ms": [
+            104.17378507554531
+          ],
+          "triton_successful_requests": 64,
+          "triton_execution_count": 64,
+          "triton_row_batch_histogram": {
+            "8": 64
+          }
+        },
+        "0ms": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 1,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 64
+          },
+          "throughput_window_seconds": 6.456478947773576,
+          "successful_alerts_per_second": 79.30018887098763,
+          "throughput_by_run": [
+            79.30018887098763
+          ],
+          "successful_p50_ms": 100.11926852166653,
+          "successful_p95_ms": 104.67340238392353,
+          "successful_p99_ms": 114.54936861991882,
+          "successful_p95_by_run_ms": [
+            104.67340238392353
+          ],
+          "triton_successful_requests": 64,
+          "triton_execution_count": 64,
+          "triton_row_batch_histogram": {
+            "8": 64
+          }
+        },
+        "1ms": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 1,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 64
+          },
+          "throughput_window_seconds": 6.544953037053347,
+          "successful_alerts_per_second": 78.22821601643018,
+          "throughput_by_run": [
+            78.22821601643018
+          ],
+          "successful_p50_ms": 101.58435255289078,
+          "successful_p95_ms": 104.43050973117352,
+          "successful_p99_ms": 117.05615185201168,
+          "successful_p95_by_run_ms": [
+            104.43050973117352
+          ],
+          "triton_successful_requests": 64,
+          "triton_execution_count": 64,
+          "triton_row_batch_histogram": {
+            "8": 64
+          }
+        },
+        "5ms": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 1,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 64
+          },
+          "throughput_window_seconds": 6.966606413945556,
+          "successful_alerts_per_second": 73.49345859055464,
+          "throughput_by_run": [
+            73.49345859055464
+          ],
+          "successful_p50_ms": 107.8077182173729,
+          "successful_p95_ms": 117.0797310769558,
+          "successful_p99_ms": 124.93322789669037,
+          "successful_p95_by_run_ms": [
+            117.0797310769558
+          ],
+          "triton_successful_requests": 64,
+          "triton_execution_count": 64,
+          "triton_row_batch_histogram": {
+            "8": 64
+          }
+        }
+      }
+    },
+    "8x4": {
+      "applecider": {
+        "off": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 4,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 96
+          },
+          "throughput_window_seconds": 3.011161422356963,
+          "successful_alerts_per_second": 255.0510890242656,
+          "throughput_by_run": [
+            255.0510890242656
+          ],
+          "successful_p50_ms": 122.1170462667942,
+          "successful_p95_ms": 132.38336890935898,
+          "successful_p99_ms": 167.25574061274529,
+          "successful_p95_by_run_ms": [
+            132.38336890935898
+          ],
+          "triton_successful_requests": 96,
+          "triton_execution_count": 96,
+          "triton_row_batch_histogram": {
+            "8": 96
+          }
+        },
+        "0ms": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 4,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 96
+          },
+          "throughput_window_seconds": 3.0223523005843163,
+          "successful_alerts_per_second": 254.10671014478402,
+          "throughput_by_run": [
+            254.10671014478402
+          ],
+          "successful_p50_ms": 121.94137088954449,
+          "successful_p95_ms": 142.63238199055195,
+          "successful_p99_ms": 155.21106123924255,
+          "successful_p95_by_run_ms": [
+            142.63238199055195
+          ],
+          "triton_successful_requests": 96,
+          "triton_execution_count": 93,
+          "triton_row_batch_histogram": {
+            "8": 91,
+            "16": 1,
+            "24": 1
+          }
+        },
+        "1ms": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 4,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 96
+          },
+          "throughput_window_seconds": 3.1130928806960583,
+          "successful_alerts_per_second": 246.69999560960173,
+          "throughput_by_run": [
+            246.69999560960173
+          ],
+          "successful_p50_ms": 124.37395565211773,
+          "successful_p95_ms": 152.29224041104317,
+          "successful_p99_ms": 157.84121677279472,
+          "successful_p95_by_run_ms": [
+            152.29224041104317
+          ],
+          "triton_successful_requests": 96,
+          "triton_execution_count": 85,
+          "triton_row_batch_histogram": {
+            "8": 78,
+            "16": 4,
+            "24": 2,
+            "32": 1
+          }
+        },
+        "5ms": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 4,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 96
+          },
+          "throughput_window_seconds": 3.4419248271733522,
+          "successful_alerts_per_second": 223.13096263369374,
+          "throughput_by_run": [
+            223.13096263369374
+          ],
+          "successful_p50_ms": 136.77599094808102,
+          "successful_p95_ms": 155.37144616246223,
+          "successful_p99_ms": 241.3046769797802,
+          "successful_p95_by_run_ms": [
+            155.37144616246223
+          ],
+          "triton_successful_requests": 96,
+          "triton_execution_count": 59,
+          "triton_row_batch_histogram": {
+            "8": 26,
+            "16": 31,
+            "32": 2
+          }
+        }
+      },
+      "btsbot": {
+        "off": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 4,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 96
+          },
+          "throughput_window_seconds": 2.4566823579370975,
+          "successful_alerts_per_second": 312.6167278072114,
+          "throughput_by_run": [
+            312.6167278072114
+          ],
+          "successful_p50_ms": 100.70238262414932,
+          "successful_p95_ms": 106.78372904658318,
+          "successful_p99_ms": 115.10034091770649,
+          "successful_p95_by_run_ms": [
+            106.78372904658318
+          ],
+          "triton_successful_requests": 96,
+          "triton_execution_count": 96,
+          "triton_row_batch_histogram": {
+            "8": 96
+          }
+        },
+        "0ms": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 4,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 96
+          },
+          "throughput_window_seconds": 2.495563969016075,
+          "successful_alerts_per_second": 307.74606843790866,
+          "throughput_by_run": [
+            307.74606843790866
+          ],
+          "successful_p50_ms": 100.42716562747955,
+          "successful_p95_ms": 122.66581691801548,
+          "successful_p99_ms": 133.207555860281,
+          "successful_p95_by_run_ms": [
+            122.66581691801548
+          ],
+          "triton_successful_requests": 96,
+          "triton_execution_count": 95,
+          "triton_row_batch_histogram": {
+            "8": 94,
+            "16": 1
+          }
+        },
+        "1ms": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 4,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 96
+          },
+          "throughput_window_seconds": 2.5495418310165405,
+          "successful_alerts_per_second": 301.2305939274536,
+          "throughput_by_run": [
+            301.2305939274536
+          ],
+          "successful_p50_ms": 101.45245119929314,
+          "successful_p95_ms": 119.57902275025845,
+          "successful_p99_ms": 137.35077157616615,
+          "successful_p95_by_run_ms": [
+            119.57902275025845
+          ],
+          "triton_successful_requests": 96,
+          "triton_execution_count": 90,
+          "triton_row_batch_histogram": {
+            "8": 85,
+            "16": 4,
+            "24": 1
+          }
+        },
+        "5ms": {
+          "runs": 1,
+          "rows_per_request": 8,
+          "clients": 4,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 96
+          },
+          "throughput_window_seconds": 2.8223843052983284,
+          "successful_alerts_per_second": 272.1103566790213,
+          "throughput_by_run": [
+            272.1103566790213
+          ],
+          "successful_p50_ms": 119.29896660149097,
+          "successful_p95_ms": 123.43782186508179,
+          "successful_p99_ms": 136.49296388030052,
+          "successful_p95_by_run_ms": [
+            123.43782186508179
+          ],
+          "triton_successful_requests": 96,
+          "triton_execution_count": 41,
+          "triton_row_batch_histogram": {
+            "8": 16,
+            "16": 2,
+            "24": 16,
+            "32": 7
+          }
+        }
+      }
+    },
+    "8x8": {
+      "applecider": {
+        "off": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 256
+          },
+          "throughput_window_seconds": 4.175870032981038,
+          "successful_alerts_per_second": 490.43671949195925,
+          "throughput_by_run": [
+            490.8100198425049,
+            490.0639865595077
+          ],
+          "successful_p50_ms": 123.19306842982769,
+          "successful_p95_ms": 149.36543069779873,
+          "successful_p99_ms": 211.0891081392765,
+          "successful_p95_by_run_ms": [
+            137.54461705684662,
+            160.92036850750446
+          ],
+          "triton_successful_requests": 256,
+          "triton_execution_count": 256,
+          "triton_row_batch_histogram": {
+            "8": 256
+          }
+        },
+        "0ms": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 256
+          },
+          "throughput_window_seconds": 4.471414474770427,
+          "successful_alerts_per_second": 458.02061328818087,
+          "throughput_by_run": [
+            457.3860030049947,
+            458.65698702613895
+          ],
+          "successful_p50_ms": 124.8803474009037,
+          "successful_p95_ms": 182.3862623423338,
+          "successful_p99_ms": 195.75921446084976,
+          "successful_p95_by_run_ms": [
+            181.80857226252556,
+            193.21849197149277
+          ],
+          "triton_successful_requests": 256,
+          "triton_execution_count": 204,
+          "triton_row_batch_histogram": {
+            "8": 182,
+            "16": 12,
+            "24": 2,
+            "32": 2,
+            "40": 2,
+            "48": 2,
+            "56": 2
+          }
+        },
+        "1ms": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 256
+          },
+          "throughput_window_seconds": 4.398561893031001,
+          "successful_alerts_per_second": 465.6067255174499,
+          "throughput_by_run": [
+            461.9624291975802,
+            469.3089767586473
+          ],
+          "successful_p50_ms": 129.77131642401218,
+          "successful_p95_ms": 183.14406648278236,
+          "successful_p99_ms": 188.41039761900902,
+          "successful_p95_by_run_ms": [
+            183.14406648278236,
+            168.8035950064659
+          ],
+          "triton_successful_requests": 256,
+          "triton_execution_count": 209,
+          "triton_row_batch_histogram": {
+            "8": 176,
+            "16": 26,
+            "24": 4,
+            "32": 1,
+            "48": 2
+          }
+        },
+        "5ms": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 256
+          },
+          "throughput_window_seconds": 4.857779026031494,
+          "successful_alerts_per_second": 421.5918404327028,
+          "throughput_by_run": [
+            421.2510235136494,
+            421.93320928026964
+          ],
+          "successful_p50_ms": 145.62305249273777,
+          "successful_p95_ms": 171.557679772377,
+          "successful_p99_ms": 188.75743634998798,
+          "successful_p95_by_run_ms": [
+            171.62971198558807,
+            161.9967743754387
+          ],
+          "triton_successful_requests": 256,
+          "triton_execution_count": 102,
+          "triton_row_batch_histogram": {
+            "8": 24,
+            "16": 28,
+            "24": 26,
+            "32": 23,
+            "48": 1
+          }
+        }
+      },
+      "btsbot": {
+        "off": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 256
+          },
+          "throughput_window_seconds": 3.327585853636265,
+          "successful_alerts_per_second": 615.4612052344255,
+          "throughput_by_run": [
+            618.7725598676268,
+            612.1851033034761
+          ],
+          "successful_p50_ms": 100.68608075380325,
+          "successful_p95_ms": 114.19504508376122,
+          "successful_p99_ms": 134.37242060899734,
+          "successful_p95_by_run_ms": [
+            112.55636624991894,
+            122.09120579063892
+          ],
+          "triton_successful_requests": 256,
+          "triton_execution_count": 256,
+          "triton_row_batch_histogram": {
+            "8": 256
+          }
+        },
+        "0ms": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 256
+          },
+          "throughput_window_seconds": 3.5203899294137955,
+          "successful_alerts_per_second": 581.7537378142162,
+          "throughput_by_run": [
+            587.9864135557972,
+            575.6518092923033
+          ],
+          "successful_p50_ms": 101.87852010130882,
+          "successful_p95_ms": 133.89239087700844,
+          "successful_p99_ms": 139.16975818574429,
+          "successful_p95_by_run_ms": [
+            133.88443924486637,
+            137.53244653344154
+          ],
+          "triton_successful_requests": 256,
+          "triton_execution_count": 218,
+          "triton_row_batch_histogram": {
+            "8": 197,
+            "16": 11,
+            "24": 6,
+            "32": 3,
+            "56": 1
+          }
+        },
+        "1ms": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 256
+          },
+          "throughput_window_seconds": 3.914748938754201,
+          "successful_alerts_per_second": 523.1497682330912,
+          "throughput_by_run": [
+            503.7262247280007,
+            544.131321044847
+          ],
+          "successful_p50_ms": 115.88109657168388,
+          "successful_p95_ms": 137.40640319883823,
+          "successful_p99_ms": 259.99546982347965,
+          "successful_p95_by_run_ms": [
+            235.06342060863972,
+            134.44596342742443
+          ],
+          "triton_successful_requests": 256,
+          "triton_execution_count": 160,
+          "triton_row_batch_histogram": {
+            "8": 97,
+            "16": 45,
+            "24": 10,
+            "32": 4,
+            "40": 1,
+            "48": 3
+          }
+        },
+        "5ms": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 256
+          },
+          "throughput_window_seconds": 3.9586328603327274,
+          "successful_alerts_per_second": 517.3503257960283,
+          "throughput_by_run": [
+            519.0274551649636,
+            515.6840001073512
+          ],
+          "successful_p50_ms": 121.48234248161316,
+          "successful_p95_ms": 136.34372875094414,
+          "successful_p99_ms": 138.3722834289074,
+          "successful_p95_by_run_ms": [
+            137.1823474764824,
+            136.21745817363262
+          ],
+          "triton_successful_requests": 256,
+          "triton_execution_count": 79,
+          "triton_row_batch_histogram": {
+            "8": 22,
+            "16": 5,
+            "24": 20,
+            "32": 11,
+            "40": 9,
+            "48": 9,
+            "56": 3
+          }
+        }
+      }
+    },
+    "16x8": {
+      "applecider": {
+        "off": {
+          "runs": 2,
+          "rows_per_request": 16,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 4.1537443716079,
+          "successful_alerts_per_second": 739.5736774265769,
+          "throughput_by_run": [
+            734.4499948962889,
+            744.7693500173523
+          ],
+          "successful_p50_ms": 162.6239325851202,
+          "successful_p95_ms": 209.3276996165514,
+          "successful_p99_ms": 287.92114555835724,
+          "successful_p95_by_run_ms": [
+            212.8521054983139,
+            209.3276996165514
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 192,
+          "triton_row_batch_histogram": {
+            "16": 192
+          }
+        },
+        "0ms": {
+          "runs": 2,
+          "rows_per_request": 16,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 4.330961650237441,
+          "successful_alerts_per_second": 709.3112911382118,
+          "throughput_by_run": [
+            709.3726616440422,
+            709.249931250251
+          ],
+          "successful_p50_ms": 164.52528350055218,
+          "successful_p95_ms": 246.25786021351814,
+          "successful_p99_ms": 298.6711785197258,
+          "successful_p95_by_run_ms": [
+            245.6842977553606,
+            246.3481593877077
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 142,
+          "triton_row_batch_histogram": {
+            "16": 105,
+            "32": 27,
+            "48": 7,
+            "64": 3
+          }
+        },
+        "1ms": {
+          "runs": 2,
+          "rows_per_request": 16,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 4.367033135145903,
+          "successful_alerts_per_second": 703.4524137855814,
+          "throughput_by_run": [
+            701.803542654733,
+            705.1090511318582
+          ],
+          "successful_p50_ms": 165.1787795126438,
+          "successful_p95_ms": 248.29640239477158,
+          "successful_p99_ms": 300.4752229899168,
+          "successful_p95_by_run_ms": [
+            249.09162148833275,
+            248.29640239477158
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 134,
+          "triton_row_batch_histogram": {
+            "16": 91,
+            "32": 32,
+            "48": 7,
+            "64": 4
+          }
+        },
+        "5ms": {
+          "runs": 2,
+          "rows_per_request": 16,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 4.580285429954529,
+          "successful_alerts_per_second": 670.7005593820596,
+          "throughput_by_run": [
+            672.1432320747354,
+            669.2640664638817
+          ],
+          "successful_p50_ms": 180.68357929587364,
+          "successful_p95_ms": 234.7848955541849,
+          "successful_p99_ms": 270.3908011317253,
+          "successful_p95_by_run_ms": [
+            253.2067559659481,
+            234.7848955541849
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 74,
+          "triton_row_batch_histogram": {
+            "16": 3,
+            "32": 27,
+            "48": 41,
+            "64": 3
+          }
+        }
+      },
+      "btsbot": {
+        "off": {
+          "runs": 2,
+          "rows_per_request": 16,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 2.9070295095443726,
+          "successful_alerts_per_second": 1056.7488186528535,
+          "throughput_by_run": [
+            1050.6593952491792,
+            1062.9092398420064
+          ],
+          "successful_p50_ms": 115.47065153717995,
+          "successful_p95_ms": 140.63027873635292,
+          "successful_p99_ms": 152.41081453859806,
+          "successful_p95_by_run_ms": [
+            140.63027873635292,
+            143.5689590871334
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 192,
+          "triton_row_batch_histogram": {
+            "16": 192
+          }
+        },
+        "0ms": {
+          "runs": 2,
+          "rows_per_request": 16,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 3.0197565611451864,
+          "successful_alerts_per_second": 1017.3005465165712,
+          "throughput_by_run": [
+            1026.3147669154696,
+            1008.4432929763151
+          ],
+          "successful_p50_ms": 116.12307466566563,
+          "successful_p95_ms": 150.0205509364605,
+          "successful_p99_ms": 167.1549528837204,
+          "successful_p95_by_run_ms": [
+            149.1359155625105,
+            152.6883840560913
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 160,
+          "triton_row_batch_histogram": {
+            "16": 144,
+            "32": 4,
+            "48": 8,
+            "64": 4
+          }
+        },
+        "1ms": {
+          "runs": 2,
+          "rows_per_request": 16,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 2.981705291196704,
+          "successful_alerts_per_second": 1030.282908599279,
+          "throughput_by_run": [
+            1033.8615243649765,
+            1026.7289814692012
+          ],
+          "successful_p50_ms": 115.5413519591093,
+          "successful_p95_ms": 150.7868617773056,
+          "successful_p99_ms": 164.7473555058241,
+          "successful_p95_by_run_ms": [
+            150.04469454288483,
+            151.23099088668823
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 174,
+          "triton_row_batch_histogram": {
+            "16": 164,
+            "32": 5,
+            "48": 2,
+            "64": 3
+          }
+        },
+        "5ms": {
+          "runs": 2,
+          "rows_per_request": 16,
+          "clients": 8,
+          "burst_seconds": null,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 3.3183912653476,
+          "successful_alerts_per_second": 925.7497848669781,
+          "throughput_by_run": [
+            915.3371418488892,
+            936.4020570138225
+          ],
+          "successful_p50_ms": 135.00044122338295,
+          "successful_p95_ms": 151.90568193793297,
+          "successful_p99_ms": 170.21064460277557,
+          "successful_p95_by_run_ms": [
+            154.56893853843212,
+            147.22765423357487
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 81,
+          "triton_row_batch_histogram": {
+            "16": 29,
+            "32": 13,
+            "48": 19,
+            "64": 20
+          }
+        }
+      }
+    },
+    "paced8x8": {
+      "applecider": {
+        "off": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": 0.35,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 8.399999999999999,
+          "successful_alerts_per_second": 182.8571428571429,
+          "throughput_by_run": [
+            182.8571428571429,
+            182.8571428571429
+          ],
+          "successful_p50_ms": 169.60359923541546,
+          "successful_p95_ms": 210.42832732200623,
+          "successful_p99_ms": 217.11646765470505,
+          "successful_p95_by_run_ms": [
+            211.5867119282484,
+            209.12321284413338
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 192,
+          "triton_row_batch_histogram": {
+            "8": 192
+          }
+        },
+        "0ms": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": 0.35,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 8.399999999999999,
+          "successful_alerts_per_second": 182.8571428571429,
+          "throughput_by_run": [
+            182.8571428571429,
+            182.8571428571429
+          ],
+          "successful_p50_ms": 191.33039563894272,
+          "successful_p95_ms": 194.51799616217613,
+          "successful_p99_ms": 197.4030863493681,
+          "successful_p95_by_run_ms": [
+            193.87645088136196,
+            196.02796994149685
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 48,
+          "triton_row_batch_histogram": {
+            "8": 24,
+            "56": 24
+          }
+        },
+        "1ms": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": 0.35,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 8.399999999999999,
+          "successful_alerts_per_second": 182.8571428571429,
+          "throughput_by_run": [
+            182.8571428571429,
+            182.8571428571429
+          ],
+          "successful_p50_ms": 185.4044608771801,
+          "successful_p95_ms": 193.0712964385748,
+          "successful_p99_ms": 194.75687481462955,
+          "successful_p95_by_run_ms": [
+            192.28189624845982,
+            193.4572570025921
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 48,
+          "triton_row_batch_histogram": {
+            "8": 9,
+            "16": 11,
+            "24": 3,
+            "32": 2,
+            "40": 3,
+            "48": 11,
+            "56": 9
+          }
+        },
+        "5ms": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": 0.35,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 8.399999999999999,
+          "successful_alerts_per_second": 182.8571428571429,
+          "throughput_by_run": [
+            182.8571428571429,
+            182.8571428571429
+          ],
+          "successful_p50_ms": 184.2911746352911,
+          "successful_p95_ms": 190.2371384203434,
+          "successful_p99_ms": 192.99832545220852,
+          "successful_p95_by_run_ms": [
+            191.7834710329771,
+            187.89912946522236
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 39,
+          "triton_row_batch_histogram": {
+            "8": 1,
+            "16": 3,
+            "24": 6,
+            "32": 10,
+            "40": 6,
+            "48": 3,
+            "56": 1,
+            "64": 9
+          }
+        }
+      },
+      "btsbot": {
+        "off": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": 0.35,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 8.399999999999999,
+          "successful_alerts_per_second": 182.8571428571429,
+          "throughput_by_run": [
+            182.8571428571429,
+            182.8571428571429
+          ],
+          "successful_p50_ms": 113.82054537534714,
+          "successful_p95_ms": 127.05065496265888,
+          "successful_p99_ms": 136.83000952005386,
+          "successful_p95_by_run_ms": [
+            127.16868706047535,
+            123.57760593295097
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 192,
+          "triton_row_batch_histogram": {
+            "8": 192
+          }
+        },
+        "0ms": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": 0.35,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 8.399999999999999,
+          "successful_alerts_per_second": 182.8571428571429,
+          "throughput_by_run": [
+            182.8571428571429,
+            182.8571428571429
+          ],
+          "successful_p50_ms": 132.68296420574188,
+          "successful_p95_ms": 135.6868389993906,
+          "successful_p99_ms": 145.84768004715443,
+          "successful_p95_by_run_ms": [
+            135.3756282478571,
+            139.1364224255085
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 51,
+          "triton_row_batch_histogram": {
+            "8": 26,
+            "24": 1,
+            "32": 1,
+            "40": 1,
+            "56": 22
+          }
+        },
+        "1ms": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": 0.35,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 8.399999999999999,
+          "successful_alerts_per_second": 182.8571428571429,
+          "throughput_by_run": [
+            182.8571428571429,
+            182.8571428571429
+          ],
+          "successful_p50_ms": 133.32044146955013,
+          "successful_p95_ms": 137.45886646211147,
+          "successful_p99_ms": 139.24730382859707,
+          "successful_p95_by_run_ms": [
+            137.38530687987804,
+            137.8219649195671
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 48,
+          "triton_row_batch_histogram": {
+            "8": 9,
+            "16": 8,
+            "24": 5,
+            "32": 4,
+            "40": 5,
+            "48": 8,
+            "56": 9
+          }
+        },
+        "5ms": {
+          "runs": 2,
+          "rows_per_request": 8,
+          "clients": 8,
+          "burst_seconds": 0.35,
+          "status_counts": {
+            "200": 192
+          },
+          "throughput_window_seconds": 8.399999999999999,
+          "successful_alerts_per_second": 182.8571428571429,
+          "throughput_by_run": [
+            182.8571428571429,
+            182.8571428571429
+          ],
+          "successful_p50_ms": 121.59327417612076,
+          "successful_p95_ms": 135.923620313406,
+          "successful_p99_ms": 141.08780026435852,
+          "successful_p95_by_run_ms": [
+            136.53213530778885,
+            135.8710490167141
+          ],
+          "triton_successful_requests": 192,
+          "triton_execution_count": 32,
+          "triton_row_batch_histogram": {
+            "8": 4,
+            "16": 1,
+            "24": 3,
+            "32": 1,
+            "40": 2,
+            "48": 1,
+            "56": 3,
+            "64": 17
+          }
+        }
+      }
+    }
+  },
+  "sampled_numeric_parity_vs_off": {
+    "applecider": {
+      "off": {
+        "sampled_rows": 768,
+        "allclose": true,
+        "max_abs_delta_by_tensor": [
+          1.1920928955078125e-07,
+          3.814697265625e-06,
+          8.940696716308594e-08
+        ],
+        "calibration": {
+          "alerts": 768,
+          "decision_agreement": 768,
+          "max_calibrated_probability_delta": 8.940696716308594e-08
+        }
+      },
+      "0ms": {
+        "sampled_rows": 768,
+        "allclose": true,
+        "max_abs_delta_by_tensor": [
+          2.086162567138672e-07,
+          1.52587890625e-05,
+          1.1920928955078125e-07
+        ],
+        "calibration": {
+          "alerts": 768,
+          "decision_agreement": 768,
+          "max_calibrated_probability_delta": 2.384185791015625e-07
+        }
+      },
+      "1ms": {
+        "sampled_rows": 768,
+        "allclose": true,
+        "max_abs_delta_by_tensor": [
+          2.086162567138672e-07,
+          1.52587890625e-05,
+          1.1920928955078125e-07
+        ],
+        "calibration": {
+          "alerts": 768,
+          "decision_agreement": 768,
+          "max_calibrated_probability_delta": 2.384185791015625e-07
+        }
+      },
+      "5ms": {
+        "sampled_rows": 768,
+        "allclose": true,
+        "max_abs_delta_by_tensor": [
+          2.086162567138672e-07,
+          1.52587890625e-05,
+          1.1920928955078125e-07
+        ],
+        "calibration": {
+          "alerts": 768,
+          "decision_agreement": 768,
+          "max_calibrated_probability_delta": 2.384185791015625e-07
+        }
+      }
+    },
+    "btsbot": {
+      "off": {
+        "sampled_rows": 768,
+        "allclose": true,
+        "max_abs_delta_by_tensor": [
+          0.0
+        ]
+      },
+      "0ms": {
+        "sampled_rows": 768,
+        "allclose": true,
+        "max_abs_delta_by_tensor": [
+          1.9073486328125e-06
+        ]
+      },
+      "1ms": {
+        "sampled_rows": 768,
+        "allclose": true,
+        "max_abs_delta_by_tensor": [
+          1.9073486328125e-06
+        ]
+      },
+      "5ms": {
+        "sampled_rows": 768,
+        "allclose": true,
+        "max_abs_delta_by_tensor": [
+          1.9073486328125e-06
+        ]
+      }
+    }
+  }
+}

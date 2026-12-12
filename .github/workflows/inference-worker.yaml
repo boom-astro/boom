@@ -1,0 +1,118 @@
+name: Build ZTF inference worker
+
+on:
+  push:
+    paths:
+      - '.github/workflows/inference-worker.yaml'
+      - 'experiments/distributed-inference/**'
+      - 'data/models/cider_fusion_plus_embedding.onnx'
+      - 'data/models/btsbot-v2.0.0.onnx'
+  pull_request:
+    paths:
+      - '.github/workflows/inference-worker.yaml'
+      - 'experiments/distributed-inference/**'
+      - 'data/models/cider_fusion_plus_embedding.onnx'
+      - 'data/models/btsbot-v2.0.0.onnx'
+  workflow_dispatch:
+
+env:
+  IMAGE_NAME: ghcr.io/boom-astro/boom-inference-worker
+  WORKER_DIR: experiments/distributed-inference
+
+jobs:
+  build:
+    # In-repository PRs get the push check for their head commit.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch model weights
+        run: |
+          git lfs pull --include='data/models/cider_fusion_plus_embedding.onnx,data/models/btsbot-v2.0.0.onnx' --exclude=''
+
+      - uses: docker/setup-buildx-action@v3
+      - name: Build worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ env.WORKER_DIR }}/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Check both bundled models load
+        run: |
+          worker=$(docker run --detach --network none \
+            --env APPLECIDER_REPLAY_TOKEN=ci-smoke-token-unused-outside-this-container \
+            "$IMAGE_NAME:sha-$GITHUB_SHA" --cpu --batch-size 1)
+          trap 'docker logs "$worker"; docker rm -f "$worker" >/dev/null' EXIT
+          for _ in {1..45}; do
+            if docker exec "$worker" python -c \
+              'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/readyz", timeout=2).close()' 2>/dev/null; then
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$worker")" != true ]; then
+              break
+            fi
+            sleep 2
+          done
+          exit 1
+
+      - name: Check protocol and Triton model packaging
+        run: |
+          image="$IMAGE_NAME:sha-$GITHUB_SHA"
+          docker run --rm --network none --entrypoint /bin/sh \
+            --mount "type=bind,source=$PWD/$WORKER_DIR/test_protocol.py,target=/app/test_protocol.py,readonly" \
+            --mount "type=bind,source=$PWD/$WORKER_DIR/provider_registry.py,target=/app/provider_registry.py,readonly" \
+            "$image" -ec '
+              python -B -m unittest test_protocol
+              python -B /app/triton_model_config.py --repository /tmp/models
+              cmp /app/models/cider_fusion_plus_embedding.onnx /tmp/models/applecider/1/model.onnx
+              cmp /app/models/btsbot-v2.0.0.onnx /tmp/models/btsbot/1/model.onnx
+            '
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request' && github.repository == 'boom-astro/boom'
+        uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish worker and render digest-pinned manifests
+        id: publish
+        if: github.event_name != 'pull_request' && github.repository == 'boom-astro/boom'
+        run: |
+          tag="$IMAGE_NAME:sha-$GITHUB_SHA"
+          docker push "$tag"
+          digest=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          image="$IMAGE_NAME@$digest"
+          for manifest in nautilus.yaml nautilus-triton.yaml; do
+            sed "s|$IMAGE_NAME:replace-with-digest|$image|" "$WORKER_DIR/$manifest" > "$manifest"
+          done
+          printf 'Published %s\n' "$image" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Nautilus manifest
+        if: steps.publish.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nautilus-worker-manifest
+          path: nautilus.yaml
+          if-no-files-found: error
+
+      - name: Upload optional Triton manifest
+        if: steps.publish.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nautilus-triton-manifest
+          path: nautilus-triton.yaml
+          if-no-files-found: error

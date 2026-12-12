@@ -1,0 +1,524 @@
+{
+  "setup": {
+    "pr_head": "6685f82d94baff13f7ab6fdc4568ce1b804381a1",
+    "caltech_gpu": "NVIDIA L40S; isolated loopback worker for local baseline and fallback",
+    "nautilus_gpu": "NVIDIA GeForce RTX 2080 Ti, 615.71.10, 11264 MiB",
+    "comparison": "Same pod, GPU, host, ingress and resource limits. BOOM before and after Triton.",
+    "triton_image": "nvcr.io/nvidia/tritonserver@sha256:f319b4364ab48ab44c846654c4aca8ed1e1c6c1687a7c510d1c58b524ca84cdc",
+    "triton_release": "26.05-py3 (server 2.69.0)",
+    "triton_transport": "BOOM HTTPS v1 adapter to Triton loopback HTTP V2 binary tensors",
+    "worker_image": "ghcr.io/boom-astro/boom-inference-worker@sha256:efe204b1bf89cdc45ad9aea57c3188bb65acf66558a16d5b785b50ce78d3f9ce",
+    "model_backend": "ONNX Runtime 1.24.4 CUDA for both; backend CUDA/cuDNN libraries differ; TF32 disabled",
+    "source": "March 11, 2025 public ZTF archive with BOOM's public-input history gate",
+    "distinct_alerts_per_model": 128,
+    "batch_size": 64,
+    "nautilus_staged_alerts": 0,
+    "direct_https_without_tunnel": true,
+    "mss_bytes": 1200,
+    "cold_image_pulls_from_pod_events": {
+      "boom_worker": {
+        "bytes": 2137229704,
+        "seconds": 96.202
+      },
+      "triton": {
+        "bytes": 8060195899,
+        "seconds": 160.447
+      }
+    },
+    "router_deadline_ms": 1500,
+    "latency_scope": "Caltech request through response and validation with prebuilt tensors, sequential",
+    "outage_injection": "Stopped the test Triton process, observed HTTP 503 from Caltech, replayed, then restarted Triton.",
+    "batch_sha256": {
+      "batch-000.bin": "4aca09aa0e58abcde4c891258fc04ef98ea1e8446556721e16cc28b9dacab2e9",
+      "batch-001.bin": "4d235615e7920a447b8a320d7de43b433660972b8a767b65fba2b863885b9a38",
+      "btsbot-batch-000.bin": "32ebc0e89525f345029752e0f226035c20c08b9b0a8d813ab7892f8a79650bf7",
+      "btsbot-batch-001.bin": "edf7f47edc1bb1563686360d36e06b9c33432c50204fb96413e584de86cafab7"
+    }
+  },
+  "versus_caltech_gpu": {
+    "baseline": {
+      "applecider": {
+        "predictions": 640,
+        "routes": {
+          "local": 10
+        },
+        "failures": {},
+        "latency": {
+          "count": 10,
+          "median_ms": 57.9145285,
+          "p95_nearest_rank_ms": 58.871442,
+          "max_ms": 58.871442
+        },
+        "outputs": {
+          "probs": {
+            "max_absolute_delta": 0.0,
+            "allclose": true,
+            "exact": true
+          },
+          "alpha": {
+            "max_absolute_delta": 0.0,
+            "allclose": true,
+            "exact": true
+          },
+          "fusion_embedding": {
+            "max_absolute_delta": 0.0,
+            "allclose": true,
+            "exact": true
+          }
+        },
+        "local_ms": {
+          "count": 10,
+          "median_ms": 57.168898999999996,
+          "p95_nearest_rank_ms": 58.118536999999996,
+          "max_ms": 58.118536999999996
+        },
+        "calibration": {
+          "alerts": 640,
+          "decision_agreement": 640,
+          "max_calibrated_probability_delta": 0.0,
+          "pass": true
+        }
+      },
+      "btsbot": {
+        "predictions": 640,
+        "routes": {
+          "local": 10
+        },
+        "failures": {},
+        "latency": {
+          "count": 10,
+          "median_ms": 5.6533155,
+          "p95_nearest_rank_ms": 6.65337,
+          "max_ms": 6.65337
+        },
+        "outputs": {
+          "logits": {
+            "max_absolute_delta": 0.0,
+            "allclose": true,
+            "exact": true
+          }
+        },
+        "local_ms": {
+          "count": 10,
+          "median_ms": 5.6400005,
+          "p95_nearest_rank_ms": 6.64229,
+          "max_ms": 6.64229
+        }
+      }
+    },
+    "boom_worker": {
+      "applecider": {
+        "predictions": 640,
+        "routes": {
+          "remote": 10
+        },
+        "failures": {},
+        "latency": {
+          "count": 10,
+          "median_ms": 291.1584635,
+          "p95_nearest_rank_ms": 349.264585,
+          "max_ms": 349.264585
+        },
+        "outputs": {
+          "probs": {
+            "max_absolute_delta": 1.7881393432617188e-07,
+            "allclose": true,
+            "exact": false
+          },
+          "alpha": {
+            "max_absolute_delta": 1.1444091796875e-05,
+            "allclose": true,
+            "exact": false
+          },
+          "fusion_embedding": {
+            "max_absolute_delta": 1.1920928955078125e-07,
+            "allclose": true,
+            "exact": false
+          }
+        },
+        "remote_ms": {
+          "count": 10,
+          "median_ms": 290.35633200000007,
+          "p95_nearest_rank_ms": 348.464269,
+          "max_ms": 348.464269
+        },
+        "calibration": {
+          "alerts": 640,
+          "decision_agreement": 640,
+          "max_calibrated_probability_delta": 2.384185791015625e-07,
+          "pass": true
+        }
+      },
+      "btsbot": {
+        "predictions": 640,
+        "routes": {
+          "remote": 10
+        },
+        "failures": {},
+        "latency": {
+          "count": 10,
+          "median_ms": 160.5513695,
+          "p95_nearest_rank_ms": 166.71197099999998,
+          "max_ms": 166.71197099999998
+        },
+        "outputs": {
+          "logits": {
+            "max_absolute_delta": 8.58306884765625e-06,
+            "allclose": true,
+            "exact": false
+          }
+        },
+        "remote_ms": {
+          "count": 10,
+          "median_ms": 160.53231399999999,
+          "p95_nearest_rank_ms": 166.68567000000002,
+          "max_ms": 166.68567000000002
+        }
+      }
+    },
+    "triton": {
+      "applecider": {
+        "predictions": 640,
+        "routes": {
+          "remote": 10
+        },
+        "failures": {},
+        "latency": {
+          "count": 10,
+          "median_ms": 310.764767,
+          "p95_nearest_rank_ms": 361.938826,
+          "max_ms": 361.938826
+        },
+        "outputs": {
+          "probs": {
+            "max_absolute_delta": 1.7881393432617188e-07,
+            "allclose": true,
+            "exact": false
+          },
+          "alpha": {
+            "max_absolute_delta": 9.5367431640625e-06,
+            "allclose": true,
+            "exact": false
+          },
+          "fusion_embedding": {
+            "max_absolute_delta": 1.341104507446289e-07,
+            "allclose": true,
+            "exact": false
+          }
+        },
+        "remote_ms": {
+          "count": 10,
+          "median_ms": 309.44138499999997,
+          "p95_nearest_rank_ms": 360.589088,
+          "max_ms": 360.589088
+        },
+        "calibration": {
+          "alerts": 640,
+          "decision_agreement": 640,
+          "max_calibrated_probability_delta": 2.086162567138672e-07,
+          "pass": true
+        }
+      },
+      "btsbot": {
+        "predictions": 640,
+        "routes": {
+          "remote": 10
+        },
+        "failures": {},
+        "latency": {
+          "count": 10,
+          "median_ms": 166.2922375,
+          "p95_nearest_rank_ms": 170.738733,
+          "max_ms": 170.738733
+        },
+        "outputs": {
+          "logits": {
+            "max_absolute_delta": 9.5367431640625e-06,
+            "allclose": true,
+            "exact": false
+          }
+        },
+        "remote_ms": {
+          "count": 10,
+          "median_ms": 166.260102,
+          "p95_nearest_rank_ms": 170.708002,
+          "max_ms": 170.708002
+        }
+      }
+    },
+    "outage": {
+      "applecider": {
+        "predictions": 256,
+        "routes": {
+          "fallback": 4
+        },
+        "failures": {
+          "remote inference unavailable": 4
+        },
+        "latency": {
+          "count": 4,
+          "median_ms": 68.02742699999999,
+          "p95_nearest_rank_ms": 117.77890000000001,
+          "max_ms": 117.77890000000001
+        },
+        "outputs": {
+          "probs": {
+            "max_absolute_delta": 0.0,
+            "allclose": true,
+            "exact": true
+          },
+          "alpha": {
+            "max_absolute_delta": 0.0,
+            "allclose": true,
+            "exact": true
+          },
+          "fusion_embedding": {
+            "max_absolute_delta": 0.0,
+            "allclose": true,
+            "exact": true
+          }
+        },
+        "remote_ms": {
+          "count": 4,
+          "median_ms": 5.7449675,
+          "p95_nearest_rank_ms": 53.462124,
+          "max_ms": 53.462124
+        },
+        "local_ms": {
+          "count": 4,
+          "median_ms": 61.478818,
+          "p95_nearest_rank_ms": 62.970209,
+          "max_ms": 62.970209
+        },
+        "calibration": {
+          "alerts": 256,
+          "decision_agreement": 256,
+          "max_calibrated_probability_delta": 0.0,
+          "pass": true
+        }
+      },
+      "btsbot": {
+        "predictions": 256,
+        "routes": {
+          "fallback": 4
+        },
+        "failures": {
+          "remote inference unavailable": 4
+        },
+        "latency": {
+          "count": 4,
+          "median_ms": 11.936884,
+          "p95_nearest_rank_ms": 17.248283,
+          "max_ms": 17.248283
+        },
+        "outputs": {
+          "logits": {
+            "max_absolute_delta": 0.0,
+            "allclose": true,
+            "exact": true
+          }
+        },
+        "remote_ms": {
+          "count": 4,
+          "median_ms": 4.724437,
+          "p95_nearest_rank_ms": 5.214517,
+          "max_ms": 5.214517
+        },
+        "local_ms": {
+          "count": 4,
+          "median_ms": 7.185322,
+          "p95_nearest_rank_ms": 12.004705,
+          "max_ms": 12.004705
+        }
+      }
+    },
+    "recovery": {
+      "applecider": {
+        "predictions": 128,
+        "routes": {
+          "remote": 2
+        },
+        "failures": {},
+        "latency": {
+          "count": 2,
+          "median_ms": 703.156113,
+          "p95_nearest_rank_ms": 1045.879281,
+          "max_ms": 1045.879281
+        },
+        "outputs": {
+          "probs": {
+            "max_absolute_delta": 1.7881393432617188e-07,
+            "allclose": true,
+            "exact": false
+          },
+          "alpha": {
+            "max_absolute_delta": 9.5367431640625e-06,
+            "allclose": true,
+            "exact": false
+          },
+          "fusion_embedding": {
+            "max_absolute_delta": 1.341104507446289e-07,
+            "allclose": true,
+            "exact": false
+          }
+        },
+        "remote_ms": {
+          "count": 2,
+          "median_ms": 702.365762,
+          "p95_nearest_rank_ms": 1045.096295,
+          "max_ms": 1045.096295
+        },
+        "calibration": {
+          "alerts": 128,
+          "decision_agreement": 128,
+          "max_calibrated_probability_delta": 2.086162567138672e-07,
+          "pass": true
+        }
+      },
+      "btsbot": {
+        "predictions": 128,
+        "routes": {
+          "remote": 2
+        },
+        "failures": {},
+        "latency": {
+          "count": 2,
+          "median_ms": 191.147671,
+          "p95_nearest_rank_ms": 203.754369,
+          "max_ms": 203.754369
+        },
+        "outputs": {
+          "logits": {
+            "max_absolute_delta": 9.5367431640625e-06,
+            "allclose": true,
+            "exact": false
+          }
+        },
+        "remote_ms": {
+          "count": 2,
+          "median_ms": 191.1183555,
+          "p95_nearest_rank_ms": 203.723569,
+          "max_ms": 203.723569
+        }
+      }
+    }
+  },
+  "triton_versus_boom_worker": {
+    "applecider": {
+      "predictions": 640,
+      "routes": {
+        "remote": 10
+      },
+      "failures": {},
+      "latency": {
+        "count": 10,
+        "median_ms": 310.764767,
+        "p95_nearest_rank_ms": 361.938826,
+        "max_ms": 361.938826
+      },
+      "outputs": {
+        "probs": {
+          "max_absolute_delta": 1.4156103134155273e-07,
+          "allclose": true,
+          "exact": false
+        },
+        "alpha": {
+          "max_absolute_delta": 3.814697265625e-06,
+          "allclose": true,
+          "exact": false
+        },
+        "fusion_embedding": {
+          "max_absolute_delta": 5.960464477539063e-08,
+          "allclose": true,
+          "exact": false
+        }
+      },
+      "remote_ms": {
+        "count": 10,
+        "median_ms": 309.44138499999997,
+        "p95_nearest_rank_ms": 360.589088,
+        "max_ms": 360.589088
+      },
+      "calibration": {
+        "alerts": 640,
+        "decision_agreement": 640,
+        "max_calibrated_probability_delta": 1.862645149230957e-07,
+        "pass": true
+      }
+    },
+    "btsbot": {
+      "predictions": 640,
+      "routes": {
+        "remote": 10
+      },
+      "failures": {},
+      "latency": {
+        "count": 10,
+        "median_ms": 166.2922375,
+        "p95_nearest_rank_ms": 170.738733,
+        "max_ms": 170.738733
+      },
+      "outputs": {
+        "logits": {
+          "max_absolute_delta": 2.86102294921875e-06,
+          "allclose": true,
+          "exact": false
+        }
+      },
+      "remote_ms": {
+        "count": 10,
+        "median_ms": 166.260102,
+        "p95_nearest_rank_ms": 170.708002,
+        "max_ms": 170.708002
+      }
+    }
+  },
+  "triton_internal": {
+    "applecider": {
+      "executions": 10,
+      "predictions": 640,
+      "mean_queue_ms": 0.0840479,
+      "mean_compute_input_ms": 0.8958835,
+      "mean_compute_infer_ms": 100.8588117,
+      "mean_compute_output_ms": 0.0747458
+    },
+    "btsbot": {
+      "executions": 10,
+      "predictions": 640,
+      "mean_queue_ms": 0.0846418,
+      "mean_compute_input_ms": 0.7256351999999999,
+      "mean_compute_infer_ms": 3.2072752999999996,
+      "mean_compute_output_ms": 0.0252303
+    }
+  },
+  "boom_worker_timing_before_and_after_triton": {
+    "boom-before": {
+      "applecider": {
+        "count": 6,
+        "median_ms": 290.29527099999996,
+        "p95_nearest_rank_ms": 349.264585,
+        "max_ms": 349.264585
+      },
+      "btsbot": {
+        "count": 6,
+        "median_ms": 162.6432765,
+        "p95_nearest_rank_ms": 166.71197099999998,
+        "max_ms": 166.71197099999998
+      }
+    },
+    "boom-after": {
+      "applecider": {
+        "count": 4,
+        "median_ms": 301.546329,
+        "p95_nearest_rank_ms": 334.94912300000004,
+        "max_ms": 334.94912300000004
+      },
+      "btsbot": {
+        "count": 4,
+        "median_ms": 158.1195065,
+        "p95_nearest_rank_ms": 161.140637,
+        "max_ms": 161.140637
+      }
+    }
+  }
+}

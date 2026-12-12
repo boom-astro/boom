@@ -6,6 +6,7 @@ mod decam;
 mod known;
 mod lsst;
 pub mod models;
+mod remote_inference;
 mod roman;
 mod spectra;
 pub mod version;
@@ -40,3 +41,5 @@ pub use ztf::{
     ZtfAlertProperties, ZtfEnrichmentWorker, ZtfForcedPhotometry, ZtfMatch, ZtfPhotometry,
     ZtfSsoAssociation, ZtfSubsetWorker, ZtfSurveyMatches,
 };
+
+pub use ztf::replay_export;

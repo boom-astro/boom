@@ -1,0 +1,12 @@
+**
+!experiments/
+!experiments/distributed-inference/
+!experiments/distributed-inference/applecider_wire.py
+!experiments/distributed-inference/applecider_worker.py
+!experiments/distributed-inference/inference_queue.py
+!experiments/distributed-inference/triton_adapter.py
+!experiments/distributed-inference/triton_model_config.py
+!data/
+!data/models/
+!data/models/cider_fusion_plus_embedding.onnx
+!data/models/btsbot-v2.0.0.onnx
