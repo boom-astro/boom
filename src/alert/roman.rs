@@ -997,6 +997,7 @@ impl AlertWorker for RomanAlertWorker {
             .prv_dia_sources
             .unwrap_or_default()
             .into_iter()
+            .filter(|dia_source| dia_source.psf_flux.is_some() && dia_source.psf_flux_err.is_some())
             .map(RomanCandidate::try_from)
             .collect::<Result<Vec<_>, _>>()?;
         prv_candidates.push(candidate.clone());
