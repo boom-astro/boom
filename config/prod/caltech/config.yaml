@@ -503,31 +503,10 @@ gcn:
     - gcn.notices.icecube.lvk_nu_track_search
     - gcn.notices.chime.frb
     - gcn.notices.dsa110.frb
-# Off until each is ingested on this deployment, see docs/catalogs.md.
+# Off on this deployment: not ingested yet (see docs/catalogs.md), or Gaia_DR3, replaced by Gaia_DR4.
 crossmatch:
   ztf:
-    Gaia_DR3:
-      radius: 2.0 # 2 arcseconds
-      use_distance: false
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        parallax: 1
-        parallax_error: 1
-        pm: 1
-        pmra: 1
-        pmra_error: 1
-        pmdec: 1
-        pmdec_error: 1
-        phot_g_mean_mag: 1
-        phot_bp_mean_mag: 1
-        phot_rp_mean_mag: 1
-        phot_g_n_obs: 1
-        phot_bp_n_obs: 1
-        phot_rp_n_obs: 1
-        ruwe: 1
-        phot_bp_rp_excess_factor: 1
+    Gaia_DR3: null
     Gaia_DR4:
       radius: 2.0 # 2 arcseconds
       use_distance: false
@@ -920,28 +899,7 @@ crossmatch:
         score: 1
         mag_white: 1
       max_results: 3 # 3 nearest neighbors
-    Gaia_DR3:
-      radius: 2.0
-      use_distance: false
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        parallax: 1
-        parallax_error: 1
-        pm: 1
-        pmra: 1
-        pmra_error: 1
-        pmdec: 1
-        pmdec_error: 1
-        phot_g_mean_mag: 1
-        phot_bp_mean_mag: 1
-        phot_rp_mean_mag: 1
-        phot_g_n_obs: 1
-        phot_bp_n_obs: 1
-        phot_rp_n_obs: 1
-        ruwe: 1
-        phot_bp_rp_excess_factor: 1
+    Gaia_DR3: null
     Gaia_DR4:
       radius: 2.0
       use_distance: false
@@ -1334,28 +1292,7 @@ crossmatch:
         score: 1
         mag_white: 1
       max_results: 3 # 3 nearest neighbors
-    Gaia_DR3:
-      radius: 2.0
-      use_distance: false
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        parallax: 1
-        parallax_error: 1
-        pm: 1
-        pmra: 1
-        pmra_error: 1
-        pmdec: 1
-        pmdec_error: 1
-        phot_g_mean_mag: 1
-        phot_bp_mean_mag: 1
-        phot_rp_mean_mag: 1
-        phot_g_n_obs: 1
-        phot_bp_n_obs: 1
-        phot_rp_n_obs: 1
-        ruwe: 1
-        phot_bp_rp_excess_factor: 1
+    Gaia_DR3: null
     Gaia_DR4:
       radius: 2.0
       use_distance: false
@@ -1749,28 +1686,7 @@ crossmatch:
         score: 1
         mag_white: 1
       max_results: 3 # 3 nearest neighbors
-    Gaia_DR3:
-      radius: 2.0
-      use_distance: false
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        parallax: 1
-        parallax_error: 1
-        pm: 1
-        pmra: 1
-        pmra_error: 1
-        pmdec: 1
-        pmdec_error: 1
-        phot_g_mean_mag: 1
-        phot_bp_mean_mag: 1
-        phot_rp_mean_mag: 1
-        phot_g_n_obs: 1
-        phot_bp_n_obs: 1
-        phot_rp_n_obs: 1
-        ruwe: 1
-        phot_bp_rp_excess_factor: 1
+    Gaia_DR3: null
     Gaia_DR4:
       radius: 2.0
       use_distance: false
@@ -2145,28 +2061,7 @@ crossmatch:
         uncmaja: 1
         n_ref: 1
   winter:
-    Gaia_DR3:
-      radius: 2.0 # 2 arcseconds
-      use_distance: false
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        parallax: 1
-        parallax_error: 1
-        pm: 1
-        pmra: 1
-        pmra_error: 1
-        pmdec: 1
-        pmdec_error: 1
-        phot_g_mean_mag: 1
-        phot_bp_mean_mag: 1
-        phot_rp_mean_mag: 1
-        phot_g_n_obs: 1
-        phot_bp_n_obs: 1
-        phot_rp_n_obs: 1
-        ruwe: 1
-        phot_bp_rp_excess_factor: 1
+    Gaia_DR3: null
     Gaia_DR4:
       radius: 2.0 # 2 arcseconds
       use_distance: false
@@ -2573,28 +2468,7 @@ crossmatch:
         score: 1
         mag_white: 1
       max_results: 3 # 3 nearest neighbors
-    Gaia_DR3:
-      radius: 3.0
-      use_distance: false
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        parallax: 1
-        parallax_error: 1
-        pm: 1
-        pmra: 1
-        pmra_error: 1
-        pmdec: 1
-        pmdec_error: 1
-        phot_g_mean_mag: 1
-        phot_bp_mean_mag: 1
-        phot_rp_mean_mag: 1
-        phot_g_n_obs: 1
-        phot_bp_n_obs: 1
-        phot_rp_n_obs: 1
-        ruwe: 1
-        phot_bp_rp_excess_factor: 1
+    Gaia_DR3: null
     Gaia_DR4:
       radius: 3.0
       use_distance: false
