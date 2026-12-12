@@ -48,35 +48,41 @@ workers:
 gcn:
   group_id: "boom-gcn-caltech"
 
-# Off until each is ingested on this deployment, see docs/catalogs.md.
+# Off on this deployment: not ingested yet (see docs/catalogs.md), or Gaia_DR3, replaced by Gaia_DR4.
 crossmatch:
   ztf:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Gaia_DR3: null
   lsst:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Gaia_DR3: null
   decam:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Gaia_DR3: null
   winter:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Gaia_DR3: null
   askap:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Gaia_DR3: null
   roman:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Gaia_DR3: null
