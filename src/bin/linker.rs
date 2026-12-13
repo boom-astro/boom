@@ -35,6 +35,7 @@ use boom::utils::heliolinc::{link_tracklets, Conics, LinkConfig, Track, KM_S_PER
 use boom::utils::identify::{IdentifyConfig, KnownRule, MotionRule, OrbitEntry};
 use boom::utils::linking::{night_of, Detection, Tracklet, TrackletConfig};
 use boom::utils::mpcorb::load_catalogue;
+use boom::utils::nbody::load_planets;
 use boom::utils::o11y::logging::build_subscriber;
 use boom::utils::sso_geometry::ZTF;
 use boom::utils::track_results::TrackPublisher;
@@ -782,6 +783,11 @@ async fn main() {
         std::process::exit(1);
     }
     info!(?cfg, "linker starting");
+    if cfg.match_known {
+        if let Err(error) = load_planets().await {
+            warn!(%error, "no planetary ephemeris, so catalog matches are not checked by N-body");
+        }
+    }
 
     if let Some(night) = cli.night {
         run_night(&db, &cfg, night, &stop).await;

@@ -765,6 +765,11 @@ async fn match_known(
     detections: &[Detection],
     params: &LinkTracksParams,
 ) -> Vec<Option<String>> {
+    if let Err(error) = crate::utils::nbody::load_planets().await {
+        ctx.warn(format!(
+            "no planetary ephemeris, so catalog matches are not checked by N-body: {error}"
+        ));
+    }
     let orbits = match crate::utils::mpcorb::load_catalogue(db, mid_jd(detections)).await {
         Ok(orbits) => orbits,
         Err(error) => {
