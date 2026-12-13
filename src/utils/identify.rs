@@ -391,6 +391,9 @@ pub fn leading_designation<'a>(matches: &[&'a Match]) -> Option<(&'a str, Vec<&'
         .max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.cmp(a.0)))
 }
 
+/// A steady neighbour passes the rule, so this radius is tight.
+const NBODY_MATCH_RADIUS_ARCSEC: f64 = 10.0;
+
 /// Two-body from the catalog's N-body epoch drifts arcseconds a day near Earth.
 pub fn designation_on_nbody_orbit(
     detections: &[&Detection],
@@ -415,7 +418,7 @@ pub fn designation_on_nbody_orbit(
                 .flatten()?;
             let (ra, dec) = predict_radec_from(&at, d.jd, d.site.as_ref().unwrap_or(&cfg.site));
             let separation_arcsec = angular_separation_deg(ra, dec, d.ra, d.dec) * 3600.0;
-            (separation_arcsec <= cfg.match_radius_arcsec).then(|| Match {
+            (separation_arcsec <= NBODY_MATCH_RADIUS_ARCSEC).then(|| Match {
                 detection_id: d.id,
                 designation: designation.to_string(),
                 separation_arcsec,
