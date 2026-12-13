@@ -19,6 +19,8 @@ pub struct MpcorbEntry {
     pub h: Option<f64>,
     /// Slope parameter.
     pub g: Option<f64>,
+    /// MPC uncertainty parameter U, from 0 (best known) to 9.
+    pub uncertainty: Option<u8>,
     pub elements: OrbitalElements,
 }
 
@@ -201,6 +203,7 @@ pub fn parse_line(line: &str) -> Option<MpcorbEntry> {
         designation,
         h: parse_f64(line, 8, 13),
         g: parse_f64(line, 14, 19),
+        uncertainty: field(line, 105, 106).and_then(|u| u.parse().ok()),
         elements,
     })
 }
@@ -589,6 +592,9 @@ fn replicated_entry(
             designation,
             h: number("h"),
             g: number("g"),
+            uncertainty: number("u_param")
+                .filter(|u| (0.0..=9.0).contains(u))
+                .map(|u| u as u8),
             elements,
         },
         comet,
@@ -626,7 +632,7 @@ async fn replicated_into_staging(
     let projection = doc! {
         "unpacked_primary_provisional_designation": 1,
         "epoch_mjd": 1, "a": 1, "e": 1, "q": 1, "i": 1, "node": 1, "argperi": 1,
-        "mean_anomaly": 1, "peri_time": 1, "h": 1, "g": 1, "fitting_datetime": 1,
+        "mean_anomaly": 1, "peri_time": 1, "h": 1, "g": 1, "u_param": 1, "fitting_datetime": 1,
         "mpc_orb_jsonb.designation_data.permid": 1,
         "mpc_orb_jsonb.categorization.object_type_int": 1,
     };
@@ -714,6 +720,7 @@ pub fn to_document(entry: &MpcorbEntry, updated_at: f64) -> Document {
         "tp": el.tp,
         "h": entry.h,
         "g": entry.g,
+        "u": entry.uncertainty.map(i32::from),
         "updated_at": updated_at,
     }
 }
@@ -981,7 +988,7 @@ pub async fn load_mpcorb(
 ) -> Result<Vec<crate::utils::identify::OrbitEntry>, mongodb::error::Error> {
     let projection = doc! {
         "epoch_jd": 1, "a": 1, "e": 1, "incl": 1, "node": 1, "peri": 1,
-        "mean_anomaly": 1, "q": 1, "tp": 1,
+        "mean_anomaly": 1, "q": 1, "tp": 1, "u": 1,
     };
     let mut cursor = db
         .collection::<Document>(ORBITS_COLLECTION)
@@ -997,6 +1004,7 @@ pub async fn load_mpcorb(
         orbits.push(crate::utils::identify::OrbitEntry {
             designation: designation.to_string(),
             elements,
+            uncertainty: d.get_i32("u").ok().and_then(|u| u8::try_from(u).ok()),
         });
     }
     Ok(orbits)
