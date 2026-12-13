@@ -1617,20 +1617,44 @@ pub async fn recover_temp_queue(
     input_queue_name: &str,
 ) -> Result<usize, AlertWorkerError> {
     let temp_queue_name = alert_temp_queue_name(input_queue_name);
-    let pending: usize = con.llen(&temp_queue_name).await?;
+    let temp_queue = temp_queue_name.as_str();
+    let pending: usize = retry_transient(
+        "valkey_llen",
+        DEFAULT_MAX_RETRIES,
+        DEFAULT_BASE_BACKOFF,
+        is_transient_redis_error,
+        || {},
+        || {
+            let mut con = con.clone();
+            async move { con.llen(temp_queue).await }
+        },
+    )
+    .await?;
     let mut recovered = 0;
     // Onto the tail the worker pops next, the earliest-popped packet last, so
     // they are retried first and in their original order.
     for _ in 0..pending {
-        let moved: Option<Vec<u8>> = con
-            .lmove(
-                &temp_queue_name,
-                input_queue_name,
-                redis::Direction::Left,
-                redis::Direction::Right,
-            )
-            .await
-            .inspect_err(as_error!("failed to requeue an alert from the temp queue"))?;
+        let moved: Option<Vec<u8>> = retry_transient(
+            "valkey_lmove",
+            DEFAULT_MAX_RETRIES,
+            DEFAULT_BASE_BACKOFF,
+            is_transient_redis_error,
+            || {},
+            || {
+                let mut con = con.clone();
+                async move {
+                    con.lmove(
+                        temp_queue,
+                        input_queue_name,
+                        redis::Direction::Left,
+                        redis::Direction::Right,
+                    )
+                    .await
+                }
+            },
+        )
+        .await
+        .inspect_err(as_error!("failed to requeue an alert from the temp queue"))?;
         if moved.is_none() {
             break;
         }
