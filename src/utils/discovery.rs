@@ -15,8 +15,8 @@ use crate::utils::heliolinc::{
     Conics, SkyResolution, State, Track, KM_S_PER_AU_DAY,
 };
 use crate::utils::identify::{
-    identify, known_tracklets, predict_radec, track_designation, IdentifyConfig, KnownRule, Match,
-    MotionRule, OrbitEntry,
+    designation_on_nbody_orbit, identify, known_tracklets, leading_designation, predict_radec,
+    track_designation, IdentifyConfig, KnownRule, Match, MotionRule, OrbitEntry,
 };
 use crate::utils::linking::{
     angular_separation_deg, circular_mean_deg, find_tracklets, night_of, night_start, predict,
@@ -26,7 +26,9 @@ use crate::utils::mpcorb::is_comet_designation;
 use crate::utils::orbit_fit::{
     fit_within, observed_minus_computed, within_precision, Observation, OrbitFit,
 };
-use crate::utils::sso_geometry::{Planet, Site, JUPITER, NEPTUNE, SATURN, URANUS, ZTF};
+use crate::utils::sso_geometry::{
+    OrbitalElements, Planet, Site, JUPITER, NEPTUNE, SATURN, URANUS, ZTF,
+};
 use crate::utils::thor;
 use crate::utils::tracks::{
     acquire_lock, alerts_by_survey, commit_upsert, detection_id, itf_row, member_of, observed,
@@ -924,16 +926,64 @@ pub fn designations(
     members.sort_by_key(|d| d.id);
     let matches = identify(&members, orbits, identify_cfg);
     let by_detection: HashMap<i64, &Match> = matches.iter().map(|m| (m.detection_id, m)).collect();
-    groups
+    let found: Vec<Vec<&Match>> = groups
         .iter()
         .map(|group| {
-            let found: Vec<&Match> = group
+            group
                 .iter()
                 .filter_map(|id| by_detection.get(id).copied())
-                .collect();
-            track_designation(&found, group.len(), rule)
+                .collect()
         })
-        .collect()
+        .collect();
+    let mut known: Vec<Option<String>> = groups
+        .iter()
+        .zip(&found)
+        .map(|(group, found)| track_designation(found, group.len(), rule))
+        .collect();
+    let leaders: Vec<Option<&str>> = known
+        .iter()
+        .zip(&found)
+        .map(|(k, found)| {
+            k.is_none()
+                .then(|| leading_designation(found).map(|(designation, _)| designation))
+                .flatten()
+        })
+        .collect();
+    let wanted: HashSet<&str> = leaders.iter().flatten().copied().collect();
+    if wanted.is_empty() {
+        return known;
+    }
+    let elements: HashMap<&str, OrbitalElements> = orbits
+        .iter()
+        .filter(|o| wanted.contains(o.designation.as_str()))
+        .map(|o| (o.designation.as_str(), o.elements))
+        .collect();
+    let by_id: HashMap<i64, &Detection> = members.iter().map(|d| (d.id, d)).collect();
+    let refined: Vec<Option<String>> = groups
+        .par_iter()
+        .zip(leaders.par_iter())
+        .map(|(group, leader)| {
+            let designation = (*leader)?;
+            let detections: Vec<&Detection> = group
+                .iter()
+                .filter_map(|id| by_id.get(id).copied())
+                .collect();
+            designation_on_nbody_orbit(
+                &detections,
+                group.len(),
+                designation,
+                elements.get(designation)?,
+                identify_cfg,
+                rule,
+            )
+        })
+        .collect();
+    for (k, r) in known.iter_mut().zip(refined) {
+        if k.is_none() {
+            *k = r;
+        }
+    }
+    known
 }
 
 const COMET_MATCH_ARCSEC: f64 = 15.0;
