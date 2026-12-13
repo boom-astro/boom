@@ -605,6 +605,7 @@ where
         Some(forced_sources) => {
             let forced_phots = forced_sources
                 .into_iter()
+                .filter(|forced_source| forced_source.psf_flux_err.is_some())
                 .map(RomanForcedPhot::try_from)
                 .collect::<Result<Vec<RomanForcedPhot>, AlertError>>()
                 .map_err(serde::de::Error::custom)?;
