@@ -23,6 +23,7 @@ use std::collections::HashMap;
 pub struct OrbitEntry {
     pub designation: String,
     pub elements: OrbitalElements,
+    pub uncertainty: Option<u8>,
 }
 
 /// A detection attributed to a catalogued object.
@@ -334,6 +335,8 @@ pub struct KnownRule {
     /// arcseconds a night.
     pub max_scatter_arcsec: f64,
     pub max_drift_arcsec_per_day: f64,
+    /// Median separation allowed when the MPC rates the orbit U 2 or better.
+    pub max_offset_arcsec: f64,
 }
 
 impl Default for KnownRule {
@@ -348,6 +351,7 @@ impl Default for KnownRule {
             min_nights: 2,
             max_scatter_arcsec: 10.0,
             max_drift_arcsec_per_day: 2.0,
+            max_offset_arcsec: 30.0,
         }
     }
 }
@@ -554,10 +558,12 @@ mod tests {
             OrbitEntry {
                 designation: "1".to_string(),
                 elements: ceres_like(),
+                uncertainty: None,
             },
             OrbitEntry {
                 designation: "2".to_string(),
                 elements: pallas_like(),
+                uncertainty: None,
             },
         ]
     }
@@ -646,6 +652,7 @@ mod tests {
         let fast = vec![OrbitEntry {
             designation: "fast".to_string(),
             elements: state_to_elements(&state, jd).expect("a bound orbit"),
+            uncertainty: None,
         }];
         let dets = vec![
             detection_of(&fast[0].elements, 2460010.62, 1),
@@ -733,6 +740,7 @@ mod tests {
                     360.0 * next(),
                     360.0 * next(),
                 ),
+                uncertainty: None,
             })
             .collect()
     }

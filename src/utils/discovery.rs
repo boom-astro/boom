@@ -15,8 +15,8 @@ use crate::utils::heliolinc::{
     Conics, SkyResolution, State, Track, KM_S_PER_AU_DAY,
 };
 use crate::utils::identify::{
-    designation_on_nbody_orbit, identify, known_tracklets, leading_designation, predict_radec,
-    track_designation, IdentifyConfig, KnownRule, Match, MotionRule, OrbitEntry,
+    designation_on_nbody_orbit, identify, known_tracklets, leading_designation, median,
+    predict_radec, track_designation, IdentifyConfig, KnownRule, Match, MotionRule, OrbitEntry,
 };
 use crate::utils::linking::{
     angular_separation_deg, circular_mean_deg, find_tracklets, night_of, night_start, predict,
@@ -904,6 +904,8 @@ pub fn thor_clusters(
     kept
 }
 
+const WELL_KNOWN_UNCERTAINTY: u8 = 2;
+
 /// The cataloged object each group of detections is, if any, in the order of
 /// `groups`.
 ///
@@ -940,6 +942,29 @@ pub fn designations(
         .zip(&found)
         .map(|(group, found)| track_designation(found, group.len(), rule))
         .collect();
+    let named: HashSet<&str> = known.iter().flatten().map(String::as_str).collect();
+    let well_known: HashSet<String> = orbits
+        .iter()
+        .filter(|o| o.uncertainty.is_some_and(|u| u <= WELL_KNOWN_UNCERTAINTY))
+        .filter(|o| named.contains(o.designation.as_str()))
+        .map(|o| o.designation.clone())
+        .collect();
+    for (k, found) in known.iter_mut().zip(&found) {
+        let too_far = k
+            .as_ref()
+            .filter(|d| well_known.contains(*d))
+            .is_some_and(|d| {
+                let offsets: Vec<f64> = found
+                    .iter()
+                    .filter(|m| &m.designation == d)
+                    .map(|m| m.separation_arcsec)
+                    .collect();
+                median(&offsets).is_some_and(|o| o > rule.max_offset_arcsec)
+            });
+        if too_far {
+            *k = None;
+        }
+    }
     let leaders: Vec<Option<&str>> = known
         .iter()
         .zip(&found)

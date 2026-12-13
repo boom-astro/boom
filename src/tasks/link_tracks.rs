@@ -176,6 +176,12 @@ pub struct LinkTracksParams {
     /// long track.
     #[serde(default = "d_known_max_drift")]
     pub known_max_drift: f64,
+    /// How far from the catalogued position the matching detections may sit,
+    /// median, arcseconds, when the MPC rates the orbit U 2 or better. Such an
+    /// orbit lands within a few arcseconds; a neighbor can hold a steady
+    /// offset of a minute of arc.
+    #[serde(default = "d_known_max_offset")]
+    pub known_max_offset: f64,
     /// How many tracklets or tracks to log individually.
     #[serde(default = "d_show")]
     pub show: usize,
@@ -250,6 +256,10 @@ fn d_known_max_drift() -> f64 {
     2.0
 }
 
+fn d_known_max_offset() -> f64 {
+    30.0
+}
+
 fn d_identify_radius() -> f64 {
     120.0
 }
@@ -296,8 +306,14 @@ impl LinkTracksParams {
             if self.known_min_nights < 1 {
                 return Err("known_min_nights must be at least 1".to_string());
             }
-            if self.known_max_scatter < 0.0 || self.known_max_drift < 0.0 {
-                return Err("known_max_scatter and known_max_drift cannot be negative".to_string());
+            if self.known_max_scatter < 0.0
+                || self.known_max_drift < 0.0
+                || self.known_max_offset < 0.0
+            {
+                return Err(
+                    "known_max_scatter, known_max_drift and known_max_offset cannot be negative"
+                        .to_string(),
+                );
             }
         }
         for name in [&self.input, &self.out_tracks].into_iter().flatten() {
@@ -792,6 +808,7 @@ async fn match_known(
             min_nights: params.known_min_nights,
             max_scatter_arcsec: params.known_max_scatter,
             max_drift_arcsec_per_day: params.known_max_drift,
+            max_offset_arcsec: params.known_max_offset,
         },
     );
     ctx.info(format!(
