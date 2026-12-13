@@ -760,10 +760,20 @@ pub async fn load_catalogue(
     db: &mongodb::Database,
     jd: f64,
 ) -> Result<Vec<crate::utils::identify::OrbitEntry>, mongodb::error::Error> {
-    let mut orbits = load_mpcorb(db).await?;
-    let Some(epoch) = nearest_epoch(db, jd).await? else {
-        return Ok(orbits);
-    };
+    let orbits = load_mpcorb(db).await?;
+    match nearest_epoch(db, jd).await? {
+        Some(epoch) => propagated_to(db, orbits, epoch).await,
+        None => Ok(orbits),
+    }
+}
+
+/// `orbits` with the elements N-body propagated to `epoch` in place of those
+/// propagated from the same source.
+pub async fn propagated_to(
+    db: &mongodb::Database,
+    mut orbits: Vec<crate::utils::identify::OrbitEntry>,
+    epoch: f64,
+) -> Result<Vec<crate::utils::identify::OrbitEntry>, mongodb::error::Error> {
     let propagated = load_epoch(db, epoch).await?;
     let mut replaced = 0usize;
     for orbit in &mut orbits {
@@ -800,10 +810,20 @@ async fn nearest_epoch(
         .await?
         .try_collect()
         .await?;
-    Ok(epochs
+    let epochs: Vec<f64> = epochs
         .iter()
         .filter_map(|d| d.get_f64("_id").ok())
-        .min_by(|a, b| (a - jd).abs().total_cmp(&(b - jd).abs())))
+        .collect();
+    Ok(closest_epoch(&epochs, jd))
+}
+
+/// The epoch nearest `jd`, if one is within [`MAX_EPOCH_GAP_DAYS`].
+pub fn closest_epoch(epochs: &[f64], jd: f64) -> Option<f64> {
+    epochs
+        .iter()
+        .copied()
+        .filter(|epoch| (epoch - jd).abs() <= MAX_EPOCH_GAP_DAYS)
+        .min_by(|a, b| (a - jd).abs().total_cmp(&(b - jd).abs()))
 }
 
 /// `(source, propagated)` elements by designation.

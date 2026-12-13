@@ -121,7 +121,7 @@ fn after(last_id: &Option<String>) -> Document {
     }
 }
 
-fn surveys_of(members: &[Member]) -> String {
+pub(super) fn surveys_of(members: &[Member]) -> String {
     let mut surveys: Vec<&str> = members.iter().map(|(survey, _)| survey.as_str()).collect();
     surveys.sort_unstable();
     surveys.dedup();
@@ -395,7 +395,7 @@ async fn keep_on_known_orbit(
     Ok(Some(Outcome::Cleaned(plan, Against::KnownOrbit)))
 }
 
-async fn take_lock(ctx: &TaskContext, db: &Database) -> Result<TracksLock, TaskError> {
+pub(super) async fn take_lock(ctx: &TaskContext, db: &Database) -> Result<TracksLock, TaskError> {
     loop {
         if let Some(lock) = acquire_lock(db).await.map_err(failed)? {
             return Ok(lock);
