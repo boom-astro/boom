@@ -19,7 +19,8 @@ pub struct MpcorbEntry {
     pub h: Option<f64>,
     /// Slope parameter.
     pub g: Option<f64>,
-    /// MPC uncertainty parameter U, from 0 (best known) to 9.
+    /// MPC uncertainty parameter U, from 0 (best known) to 9. Left out for a
+    /// single-opposition orbit, where the MPC can leave U at 0 without rating it.
     pub uncertainty: Option<u8>,
     pub elements: OrbitalElements,
 }
@@ -203,7 +204,9 @@ pub fn parse_line(line: &str) -> Option<MpcorbEntry> {
         designation,
         h: parse_f64(line, 8, 13),
         g: parse_f64(line, 14, 19),
-        uncertainty: field(line, 105, 106).and_then(|u| u.parse().ok()),
+        uncertainty: field(line, 105, 106)
+            .and_then(|u| u.parse().ok())
+            .filter(|_| field(line, 123, 126).and_then(|n| n.parse::<u32>().ok()) >= Some(2)),
         elements,
     })
 }
@@ -523,6 +526,10 @@ fn replicated_entry(
         return None;
     }
     let comet = object_type.is_some_and(|t| COMETARY_TYPES.contains(&t));
+    let oppositions = json
+        .and_then(|j| j.get_document("orbit_fit_statistics").ok())
+        .and_then(|s| s.get("nopp"))
+        .and_then(crate::utils::bson_number);
     let provisional = row
         .get_str("unpacked_primary_provisional_designation")
         .ok()
@@ -594,6 +601,7 @@ fn replicated_entry(
             g: number("g"),
             uncertainty: number("u_param")
                 .filter(|u| (0.0..=9.0).contains(u))
+                .filter(|_| oppositions >= Some(2.0))
                 .map(|u| u as u8),
             elements,
         },
@@ -635,6 +643,7 @@ async fn replicated_into_staging(
         "mean_anomaly": 1, "peri_time": 1, "h": 1, "g": 1, "u_param": 1, "fitting_datetime": 1,
         "mpc_orb_jsonb.designation_data.permid": 1,
         "mpc_orb_jsonb.categorization.object_type_int": 1,
+        "mpc_orb_jsonb.orbit_fit_statistics.nopp": 1,
     };
     let mut cursor = db
         .collection::<Document>(REPLICATED_ORBITS_COLLECTION)
