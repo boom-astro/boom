@@ -1729,6 +1729,28 @@ async fn handle_process_result(
             debug!(?candid, "alert already exists");
             remove_from_temp_queue(con, survey, temp_queue_name, &avro_bytes).await?;
         }
+        Err(
+            error @ (AlertError::Avro(_)
+            | AlertError::DecodeError(_)
+            | AlertError::MagicBytesError
+            | AlertError::MissingObjectId
+            | AlertError::AmbiguousObjectId(..)
+            | AlertError::MissingCutout
+            | AlertError::MissingFluxPSF
+            | AlertError::MissingFluxPSFError
+            | AlertError::NonFiniteFluxPSF
+            | AlertError::MissingFluxAperture
+            | AlertError::MissingFluxApertureError
+            | AlertError::MissingMagZPSci
+            | AlertError::UnknownFid(_)
+            | AlertError::DarkFrame
+            | AlertError::MissingDiffmaglim
+            | AlertError::InvalidDiffmaglim(_)
+            | AlertError::InvalidTimeseriesInput(_)),
+        ) => {
+            log_error!(WARN, error, "invalid alert, dropping");
+            remove_from_temp_queue(con, survey, temp_queue_name, &avro_bytes).await?;
+        }
         Err(error) => {
             log_error!(WARN, error, "error processing alert, skipping");
         }

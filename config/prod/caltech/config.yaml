@@ -503,31 +503,10 @@ gcn:
     - gcn.notices.icecube.lvk_nu_track_search
     - gcn.notices.chime.frb
     - gcn.notices.dsa110.frb
-# Off until each is ingested on this deployment, see docs/catalogs.md.
+# Off on this deployment: not ingested yet (see docs/catalogs.md), or Gaia_DR3, replaced by Gaia_DR4.
 crossmatch:
   ztf:
-    Gaia_DR3:
-      radius: 2.0 # 2 arcseconds
-      use_distance: false
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        parallax: 1
-        parallax_error: 1
-        pm: 1
-        pmra: 1
-        pmra_error: 1
-        pmdec: 1
-        pmdec_error: 1
-        phot_g_mean_mag: 1
-        phot_bp_mean_mag: 1
-        phot_rp_mean_mag: 1
-        phot_g_n_obs: 1
-        phot_bp_n_obs: 1
-        phot_rp_n_obs: 1
-        ruwe: 1
-        phot_bp_rp_excess_factor: 1
+    Gaia_DR3: null
     Gaia_DR4:
       radius: 2.0 # 2 arcseconds
       use_distance: false
@@ -652,6 +631,109 @@ crossmatch:
         epoch: 1
         period: 1
         spectral_type: 1
+    SCoPe:
+      radius: 2.0
+      use_distance: false
+      projection:
+        _id: 1
+        Gaia_EDR3___id: 1
+        AllWISE___id: 1
+        PS1_DR1___id: 1
+        ra: 1
+        dec: 1
+        period: 1
+        field: 1
+        ccd: 1
+        quad: 1
+        filter: 1
+        agn_dnn: 1
+        bis_dnn: 1
+        blend_dnn: 1
+        blher_dnn: 1
+        blyr_dnn: 1
+        bogus_dnn: 1
+        bright_dnn: 1
+        ceph_dnn: 1
+        ceph2_dnn: 1
+        cv_dnn: 1
+        dip_dnn: 1
+        dp_dnn: 1
+        dscu_dnn: 1
+        e_dnn: 1
+        ea_dnn: 1
+        eb_dnn: 1
+        el_dnn: 1
+        emsms_dnn: 1
+        ew_dnn: 1
+        ext_dnn: 1
+        fla_dnn: 1
+        hp_dnn: 1
+        i_dnn: 1
+        longt_dnn: 1
+        lpv_dnn: 1
+        mir_dnn: 1
+        mp_dnn: 1
+        osarg_dnn: 1
+        pnp_dnn: 1
+        puls_dnn: 1
+        rrab_dnn: 1
+        rrblz_dnn: 1
+        rrc_dnn: 1
+        rrd_dnn: 1
+        rrlyr_dnn: 1
+        rscvn_dnn: 1
+        saw_dnn: 1
+        sin_dnn: 1
+        srv_dnn: 1
+        vnv_dnn: 1
+        wp_dnn: 1
+        wuma_dnn: 1
+        wvir_dnn: 1
+        yso_dnn: 1
+        agn_xgb: 1
+        bis_xgb: 1
+        blend_xgb: 1
+        blher_xgb: 1
+        blyr_xgb: 1
+        bogus_xgb: 1
+        bright_xgb: 1
+        ceph_xgb: 1
+        ceph2_xgb: 1
+        cv_xgb: 1
+        dip_xgb: 1
+        dp_xgb: 1
+        dscu_xgb: 1
+        e_xgb: 1
+        ea_xgb: 1
+        eb_xgb: 1
+        el_xgb: 1
+        emsms_xgb: 1
+        ew_xgb: 1
+        ext_xgb: 1
+        fla_xgb: 1
+        hp_xgb: 1
+        i_xgb: 1
+        longt_xgb: 1
+        lpv_xgb: 1
+        mir_xgb: 1
+        mp_xgb: 1
+        osarg_xgb: 1
+        pnp_xgb: 1
+        puls_xgb: 1
+        rrab_xgb: 1
+        rrblz_xgb: 1
+        rrc_xgb: 1
+        rrd_xgb: 1
+        rrlyr_xgb: 1
+        rscvn_xgb: 1
+        saw_xgb: 1
+        sin_xgb: 1
+        srv_xgb: 1
+        vnv_xgb: 1
+        wp_xgb: 1
+        wuma_xgb: 1
+        wvir_xgb: 1
+        yso_xgb: 1
     CatWISE2020:
       radius: 2.0
       use_distance: false
@@ -920,28 +1002,7 @@ crossmatch:
         score: 1
         mag_white: 1
       max_results: 3 # 3 nearest neighbors
-    Gaia_DR3:
-      radius: 2.0
-      use_distance: false
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        parallax: 1
-        parallax_error: 1
-        pm: 1
-        pmra: 1
-        pmra_error: 1
-        pmdec: 1
-        pmdec_error: 1
-        phot_g_mean_mag: 1
-        phot_bp_mean_mag: 1
-        phot_rp_mean_mag: 1
-        phot_g_n_obs: 1
-        phot_bp_n_obs: 1
-        phot_rp_n_obs: 1
-        ruwe: 1
-        phot_bp_rp_excess_factor: 1
+    Gaia_DR3: null
     Gaia_DR4:
       radius: 2.0
       use_distance: false
@@ -1066,6 +1127,109 @@ crossmatch:
         epoch: 1
         period: 1
         spectral_type: 1
+    SCoPe:
+      radius: 2.0
+      use_distance: false
+      projection:
+        _id: 1
+        Gaia_EDR3___id: 1
+        AllWISE___id: 1
+        PS1_DR1___id: 1
+        ra: 1
+        dec: 1
+        period: 1
+        field: 1
+        ccd: 1
+        quad: 1
+        filter: 1
+        agn_dnn: 1
+        bis_dnn: 1
+        blend_dnn: 1
+        blher_dnn: 1
+        blyr_dnn: 1
+        bogus_dnn: 1
+        bright_dnn: 1
+        ceph_dnn: 1
+        ceph2_dnn: 1
+        cv_dnn: 1
+        dip_dnn: 1
+        dp_dnn: 1
+        dscu_dnn: 1
+        e_dnn: 1
+        ea_dnn: 1
+        eb_dnn: 1
+        el_dnn: 1
+        emsms_dnn: 1
+        ew_dnn: 1
+        ext_dnn: 1
+        fla_dnn: 1
+        hp_dnn: 1
+        i_dnn: 1
+        longt_dnn: 1
+        lpv_dnn: 1
+        mir_dnn: 1
+        mp_dnn: 1
+        osarg_dnn: 1
+        pnp_dnn: 1
+        puls_dnn: 1
+        rrab_dnn: 1
+        rrblz_dnn: 1
+        rrc_dnn: 1
+        rrd_dnn: 1
+        rrlyr_dnn: 1
+        rscvn_dnn: 1
+        saw_dnn: 1
+        sin_dnn: 1
+        srv_dnn: 1
+        vnv_dnn: 1
+        wp_dnn: 1
+        wuma_dnn: 1
+        wvir_dnn: 1
+        yso_dnn: 1
+        agn_xgb: 1
+        bis_xgb: 1
+        blend_xgb: 1
+        blher_xgb: 1
+        blyr_xgb: 1
+        bogus_xgb: 1
+        bright_xgb: 1
+        ceph_xgb: 1
+        ceph2_xgb: 1
+        cv_xgb: 1
+        dip_xgb: 1
+        dp_xgb: 1
+        dscu_xgb: 1
+        e_xgb: 1
+        ea_xgb: 1
+        eb_xgb: 1
+        el_xgb: 1
+        emsms_xgb: 1
+        ew_xgb: 1
+        ext_xgb: 1
+        fla_xgb: 1
+        hp_xgb: 1
+        i_xgb: 1
+        longt_xgb: 1
+        lpv_xgb: 1
+        mir_xgb: 1
+        mp_xgb: 1
+        osarg_xgb: 1
+        pnp_xgb: 1
+        puls_xgb: 1
+        rrab_xgb: 1
+        rrblz_xgb: 1
+        rrc_xgb: 1
+        rrd_xgb: 1
+        rrlyr_xgb: 1
+        rscvn_xgb: 1
+        saw_xgb: 1
+        sin_xgb: 1
+        srv_xgb: 1
+        vnv_xgb: 1
+        wp_xgb: 1
+        wuma_xgb: 1
+        wvir_xgb: 1
+        yso_xgb: 1
     CatWISE2020:
       radius: 2.0
       use_distance: false
@@ -1334,28 +1498,7 @@ crossmatch:
         score: 1
         mag_white: 1
       max_results: 3 # 3 nearest neighbors
-    Gaia_DR3:
-      radius: 2.0
-      use_distance: false
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        parallax: 1
-        parallax_error: 1
-        pm: 1
-        pmra: 1
-        pmra_error: 1
-        pmdec: 1
-        pmdec_error: 1
-        phot_g_mean_mag: 1
-        phot_bp_mean_mag: 1
-        phot_rp_mean_mag: 1
-        phot_g_n_obs: 1
-        phot_bp_n_obs: 1
-        phot_rp_n_obs: 1
-        ruwe: 1
-        phot_bp_rp_excess_factor: 1
+    Gaia_DR3: null
     Gaia_DR4:
       radius: 2.0
       use_distance: false
@@ -1749,28 +1892,7 @@ crossmatch:
         score: 1
         mag_white: 1
       max_results: 3 # 3 nearest neighbors
-    Gaia_DR3:
-      radius: 2.0
-      use_distance: false
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        parallax: 1
-        parallax_error: 1
-        pm: 1
-        pmra: 1
-        pmra_error: 1
-        pmdec: 1
-        pmdec_error: 1
-        phot_g_mean_mag: 1
-        phot_bp_mean_mag: 1
-        phot_rp_mean_mag: 1
-        phot_g_n_obs: 1
-        phot_bp_n_obs: 1
-        phot_rp_n_obs: 1
-        ruwe: 1
-        phot_bp_rp_excess_factor: 1
+    Gaia_DR3: null
     Gaia_DR4:
       radius: 2.0
       use_distance: false
@@ -2145,28 +2267,7 @@ crossmatch:
         uncmaja: 1
         n_ref: 1
   winter:
-    Gaia_DR3:
-      radius: 2.0 # 2 arcseconds
-      use_distance: false
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        parallax: 1
-        parallax_error: 1
-        pm: 1
-        pmra: 1
-        pmra_error: 1
-        pmdec: 1
-        pmdec_error: 1
-        phot_g_mean_mag: 1
-        phot_bp_mean_mag: 1
-        phot_rp_mean_mag: 1
-        phot_g_n_obs: 1
-        phot_bp_n_obs: 1
-        phot_rp_n_obs: 1
-        ruwe: 1
-        phot_bp_rp_excess_factor: 1
+    Gaia_DR3: null
     Gaia_DR4:
       radius: 2.0 # 2 arcseconds
       use_distance: false
@@ -2573,28 +2674,7 @@ crossmatch:
         score: 1
         mag_white: 1
       max_results: 3 # 3 nearest neighbors
-    Gaia_DR3:
-      radius: 3.0
-      use_distance: false
-      projection:
-        _id: 1
-        ra: 1
-        dec: 1
-        parallax: 1
-        parallax_error: 1
-        pm: 1
-        pmra: 1
-        pmra_error: 1
-        pmdec: 1
-        pmdec_error: 1
-        phot_g_mean_mag: 1
-        phot_bp_mean_mag: 1
-        phot_rp_mean_mag: 1
-        phot_g_n_obs: 1
-        phot_bp_n_obs: 1
-        phot_rp_n_obs: 1
-        ruwe: 1
-        phot_bp_rp_excess_factor: 1
+    Gaia_DR3: null
     Gaia_DR4:
       radius: 3.0
       use_distance: false
