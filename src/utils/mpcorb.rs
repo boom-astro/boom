@@ -512,13 +512,28 @@ const NATURAL_SATELLITE: i32 = 30;
 const COMETARY_TYPES: [i32; 4] = [10, 11, 14, 50];
 const MJD_TO_JD: f64 = 2_400_000.5;
 
+fn coefficients<'a>(json: &'a Document, block: &str) -> Option<HashMap<&'a str, f64>> {
+    let block = json.get_document(block).ok()?;
+    let names = block.get_array("coefficient_names").ok()?;
+    let values = block.get_array("coefficient_values").ok()?;
+    Some(
+        names
+            .iter()
+            .zip(values)
+            .filter_map(|(name, value)| Some((name.as_str()?, crate::utils::bson_number(value)?)))
+            .filter(|(_, value)| value.is_finite())
+            .collect(),
+    )
+}
+
 fn replicated_entry(
     row: &Document,
     numbers: &HashMap<String, String>,
 ) -> Option<(MpcorbEntry, bool)> {
-    let json = row.get_document("mpc_orb_jsonb").ok();
+    let json = row.get_document("mpc_orb_jsonb").ok()?;
     let object_type = json
-        .and_then(|j| j.get_document("categorization").ok())
+        .get_document("categorization")
+        .ok()
         .and_then(|c| c.get("object_type_int"))
         .and_then(crate::utils::bson_number)
         .map(|t| t as i32);
@@ -527,7 +542,8 @@ fn replicated_entry(
     }
     let comet = object_type.is_some_and(|t| COMETARY_TYPES.contains(&t));
     let oppositions = json
-        .and_then(|j| j.get_document("orbit_fit_statistics").ok())
+        .get_document("orbit_fit_statistics")
+        .ok()
         .and_then(|s| s.get("nopp"))
         .and_then(crate::utils::bson_number);
     let provisional = row
@@ -536,7 +552,8 @@ fn replicated_entry(
         .map(str::trim)
         .filter(|p| !p.is_empty());
     let permid = json
-        .and_then(|j| j.get_document("designation_data").ok())
+        .get_document("designation_data")
+        .ok()
         .and_then(|d| d.get_str("permid").ok())
         .map(str::trim)
         .filter(|p| !p.is_empty())
@@ -553,13 +570,20 @@ fn replicated_entry(
             .and_then(crate::utils::bson_number)
             .filter(|v| v.is_finite())
     };
-    let epoch_jd = number("epoch_mjd")? + MJD_TO_JD;
-    let e = number("e")?;
-    let incl = number("i")?;
-    let node = number("node")?;
-    let peri = number("argperi")?;
+    let epoch_jd = json
+        .get_document("epoch_data")
+        .ok()?
+        .get("epoch")
+        .and_then(crate::utils::bson_number)?
+        + MJD_TO_JD;
+    let com = coefficients(json, "COM")?;
+    let q = *com.get("q")?;
+    let e = *com.get("e")?;
+    let incl = *com.get("i")?;
+    let node = *com.get("node")?;
+    let peri = *com.get("argperi")?;
+    let tp = *com.get("peri_time")? + MJD_TO_JD;
     let elements = if comet {
-        let q = number("q")?;
         if !(q > 0.0 && e >= 0.0) {
             return None;
         }
@@ -572,21 +596,36 @@ fn replicated_entry(
             peri,
             mean_anomaly: 0.0,
             q,
-            tp: number("peri_time")? + MJD_TO_JD,
+            tp,
         }
     } else {
-        let elements = OrbitalElements {
-            epoch_jd,
-            a: number("a")?,
-            e,
-            incl,
-            node,
-            peri,
-            mean_anomaly: number("mean_anomaly")?,
-            q: 0.0,
-            tp: 0.0,
-        }
-        .with_perihelion();
+        // The table's own a and mean_anomaly columns can belong to another epoch than the fit.
+        let elements = match coefficients(json, "KEP") {
+            Some(kep) => OrbitalElements::elliptical(
+                epoch_jd,
+                *kep.get("a")?,
+                *kep.get("e")?,
+                *kep.get("i")?,
+                *kep.get("node")?,
+                *kep.get("argperi")?,
+                *kep.get("mean_anomaly")?,
+            ),
+            None => {
+                let a = q / (1.0 - e);
+                let n = crate::utils::sso_geometry::GAUSS_K / a.powf(1.5);
+                OrbitalElements {
+                    epoch_jd,
+                    a,
+                    e,
+                    incl,
+                    node,
+                    peri,
+                    mean_anomaly: (n * (epoch_jd - tp)).to_degrees().rem_euclid(360.0),
+                    q,
+                    tp,
+                }
+            }
+        };
         let elliptical = elements.a > 0.0 && (0.0..1.0).contains(&elements.e);
         if !elliptical {
             return None;
@@ -639,8 +678,12 @@ async fn replicated_into_staging(
     let numbers = replicated_numbers(db).await?;
     let projection = doc! {
         "unpacked_primary_provisional_designation": 1,
-        "epoch_mjd": 1, "a": 1, "e": 1, "q": 1, "i": 1, "node": 1, "argperi": 1,
-        "mean_anomaly": 1, "peri_time": 1, "h": 1, "g": 1, "u_param": 1, "fitting_datetime": 1,
+        "h": 1, "g": 1, "u_param": 1, "fitting_datetime": 1,
+        "mpc_orb_jsonb.epoch_data.epoch": 1,
+        "mpc_orb_jsonb.COM.coefficient_names": 1,
+        "mpc_orb_jsonb.COM.coefficient_values": 1,
+        "mpc_orb_jsonb.KEP.coefficient_names": 1,
+        "mpc_orb_jsonb.KEP.coefficient_values": 1,
         "mpc_orb_jsonb.designation_data.permid": 1,
         "mpc_orb_jsonb.categorization.object_type_int": 1,
         "mpc_orb_jsonb.orbit_fit_statistics.nopp": 1,
@@ -760,10 +803,20 @@ pub async fn load_catalogue(
     db: &mongodb::Database,
     jd: f64,
 ) -> Result<Vec<crate::utils::identify::OrbitEntry>, mongodb::error::Error> {
-    let mut orbits = load_mpcorb(db).await?;
-    let Some(epoch) = nearest_epoch(db, jd).await? else {
-        return Ok(orbits);
-    };
+    let orbits = load_mpcorb(db).await?;
+    match nearest_epoch(db, jd).await? {
+        Some(epoch) => propagated_to(db, orbits, epoch).await,
+        None => Ok(orbits),
+    }
+}
+
+/// `orbits` with the elements N-body propagated to `epoch` in place of those
+/// propagated from the same source.
+pub async fn propagated_to(
+    db: &mongodb::Database,
+    mut orbits: Vec<crate::utils::identify::OrbitEntry>,
+    epoch: f64,
+) -> Result<Vec<crate::utils::identify::OrbitEntry>, mongodb::error::Error> {
     let propagated = load_epoch(db, epoch).await?;
     let mut replaced = 0usize;
     for orbit in &mut orbits {
@@ -800,10 +853,20 @@ async fn nearest_epoch(
         .await?
         .try_collect()
         .await?;
-    Ok(epochs
+    let epochs: Vec<f64> = epochs
         .iter()
         .filter_map(|d| d.get_f64("_id").ok())
-        .min_by(|a, b| (a - jd).abs().total_cmp(&(b - jd).abs())))
+        .collect();
+    Ok(closest_epoch(&epochs, jd))
+}
+
+/// The epoch nearest `jd`, if one is within [`MAX_EPOCH_GAP_DAYS`].
+pub fn closest_epoch(epochs: &[f64], jd: f64) -> Option<f64> {
+    epochs
+        .iter()
+        .copied()
+        .filter(|epoch| (epoch - jd).abs() <= MAX_EPOCH_GAP_DAYS)
+        .min_by(|a, b| (a - jd).abs().total_cmp(&(b - jd).abs()))
 }
 
 /// `(source, propagated)` elements by designation.
@@ -1391,6 +1454,33 @@ mod tests {
             unpack_designation("_QCzzzz").as_deref(),
             Some("2026 CL591673")
         );
+    }
+
+    #[test]
+    fn test_replicated_elements_come_from_the_fit() {
+        let row = mongodb::bson::doc! {
+            "unpacked_primary_provisional_designation": "2013 TO207",
+            "epoch_mjd": 59200.0,
+            "a": 2.327338160088331,
+            "mean_anomaly": 274.0720559165278,
+            "mpc_orb_jsonb": {
+                "categorization": { "object_type_int": 0 },
+                "epoch_data": { "epoch": 59200.0 },
+                "COM": {
+                    "coefficient_names": ["q", "e", "i", "node", "argperi", "peri_time"],
+                    "coefficient_values": [
+                        1.82469337136521, 0.215701863304264, 5.1665842355793,
+                        41.5686712207192, 280.169656300715, 59012.2827819279,
+                    ],
+                },
+            },
+        };
+        let (entry, comet) =
+            replicated_entry(&row, &std::collections::HashMap::new()).expect("asteroid row");
+        assert!(!comet);
+        assert_eq!(entry.designation, "2013 TO207");
+        assert!((entry.elements.a - 2.32653).abs() < 1e-5);
+        assert!((entry.elements.mean_anomaly - 52.1368).abs() < 1e-3);
     }
 
     #[test]

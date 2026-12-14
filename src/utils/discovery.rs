@@ -974,17 +974,84 @@ pub fn designations(
                 .flatten()
         })
         .collect();
+    let by_id: HashMap<i64, &Detection> = members.iter().map(|d| (d.id, d)).collect();
+    let refined = confirm_on_nbody(groups, &leaders, orbits, &by_id, identify_cfg, rule);
+    for (k, r) in known.iter_mut().zip(refined) {
+        if k.is_none() {
+            *k = r;
+        }
+    }
+
+    let unnamed: HashSet<i64> = groups
+        .iter()
+        .zip(&known)
+        .filter(|(_, k)| k.is_none())
+        .flat_map(|(group, _)| group.iter().copied())
+        .collect();
+    let near_earth: Vec<OrbitEntry> = orbits
+        .iter()
+        .filter(|o| o.elements.q < NEAR_EARTH_Q_AU && !is_comet_designation(&o.designation))
+        .cloned()
+        .collect();
+    if unnamed.is_empty() || near_earth.is_empty() {
+        return known;
+    }
+    let unnamed_members: Vec<Detection> = members
+        .iter()
+        .filter(|d| unnamed.contains(&d.id))
+        .copied()
+        .collect();
+    let wide = IdentifyConfig {
+        match_radius_arcsec: NEAR_EARTH_MATCH_ARCSEC,
+        comet_match_radius_arcsec: None,
+        ..identify_cfg.clone()
+    };
+    let near = identify(&unnamed_members, &near_earth, &wide);
+    let by_detection: HashMap<i64, &Match> = near.iter().map(|m| (m.detection_id, m)).collect();
+    let leaders: Vec<Option<&str>> = groups
+        .iter()
+        .zip(&known)
+        .map(|(group, k)| {
+            let found: Vec<&Match> = group
+                .iter()
+                .filter_map(|id| by_detection.get(id).copied())
+                .collect();
+            k.is_none()
+                .then(|| leading_designation(&found).map(|(designation, _)| designation))
+                .flatten()
+        })
+        .collect();
+    let refined = confirm_on_nbody(groups, &leaders, &near_earth, &by_id, identify_cfg, rule);
+    for (k, r) in known.iter_mut().zip(refined) {
+        if k.is_none() {
+            *k = r;
+        }
+    }
+    known
+}
+
+/// Two-body from the catalog epoch can miss an object passing near Earth by hundreds of arcseconds.
+const NEAR_EARTH_MATCH_ARCSEC: f64 = 1800.0;
+const NEAR_EARTH_Q_AU: f64 = 1.3;
+
+fn confirm_on_nbody(
+    groups: &[Vec<i64>],
+    leaders: &[Option<&str>],
+    orbits: &[OrbitEntry],
+    by_id: &HashMap<i64, &Detection>,
+    identify_cfg: &IdentifyConfig,
+    rule: &KnownRule,
+) -> Vec<Option<String>> {
     let wanted: HashSet<&str> = leaders.iter().flatten().copied().collect();
     if wanted.is_empty() {
-        return known;
+        return vec![None; groups.len()];
     }
     let elements: HashMap<&str, OrbitalElements> = orbits
         .iter()
         .filter(|o| wanted.contains(o.designation.as_str()))
         .map(|o| (o.designation.as_str(), o.elements))
         .collect();
-    let by_id: HashMap<i64, &Detection> = members.iter().map(|d| (d.id, d)).collect();
-    let refined: Vec<Option<String>> = groups
+    groups
         .par_iter()
         .zip(leaders.par_iter())
         .map(|(group, leader)| {
@@ -1002,13 +1069,7 @@ pub fn designations(
                 rule,
             )
         })
-        .collect();
-    for (k, r) in known.iter_mut().zip(refined) {
-        if k.is_none() {
-            *k = r;
-        }
-    }
-    known
+        .collect()
 }
 
 const COMET_MATCH_ARCSEC: f64 = 15.0;
