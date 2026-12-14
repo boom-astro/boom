@@ -5405,7 +5405,7 @@ mod tests {
         assert_eq!(body["data"]["users"][0]["is_admin"], false);
         assert_eq!(
             body["data"]["available_acls"],
-            serde_json::json!(["winter", "ztf_partnership", "ztf_caltech"])
+            serde_json::json!(["decam", "winter", "ztf_partnership", "ztf_caltech"])
         );
 
         let resp = test::call_service(

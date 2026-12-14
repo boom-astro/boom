@@ -207,13 +207,15 @@ pub struct BabamulUser {
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, ToSchema, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum BabamulAcl {
+    Decam,
     Winter,
     ZtfPartnership,
     ZtfCaltech,
 }
 
 impl BabamulAcl {
-    pub const ALL: [BabamulAcl; 3] = [
+    pub const ALL: [BabamulAcl; 4] = [
+        BabamulAcl::Decam,
         BabamulAcl::Winter,
         BabamulAcl::ZtfPartnership,
         BabamulAcl::ZtfCaltech,

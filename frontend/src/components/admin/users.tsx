@@ -24,6 +24,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 const PAGE_SIZE = 50;
 
 const ACL_LABELS: Record<string, string> = {
+  decam: "DECam",
   winter: "WINTER",
   ztf_partnership: "ZTF partnership",
   ztf_caltech: "ZTF Caltech",
