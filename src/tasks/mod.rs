@@ -304,7 +304,9 @@ pub const TASKS: &[TaskSpec] = &[
                       one at a time or a night at a time, and a track that would lose more \
                       than a quarter of its detections, or keep fewer than 4, is deleted. \
                       Unidentified tracks over two nights are left to the two-night rule. \
-                      Holds the tracks lock one batch at a time. Run with dry_run first.",
+                      A first or last night a week or more past the others is dropped when \
+                      the linker would not attach it now. Holds the tracks lock one batch \
+                      at a time. Run with dry_run first.",
         idempotent: true,
         destructive: true,
         params_schema: || schema_of::<hold_tracks_to_precision::HoldTracksToPrecisionParams>(),

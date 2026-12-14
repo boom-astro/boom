@@ -485,12 +485,20 @@ pub fn observed(members: &[Member], epochs: &[f64], itf: &[ItfObservation]) -> V
 }
 
 pub fn within_reach(own: &[f64], jd: f64) -> bool {
+    within_arcs(own, jd, 1.0)
+}
+
+fn within_arcs(own: &[f64], jd: f64, arcs: f64) -> bool {
     let nights: HashSet<i64> = own.iter().map(|&j| night_at(j, None)).collect();
     let (first, last) = own
         .iter()
         .fold((f64::MAX, f64::MIN), |(lo, hi), &j| (lo.min(j), hi.max(j)));
-    let arc = last - first;
-    nights.len() >= 2 && (first - arc..=last + arc).contains(&jd)
+    let reach = arcs * (last - first);
+    nights.len() >= 2 && (first - reach..=last + reach).contains(&jd)
+}
+
+pub fn bridged(own: &[f64], jd: f64, mag_spread: Option<f64>) -> bool {
+    within_arcs(own, jd, MAX_BRIDGED_ARCS) && mag_spread.is_none_or(|s| s <= MAX_BRIDGED_MAG_SPREAD)
 }
 
 /// Flag for a track whose detections cannot pin an orbit down.
@@ -503,6 +511,8 @@ pub const UNSEEN: &str = "unseen";
 
 pub const MAX_TWO_NIGHT_RMS_RATIO: f64 = 3.0;
 pub const MAX_TWO_NIGHT_MAG_SPREAD: f64 = 1.0;
+const MAX_BRIDGED_ARCS: f64 = 10.0;
+const MAX_BRIDGED_MAG_SPREAD: f64 = 1.0;
 
 /// Above a rotating elongated asteroid or the calibration offset between two
 /// surveys, under the 3 mag the linker rejects at. A comet in outburst can still

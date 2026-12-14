@@ -1,10 +1,10 @@
-use crate::utils::heliolinc::{is_bound, Conics, State};
+use crate::utils::heliolinc::{is_bound, night_magnitude_spread, Conics, State};
 use crate::utils::linking::{angular_separation_deg, night_of, Detection};
 use crate::utils::orbit_fit::{
     fit_within, predict_radec, predict_radec_seen_from, Observation, OrbitFit,
 };
 use crate::utils::sso_geometry::{observer_position, Site};
-use crate::utils::tracks::{member_of, within_reach};
+use crate::utils::tracks::{bridged, member_of, within_reach};
 use std::collections::{BTreeMap, HashSet};
 
 const BASE_RADIUS_ARCSEC: f64 = 60.0;
@@ -207,16 +207,15 @@ impl Pool {
         let mut accepted = Vec::new();
         let mut fit = None;
         for d in candidates {
-            if member_of(&d).is_none() {
-                let own: Vec<f64> = grown
-                    .members
-                    .iter()
-                    .filter(|m| member_of(m).is_some())
-                    .map(|m| m.jd)
-                    .collect();
-                if !within_reach(&own, d.jd) {
-                    continue;
-                }
+            let own: Vec<f64> = grown
+                .members
+                .iter()
+                .filter(|m| member_of(m).is_some())
+                .map(|m| m.jd)
+                .collect();
+            let near = within_reach(&own, d.jd);
+            if !near && (member_of(&d).is_none() || !bridged(&own, d.jd, None)) {
+                continue;
             }
             if grown.predicts(&d, site).is_none() {
                 continue;
@@ -227,6 +226,13 @@ impl Pool {
             else {
                 continue;
             };
+            if !near {
+                let with: Vec<&Detection> = grown.members.iter().chain([&d]).collect();
+                let spread = night_magnitude_spread(&f.state, f.epoch_jd, &with);
+                if !bridged(&own, d.jd, spread) {
+                    continue;
+                }
+            }
             grown.members.push(d);
             grown.state = f.state;
             grown.epoch_jd = f.epoch_jd;
@@ -324,12 +330,25 @@ pub fn reproduced(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::heliolinc::magnitude_term;
     use crate::utils::identify::predict_radec_from;
     use crate::utils::orbit_fit::fit_orbit;
     use crate::utils::sso_geometry::{heliocentric_position, OrbitalElements, ZTF};
 
     fn object(mean_anomaly: f64) -> OrbitalElements {
         OrbitalElements::elliptical(2460012.0, 2.44, 0.08, 7.5, 90.0, 141.0, mean_anomaly)
+    }
+
+    fn apparent_mag(el: &OrbitalElements, jd: f64) -> f64 {
+        let (a, b) = (
+            heliocentric_position(el, jd - 0.05),
+            heliocentric_position(el, jd + 0.05),
+        );
+        let state = State {
+            pos: heliocentric_position(el, jd),
+            vel: std::array::from_fn(|k| (b[k] - a[k]) / 0.1),
+        };
+        15.0 + magnitude_term(&state, jd, jd).expect("propagates")
     }
 
     fn seen(el: &OrbitalElements, nights: &[f64], first_id: i64) -> Vec<Detection> {
@@ -345,7 +364,7 @@ mod tests {
                         jd,
                         ra,
                         dec,
-                        mag: Some(19.0),
+                        mag: Some(apparent_mag(el, jd)),
                         mag_err: Some(0.1),
                         band: Some('r'),
                         site: None,
@@ -411,6 +430,23 @@ mod tests {
         let ids: HashSet<i64> = attached.iter().map(|d| d.id).collect();
         assert_eq!(ids, same.iter().map(|d| d.id).collect());
         assert!(fit.rms_arcsec <= 2.0);
+    }
+
+    #[test]
+    fn test_a_night_of_ours_far_beyond_the_tracks_arc_or_brightness_is_left() {
+        let el = object(291.0);
+        let target = stored(&el, &STORED_NIGHTS);
+        let far = seen(&el, &[STORED_NIGHTS[3] + 75.0], 100);
+        assert!(Pool::new(far)
+            .attach(&target, &ZTF, 2.0, Conics::Bound)
+            .is_none());
+        let mut brighter = seen(&el, &LATER_NIGHTS[..1], 200);
+        for d in &mut brighter {
+            d.mag = d.mag.map(|m| m - 2.0);
+        }
+        assert!(Pool::new(brighter)
+            .attach(&target, &ZTF, 2.0, Conics::Bound)
+            .is_none());
     }
 
     #[test]
