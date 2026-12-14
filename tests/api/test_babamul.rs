@@ -1069,7 +1069,7 @@ mod tests {
             );
         }
 
-        for value in ["L2", "LSSTA", "1a"] {
+        for value in ["L2", "LSSTA", "1a", "ROMANA", "ROMAN-1a"] {
             let req = test::TestRequest::get()
                 .uri(&format!("/babamul/objects?object_id={}", value))
                 .insert_header(("Authorization", format!("Bearer {}", test_user.token)))
@@ -1079,6 +1079,34 @@ mod tests {
                 resp.status(),
                 StatusCode::BAD_REQUEST,
                 "Should reject invalid object_id pattern '{}'",
+                value
+            );
+        }
+
+        for value in ["R", "ROMAN", "ROMAN-", "ROMAN-123", "roman123"] {
+            let req = test::TestRequest::get()
+                .uri(&format!("/babamul/objects?object_id={}", value))
+                .insert_header(("Authorization", format!("Bearer {}", test_user.token)))
+                .to_request();
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::OK,
+                "Should accept valid object_id pattern '{}'",
+                value
+            );
+        }
+
+        for value in ["C", "T2025", "C202510011234567p123456"] {
+            let req = test::TestRequest::get()
+                .uri(&format!("/babamul/objects?object_id={}", value))
+                .insert_header(("Authorization", format!("Bearer {}", test_user.token)))
+                .to_request();
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "Should refuse DECam object_id '{}' without DECam access",
                 value
             );
         }
@@ -5405,7 +5433,7 @@ mod tests {
         assert_eq!(body["data"]["users"][0]["is_admin"], false);
         assert_eq!(
             body["data"]["available_acls"],
-            serde_json::json!(["winter", "ztf_partnership", "ztf_caltech"])
+            serde_json::json!(["decam", "winter", "ztf_partnership", "ztf_caltech"])
         );
 
         let resp = test::call_service(

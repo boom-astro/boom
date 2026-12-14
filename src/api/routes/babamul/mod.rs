@@ -207,13 +207,15 @@ pub struct BabamulUser {
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, ToSchema, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum BabamulAcl {
+    Decam,
     Winter,
     ZtfPartnership,
     ZtfCaltech,
 }
 
 impl BabamulAcl {
-    pub const ALL: [BabamulAcl; 3] = [
+    pub const ALL: [BabamulAcl; 4] = [
+        BabamulAcl::Decam,
         BabamulAcl::Winter,
         BabamulAcl::ZtfPartnership,
         BabamulAcl::ZtfCaltech,
@@ -232,6 +234,17 @@ impl BabamulUser {
             vec![1, 2]
         } else {
             vec![1]
+        }
+    }
+
+    pub fn survey_access(&self, survey: &Survey) -> Result<(), HttpResponse> {
+        match survey {
+            Survey::Ztf | Survey::Lsst | Survey::Roman => Ok(()),
+            Survey::Decam if self.has_acl(BabamulAcl::Decam) => Ok(()),
+            Survey::Decam => Err(response::forbidden("DECam data requires DECam access")),
+            _ => Err(response::bad_request(&format!(
+                "Unsupported survey: {survey}. Supported surveys are: ztf, lsst, roman, decam"
+            ))),
         }
     }
 }

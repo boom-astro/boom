@@ -1,8 +1,11 @@
-use crate::alert::{LsstCandidate, ZtfCandidate};
+use crate::alert::{DecamCandidate, LsstCandidate, RomanCandidate, ZtfCandidate};
 use crate::api::limits::{large_query_slot, next_result, DEFAULT_QUERY_MAX_TIME};
 use crate::api::models::response;
 use crate::api::routes::babamul::BabamulUser;
-use crate::enrichment::{LsstAlertProperties, ZtfAlertClassifications, ZtfAlertProperties};
+use crate::enrichment::{
+    DecamAlertProperties, LsstAlertProperties, RomanAlertProperties, ZtfAlertClassifications,
+    ZtfAlertProperties,
+};
 use crate::utils::cosmology::luminosity_distance_mpc;
 use crate::utils::enums::Survey;
 use crate::utils::moc::{
@@ -55,6 +58,42 @@ pub struct EnrichedLsstAlert {
     pub properties: Option<LsstAlertProperties>,
 }
 
+#[derive(Debug, serde::Serialize, serde::Deserialize, ToSchema)]
+pub struct EnrichedRomanAlert {
+    #[serde(alias = "_id")]
+    pub candid: i64,
+    #[serde(rename = "objectId")]
+    pub object_id: String,
+    pub candidate: RomanCandidate,
+    pub properties: Option<RomanAlertProperties>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, ToSchema)]
+pub struct EnrichedDecamAlert {
+    #[serde(alias = "_id")]
+    pub candid: i64,
+    #[serde(rename = "objectId")]
+    pub object_id: String,
+    #[schema(value_type = Object)]
+    pub candidate: DecamCandidate,
+    #[schema(value_type = Object)]
+    pub properties: Option<DecamAlertProperties>,
+}
+
+pub fn magnitude_key(survey: &Survey) -> &'static str {
+    match survey {
+        Survey::Decam => "candidate.magap",
+        _ => "candidate.magpsf",
+    }
+}
+
+fn reliability_key(survey: &Survey) -> &'static str {
+    match survey {
+        Survey::Ztf => "candidate.drb",
+        _ => "candidate.reliability",
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ToSchema)]
 struct AlertsQuery {
     object_id: Option<String>,
@@ -84,13 +123,15 @@ struct AlertsQuery {
 enum AlertsQueryResult {
     ZtfAlerts(Vec<EnrichedZtfAlert>),
     LsstAlerts(Vec<EnrichedLsstAlert>),
+    RomanAlerts(Vec<EnrichedRomanAlert>),
+    DecamAlerts(Vec<EnrichedDecamAlert>),
 }
 
 #[utoipa::path(
     get,
     path = "/babamul/surveys/{survey}/alerts",
     params(
-        ("survey" = Survey, Path, description = "Name of the survey (e.g., ztf, lsst)"),
+        ("survey" = Survey, Path, description = "Name of the survey: ztf, lsst, roman, or decam with DECam access"),
         ("object_id" = Option<String>, Query, description = "Object ID to filter alerts"),
         ("ra" = Option<f64>, Query, description = "Right Ascension in degrees for cone search"),
         ("dec" = Option<f64>, Query, description = "Declination in degrees for cone search"),
@@ -132,6 +173,9 @@ pub async fn get_alerts(
         }
     };
     let survey = path.into_inner();
+    if let Err(response) = current_user.survey_access(&survey) {
+        return response;
+    }
     let _slot = match large_query_slot().await {
         Ok(slot) => slot,
         Err(response) => return response,
@@ -221,20 +265,11 @@ pub async fn get_alerts(
         if let Some(max_magpsf) = query.max_magpsf {
             magpsf_filter.insert("$lte", max_magpsf);
         }
-        filter_doc.insert("candidate.magpsf", magpsf_filter);
+        filter_doc.insert(magnitude_key(&survey), magpsf_filter);
     }
 
     // we should handle having one OR the other and not requiring both min and max for the DRB filter
     if query.min_drb.is_some() || query.max_drb.is_some() {
-        let drb_key = match survey {
-            Survey::Ztf => "candidate.drb",
-            Survey::Lsst => "candidate.reliability",
-            _ => {
-                return response::bad_request(
-                    "Invalid survey specified, only ZTF and LSST are supported",
-                );
-            }
-        };
         let mut drb_filter = Document::new();
         if let Some(min_drb) = query.min_drb {
             drb_filter.insert("$gte", min_drb);
@@ -242,11 +277,16 @@ pub async fn get_alerts(
         if let Some(max_drb) = query.max_drb {
             drb_filter.insert("$lte", max_drb);
         }
-        filter_doc.insert(drb_key, drb_filter);
+        filter_doc.insert(reliability_key(&survey), drb_filter);
     }
 
     if let Some(is_positive) = query.is_positive {
-        filter_doc.insert("candidate.isdiffpos", is_positive);
+        if survey == Survey::Decam {
+            let sign = if is_positive { "$gt" } else { "$lte" };
+            filter_doc.insert("candidate.forcediffimflux", doc! { sign: 0.0 });
+        } else {
+            filter_doc.insert("candidate.isdiffpos", is_positive);
+        }
     }
 
     if let Some(is_rock) = query.is_rock {
@@ -291,83 +331,66 @@ pub async fn get_alerts(
 
     match survey {
         Survey::Ztf => {
-            let alerts_collection: Collection<EnrichedZtfAlert> =
-                db.collection(&format!("{}_alerts", survey));
-            let mut find = alerts_collection
-                .find(filter_doc)
-                .sort(doc! { "_id": 1 })
-                .skip(skip)
-                .limit(limit as i64)
-                .max_time(DEFAULT_QUERY_MAX_TIME);
-            if let Some(hint) = epoch_index {
-                find = find.hint(hint);
-            }
-            let mut alert_cursor = match find.await {
-                Ok(cursor) => cursor,
-                Err(error) => {
-                    return response::internal_error(&format!(
-                        "error retrieving alerts for survey {}: {}",
-                        survey, error
-                    ));
-                }
-            };
-
-            let mut results: Vec<EnrichedZtfAlert> = Vec::new();
-            let mut bytes_read = 0;
-            while let Some(alert_doc) = match next_result(&mut alert_cursor, &mut bytes_read).await
-            {
-                Ok(doc) => doc,
-                Err(e) => return e.into_response("error getting documents"),
-            } {
-                results.push(alert_doc);
-            }
-            return response::ok_ser(
-                &format!("found {} alerts matching query", results.len()),
-                &results,
-            );
+            find_alerts::<EnrichedZtfAlert>(&db, survey, filter_doc, skip, limit, epoch_index).await
         }
         Survey::Lsst => {
-            let alerts_collection: Collection<EnrichedLsstAlert> =
-                db.collection(&format!("{}_alerts", survey));
-            let mut find = alerts_collection
-                .find(filter_doc)
-                .sort(doc! { "_id": 1 })
-                .skip(skip)
-                .limit(limit as i64)
-                .max_time(DEFAULT_QUERY_MAX_TIME);
-            if let Some(hint) = epoch_index {
-                find = find.hint(hint);
-            }
-            let mut alert_cursor = match find.await {
-                Ok(cursor) => cursor,
-                Err(error) => {
-                    return response::internal_error(&format!(
-                        "error retrieving alerts for objects: {}",
-                        error
-                    ));
-                }
-            };
-
-            let mut results: Vec<EnrichedLsstAlert> = Vec::new();
-            let mut bytes_read = 0;
-            while let Some(alert_doc) = match next_result(&mut alert_cursor, &mut bytes_read).await
-            {
-                Ok(doc) => doc,
-                Err(e) => return e.into_response("error getting documents"),
-            } {
-                results.push(alert_doc);
-            }
-            return response::ok_ser(
-                &format!("found {} alerts matching query", results.len()),
-                &results,
-            );
+            find_alerts::<EnrichedLsstAlert>(&db, survey, filter_doc, skip, limit, epoch_index)
+                .await
+        }
+        Survey::Roman => {
+            find_alerts::<EnrichedRomanAlert>(&db, survey, filter_doc, skip, limit, epoch_index)
+                .await
         }
         _ => {
-            return response::bad_request(
-                "Invalid survey specified, only ZTF and LSST are supported",
-            );
+            find_alerts::<EnrichedDecamAlert>(&db, survey, filter_doc, skip, limit, epoch_index)
+                .await
         }
     }
+}
+
+async fn find_alerts<T>(
+    db: &Database,
+    survey: Survey,
+    filter_doc: Document,
+    skip: u64,
+    limit: u32,
+    hint: Option<Hint>,
+) -> HttpResponse
+where
+    T: serde::de::DeserializeOwned + serde::Serialize + Send + Sync + Unpin,
+{
+    let alerts_collection: Collection<T> = db.collection(&format!("{}_alerts", survey));
+    let mut find = alerts_collection
+        .find(filter_doc)
+        .sort(doc! { "_id": 1 })
+        .skip(skip)
+        .limit(limit as i64)
+        .max_time(DEFAULT_QUERY_MAX_TIME);
+    if let Some(hint) = hint {
+        find = find.hint(hint);
+    }
+    let mut alert_cursor = match find.await {
+        Ok(cursor) => cursor,
+        Err(error) => {
+            return response::internal_error(&format!(
+                "error retrieving alerts for survey {}: {}",
+                survey, error
+            ));
+        }
+    };
+
+    let mut results: Vec<T> = Vec::new();
+    let mut bytes_read = 0;
+    while let Some(alert_doc) = match next_result(&mut alert_cursor, &mut bytes_read).await {
+        Ok(doc) => doc,
+        Err(e) => return e.into_response("error getting documents"),
+    } {
+        results.push(alert_doc);
+    }
+    response::ok_ser(
+        &format!("found {} alerts matching query", results.len()),
+        &results,
+    )
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ToSchema)]
@@ -392,6 +415,8 @@ struct AlertsConeSearchQuery {
 enum AlertsConeSearchResult {
     ZtfAlerts(HashMap<String, Vec<EnrichedZtfAlert>>),
     LsstAlerts(HashMap<String, Vec<EnrichedLsstAlert>>),
+    RomanAlerts(HashMap<String, Vec<EnrichedRomanAlert>>),
+    DecamAlerts(HashMap<String, Vec<EnrichedDecamAlert>>),
 }
 
 async fn cone_search_by_coordinates<T>(
@@ -478,7 +503,7 @@ where
     post,
     path = "/babamul/surveys/{survey}/alerts/cone-search",
     params(
-        ("survey" = Survey, Path, description = "Name of the survey (e.g., ztf, lsst)"),
+        ("survey" = Survey, Path, description = "Name of the survey: ztf, lsst, roman, or decam with DECam access"),
     ),
     request_body = AlertsConeSearchQuery,
     responses(
@@ -502,6 +527,9 @@ pub async fn cone_search_alerts(
         }
     };
     let survey = path.into_inner();
+    if let Err(response) = current_user.survey_access(&survey) {
+        return response;
+    }
     let _slot = match large_query_slot().await {
         Ok(slot) => slot,
         Err(response) => return response,
@@ -546,18 +574,9 @@ pub async fn cone_search_alerts(
         if let Some(max_magpsf) = query.max_magpsf {
             magpsf_filter.insert("$lte", max_magpsf);
         }
-        base_filter_doc.insert("candidate.magpsf", magpsf_filter);
+        base_filter_doc.insert(magnitude_key(&survey), magpsf_filter);
     }
     if query.min_drb.is_some() || query.max_drb.is_some() {
-        let drb_key = match survey {
-            Survey::Ztf => "candidate.drb",
-            Survey::Lsst => "candidate.reliability",
-            _ => {
-                return response::bad_request(
-                    "Invalid survey specified, only ZTF and LSST are supported",
-                );
-            }
-        };
         let mut drb_filter = Document::new();
         if let Some(min_drb) = query.min_drb {
             drb_filter.insert("$gte", min_drb);
@@ -565,7 +584,7 @@ pub async fn cone_search_alerts(
         if let Some(max_drb) = query.max_drb {
             drb_filter.insert("$lte", max_drb);
         }
-        base_filter_doc.insert(drb_key, drb_filter);
+        base_filter_doc.insert(reliability_key(&survey), drb_filter);
     }
     if let Some(is_rock) = query.is_rock {
         base_filter_doc.insert("properties.rock", is_rock);
@@ -601,7 +620,26 @@ pub async fn cone_search_alerts(
             )
             .await
         }
-        _ => response::bad_request("Invalid survey specified, only ZTF and LSST are supported"),
+        Survey::Roman => {
+            cone_search_by_coordinates::<EnrichedRomanAlert>(
+                &db,
+                survey,
+                coordinates,
+                base_filter_doc,
+                radius_radians,
+            )
+            .await
+        }
+        _ => {
+            cone_search_by_coordinates::<EnrichedDecamAlert>(
+                &db,
+                survey,
+                coordinates,
+                base_filter_doc,
+                radius_radians,
+            )
+            .await
+        }
     }
 }
 
@@ -830,11 +868,18 @@ pub struct LsstAlertSkymapSearchResult {
     pub host_searched_prob_vol: Option<f64>,
 }
 
+#[derive(Debug, serde::Serialize)]
+struct SkymapSearchResult<T> {
+    #[serde(flatten)]
+    alert: T,
+    host_searched_prob_vol: Option<f64>,
+}
+
 #[utoipa::path(
     post,
     path = "/babamul/surveys/{survey}/alerts/skymap-search",
     params(
-        ("survey" = Survey, Path, description = "Name of the survey (e.g., ztf, lsst)"),
+        ("survey" = Survey, Path, description = "Name of the survey: ztf, lsst, roman, or decam with DECam access"),
     ),
     request_body = AlertsSkymapSearchQuery,
     responses(
@@ -858,6 +903,9 @@ pub async fn skymap_search_alerts(
         }
     };
     let survey = path.into_inner();
+    if let Err(response) = current_user.survey_access(&survey) {
+        return response;
+    }
 
     let time_window = query.end_jd - query.start_jd;
     if time_window <= 0.0 {
@@ -999,18 +1047,9 @@ pub async fn skymap_search_alerts(
         if let Some(max_magpsf) = query.max_magpsf {
             magpsf_filter.insert("$lte", max_magpsf);
         }
-        filter_doc.insert("candidate.magpsf", magpsf_filter);
+        filter_doc.insert(magnitude_key(&survey), magpsf_filter);
     }
     if query.min_drb.is_some() || query.max_drb.is_some() {
-        let drb_key = match survey {
-            Survey::Ztf => "candidate.drb",
-            Survey::Lsst => "candidate.reliability",
-            _ => {
-                return response::bad_request(
-                    "Invalid survey specified, only ZTF and LSST are supported",
-                );
-            }
-        };
         let mut drb_filter = Document::new();
         if let Some(min_drb) = query.min_drb {
             drb_filter.insert("$gte", min_drb);
@@ -1018,7 +1057,7 @@ pub async fn skymap_search_alerts(
         if let Some(max_drb) = query.max_drb {
             drb_filter.insert("$lte", max_drb);
         }
-        filter_doc.insert(drb_key, drb_filter);
+        filter_doc.insert(reliability_key(&survey), drb_filter);
     }
     if let Some(is_rock) = query.is_rock {
         filter_doc.insert("properties.rock", is_rock);
@@ -1079,10 +1118,50 @@ pub async fn skymap_search_alerts(
                 Err(resp) => return resp,
             }
         }
-        _ => {
-            return response::bad_request(
-                "Invalid survey specified, only ZTF and LSST are supported",
+        Survey::Roman => {
+            match collect_and_wrap_skymap_alerts::<EnrichedRomanAlert, _, _, _>(
+                &db,
+                survey,
+                filter_doc,
+                &mode,
+                limit,
+                |alert| {
+                    (
+                        alert.candidate.dia_source.ra,
+                        alert.candidate.dia_source.dec,
+                    )
+                },
+                |alert| alert.object_id.as_str(),
+                |alert, host_searched_prob_vol| SkymapSearchResult {
+                    alert,
+                    host_searched_prob_vol,
+                },
             )
+            .await
+            {
+                Ok(result) => result,
+                Err(resp) => return resp,
+            }
+        }
+        _ => {
+            match collect_and_wrap_skymap_alerts::<EnrichedDecamAlert, _, _, _>(
+                &db,
+                survey,
+                filter_doc,
+                &mode,
+                limit,
+                |alert| (alert.candidate.candidate.ra, alert.candidate.candidate.dec),
+                |alert| alert.object_id.as_str(),
+                |alert, host_searched_prob_vol| SkymapSearchResult {
+                    alert,
+                    host_searched_prob_vol,
+                },
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(resp) => return resp,
+            }
         }
     };
 

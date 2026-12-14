@@ -1,10 +1,11 @@
-//! Babamul is an optional component of ZTF and LSST enrichment pipelines,
+//! Babamul is an optional component of ZTF, LSST and Roman enrichment pipelines,
 //! which sends enriched alerts to various Kafka topics for public consumption.
-use crate::alert::{LsstCandidate, ZtfCandidate};
+use crate::alert::{LsstCandidate, RomanCandidate, ZtfCandidate};
 use crate::conf::AppConfig;
 use crate::enrichment::lsst::{
     is_in_footprint, LsstAlertForEnrichment, LsstAlertProperties, IS_HOSTED_SCORE_THRESH,
 };
+use crate::enrichment::roman::{RomanAlertForEnrichment, RomanAlertProperties, RomanSurveyMatches};
 use crate::enrichment::ztf::{ZtfAlertForEnrichment, ZtfAlertProperties};
 use crate::enrichment::EnrichmentWorkerError;
 use crate::scheduler::record_kafka_alert_published;
@@ -182,6 +183,21 @@ impl From<Option<crate::enrichment::lsst::LsstSurveyMatches>> for BabamulSurveyM
                     lsst: None, // Naturally, no LSST match for an LSST alert
                 }
             }
+            None => BabamulSurveyMatches::default(),
+        }
+    }
+}
+
+impl From<Option<RomanSurveyMatches>> for BabamulSurveyMatches {
+    fn from(opt: Option<RomanSurveyMatches>) -> Self {
+        match opt {
+            Some(roman_matches) => BabamulSurveyMatches {
+                ztf: roman_matches
+                    .ztf
+                    .map(|m| m.into())
+                    .filter(|m: &BabamulSurveyMatch| !m.prv_candidates.is_empty()),
+                lsst: roman_matches.lsst.map(|m| m.into()),
+            },
             None => BabamulSurveyMatches::default(),
         }
     }
@@ -431,15 +447,87 @@ impl BabamulZtfAlert {
     }
 }
 
+/// Enriched Roman alert
+#[serdavro]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct BabamulRomanAlert {
+    pub candid: i64,
+    #[serde(rename = "objectId")]
+    pub object_id: String,
+    pub candidate: RomanCandidate,
+    pub prv_candidates: Vec<AlertPhotometry>,
+    pub fp_hists: Vec<ForcedPhotometry>,
+    pub properties: RomanAlertProperties,
+    pub survey_matches: BabamulSurveyMatches,
+}
+
+impl BabamulRomanAlert {
+    /// Also says whether the alert has a host galaxy, which picks its topic.
+    pub fn from_alert_and_properties(
+        alert: RomanAlertForEnrichment,
+        properties: RomanAlertProperties,
+    ) -> (Self, bool) {
+        let hosted = alert
+            .host_galaxy
+            .is_some_and(|host_galaxy| host_galaxy.best_host.is_some());
+        let alert = BabamulRomanAlert {
+            candid: alert.candid,
+            object_id: alert.object_id,
+            candidate: alert.candidate,
+            prv_candidates: alert
+                .prv_candidates
+                .into_iter()
+                .filter_map(|p| {
+                    Some(AlertPhotometry {
+                        jd: p.jd,
+                        flux: p.flux?,
+                        flux_err: p.flux_err,
+                        band: p.band?,
+                        ra: p.ra?,
+                        dec: p.dec?,
+                    })
+                })
+                .collect(),
+            fp_hists: alert
+                .fp_hists
+                .into_iter()
+                .filter_map(|p| {
+                    Some(ForcedPhotometry {
+                        jd: p.jd,
+                        flux: p.flux,
+                        flux_err: p.flux_err,
+                        band: p.band?,
+                    })
+                })
+                .collect(),
+            properties,
+            survey_matches: alert.survey_matches.into(),
+        };
+        (alert, hosted)
+    }
+
+    pub fn compute_babamul_category(&self, hosted: bool) -> String {
+        let category = if self.survey_matches.lsst.is_some() {
+            "lsst-match."
+        } else {
+            "no-lsst-match."
+        };
+        let host = if hosted { "hosted" } else { "hostless" };
+        format!("{}{}", category, host)
+    }
+}
+
 enum EnrichedAlert<'a> {
     Lsst(&'a BabamulLsstAlert),
     Ztf(&'a BabamulZtfAlert),
+    Roman(&'a BabamulRomanAlert),
 }
 
 pub struct Babamul {
     kafka_producer: rdkafka::producer::FutureProducer,
     lsst_avro_schema: Schema,
     ztf_avro_schema: Schema,
+    roman_avro_schema: Schema,
     kafka_admin_client: AdminClient<DefaultClientContext>,
     topic_retention_ms: i64,
     // A cache for Kafka topics we've checked exist and match retention policy
@@ -473,6 +561,7 @@ impl Babamul {
         // Generate Avro schemas
         let lsst_avro_schema = BabamulLsstAlert::get_schema();
         let ztf_avro_schema = BabamulZtfAlert::get_schema();
+        let roman_avro_schema = BabamulRomanAlert::get_schema();
 
         // Create Kafka Admin client
         let admin_client: AdminClient<DefaultClientContext> = rdkafka::config::ClientConfig::new()
@@ -488,6 +577,7 @@ impl Babamul {
             kafka_producer,
             lsst_avro_schema,
             ztf_avro_schema,
+            roman_avro_schema,
             kafka_admin_client: admin_client,
             topic_retention_ms: babamul_retention_ms,
             checked_topics: Mutex::new(HashSet::new()),
@@ -571,34 +661,22 @@ impl Babamul {
 
     #[instrument(skip_all, err)]
     fn alert_to_avro_bytes(&self, alert: EnrichedAlert) -> Result<Vec<u8>, EnrichmentWorkerError> {
+        let schema = match alert {
+            EnrichedAlert::Lsst(_) => &self.lsst_avro_schema,
+            EnrichedAlert::Ztf(_) => &self.ztf_avro_schema,
+            EnrichedAlert::Roman(_) => &self.roman_avro_schema,
+        };
+        // Compressed at the Kafka level instead (zstd)
+        let mut writer = Writer::with_codec(schema, Vec::new(), apache_avro::Codec::Null);
         match alert {
-            EnrichedAlert::Lsst(a) => {
-                let mut writer = Writer::with_codec(
-                    &self.lsst_avro_schema,
-                    Vec::new(),
-                    apache_avro::Codec::Null, // Compressed at the Kafka level instead (zstd)
-                );
-                writer
-                    .append_serdavro(a)
-                    .map_err(|e| EnrichmentWorkerError::Serialization(e.to_string()))?;
-                writer
-                    .into_inner()
-                    .map_err(|e| EnrichmentWorkerError::Serialization(e.to_string()))
-            }
-            EnrichedAlert::Ztf(a) => {
-                let mut writer = Writer::with_codec(
-                    &self.ztf_avro_schema,
-                    Vec::new(),
-                    apache_avro::Codec::Null, // Compressed at the Kafka level instead (zstd)
-                );
-                writer
-                    .append_serdavro(a)
-                    .map_err(|e| EnrichmentWorkerError::Serialization(e.to_string()))?;
-                writer
-                    .into_inner()
-                    .map_err(|e| EnrichmentWorkerError::Serialization(e.to_string()))
-            }
+            EnrichedAlert::Lsst(a) => writer.append_serdavro(a),
+            EnrichedAlert::Ztf(a) => writer.append_serdavro(a),
+            EnrichedAlert::Roman(a) => writer.append_serdavro(a),
         }
+        .map_err(|e| EnrichmentWorkerError::Serialization(e.to_string()))?;
+        writer
+            .into_inner()
+            .map_err(|e| EnrichmentWorkerError::Serialization(e.to_string()))
     }
 
     /// Ensure the given topic exists with the desired retention policy
@@ -765,6 +843,34 @@ impl Babamul {
         self.send_alerts_by_topic(alerts_by_topic, |a| EnrichedAlert::Ztf(a))
             .await
     }
+
+    #[instrument(skip_all, err)]
+    pub async fn process_roman_alerts(
+        &self,
+        alerts: Vec<(BabamulRomanAlert, bool)>,
+    ) -> Result<usize, EnrichmentWorkerError> {
+        let mut alerts_by_topic: HashMap<String, Vec<BabamulRomanAlert>> = HashMap::new();
+        for (alert, hosted) in alerts {
+            let dia_source = &alert.candidate.dia_source;
+            let reliable = matches!(
+                (dia_source.reliability, dia_source.reliability_threshold),
+                (Some(reliability), Some(threshold)) if reliability >= threshold
+            );
+            if !reliable || alert.properties.rock {
+                continue;
+            }
+            let topic_name = format!("babamul.roman.{}", alert.compute_babamul_category(hosted));
+            alerts_by_topic.entry(topic_name).or_default().push(alert);
+        }
+
+        if alerts_by_topic.is_empty() {
+            tracing::debug!("No Roman alerts to send to Babamul");
+            return Ok(0);
+        }
+
+        self.send_alerts_by_topic(alerts_by_topic, |a| EnrichedAlert::Roman(a))
+            .await
+    }
 }
 
 fn survey_from_topic(topic_name: &str) -> &'static str {
@@ -772,6 +878,8 @@ fn survey_from_topic(topic_name: &str) -> &'static str {
         "ZTF"
     } else if topic_name.starts_with("babamul.lsst.") {
         "LSST"
+    } else if topic_name.starts_with("babamul.roman.") {
+        "ROMAN"
     } else {
         "unknown"
     }

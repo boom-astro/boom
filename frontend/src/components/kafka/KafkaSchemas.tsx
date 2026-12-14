@@ -2,7 +2,7 @@ import { type ReactNode } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { AvroSchema } from "@/lib/api";
-import { SURVEYS, ZTF, type Survey } from "@/lib/constants";
+import { LSST, SURVEYS, ZTF, type Survey } from "@/lib/constants";
 import { SchemaViewer } from "@/components/SchemaViewer";
 
 const getFieldDescriptions = (survey: Survey): Record<string, ReactNode> => ({
@@ -34,7 +34,7 @@ const getFieldDescriptions = (survey: Survey): Record<string, ReactNode> => ({
         <br/>- <code className="text-chart-2">True</code> if <code>sgscore1</code> = 0.5, <code>distpsnr1</code> &lt; 0.5 arcsec and any of <code>sgmag1</code>/<code>srmag1</code>/<code>simag1</code> &lt; 17.0.
       </>
     ),
-  } : {
+  } : survey === LSST ? {
     rock: (
       <>
         <code className="text-chart-2">True</code> if the alert has an <code>ss_object_id</code> (Solar System object identifier).
@@ -54,6 +54,12 @@ const getFieldDescriptions = (survey: Survey): Record<string, ReactNode> => ({
         <br/>- <code className="text-chart-2">True</code> if distance &le; 20.0 arcsec, score &gt; 0.5 and white magnitude &le; 15.0 (bright star).
         <br/>- <code className="text-destructive">False</code> if inside the footprint but no bright star nearby.
         <br/>- <code className="text-destructive">None</code> if outside the LSST footprint.
+      </>
+    ),
+  } : {
+    rock: (
+      <>
+        <code className="text-chart-2">True</code> if the alert matches a known Solar System object, or RAPID flags it as a moving-object candidate.
       </>
     ),
   },
@@ -96,7 +102,7 @@ export default function KafkaSchemas({ schemas }: { schemas: Record<string, Avro
 
   return (
     <Tabs defaultValue="lsst">
-      <TabsList className="grid w-full grid-cols-3">
+      <TabsList className="grid w-full grid-cols-4">
         {SURVEYS.filter((s) => schemas[s]).map((s) => (
           <TabsTrigger key={s} value={s}>{s.toUpperCase()}</TabsTrigger>
         ))}

@@ -10,8 +10,9 @@ export const ACKNOWLEDGMENTS_TEXT =
 // string end to end rather than a display label.
 export const ZTF = "ztf";
 export const LSST = "lsst";
+export const ROMAN = "roman";
 
-export const SURVEYS = [LSST, ZTF] as const;
+export const SURVEYS = [LSST, ZTF, ROMAN] as const;
 
 export const SURVEY_COLORS = {
   ztf: "var(--chart-1)",
@@ -43,4 +44,8 @@ export const KAFKA_TOPICS = [
   "babamul.lsst.ztf-match.hostless",
   "babamul.lsst.no-ztf-match.unknown",
   "babamul.lsst.ztf-match.unknown",
+  "babamul.roman.no-lsst-match.hosted",
+  "babamul.roman.lsst-match.hosted",
+  "babamul.roman.no-lsst-match.hostless",
+  "babamul.roman.lsst-match.hostless",
 ] as string[];
