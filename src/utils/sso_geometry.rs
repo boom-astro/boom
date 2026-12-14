@@ -13,7 +13,7 @@ use std::f64::consts::PI;
 use std::sync::LazyLock;
 
 /// Gaussian gravitational constant, rad/day.
-const GAUSS_K: f64 = 0.017_202_098_95;
+pub(crate) const GAUSS_K: f64 = 0.017_202_098_95;
 /// Obliquity is not applied: everything here stays in the ecliptic frame.
 const KEPLER_TOLERANCE: f64 = 1e-12;
 /// Where both the elliptical and hyperbolic solutions go numerically unusable.
