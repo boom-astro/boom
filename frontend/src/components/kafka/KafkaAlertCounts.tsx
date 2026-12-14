@@ -56,7 +56,7 @@ export default function KafkaAlertCounts({ topics, loading, error, splitByMatch 
         const rows = [...groups];
         const total = rows.reduce((s, [, { matched, noMatch }]) => s + matched + noMatch, 0);
 
-        const crossSurvey = survey === "ztf" ? "LSST" : "ZTF";
+        const crossSurvey = survey === "lsst" ? "ZTF" : "LSST";
 
         return (
           <Card key={survey}>
