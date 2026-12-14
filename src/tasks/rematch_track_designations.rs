@@ -1,0 +1,392 @@
+use super::context::TaskContext;
+use super::hold_tracks_to_precision::{surveys_of, take_lock};
+use super::ledger::{MutationTarget, Operation};
+use super::TaskError;
+use crate::utils::discovery::{designations, load_positions};
+use crate::utils::identify::{IdentifyConfig, KnownRule, OrbitEntry};
+use crate::utils::linking::Detection;
+use crate::utils::mpcorb::{closest_epoch, load_mpcorb, propagated_to, EPOCHS_COLLECTION};
+use crate::utils::nbody::load_planets;
+use crate::utils::tracks::{
+    detection_id, release_lock, renew_lock, stamp_members, Member, StoredTrack, TracksLock,
+    COUNTERS_COLLECTION, LOCK_RENEW_EVERY, TRACKS_COLLECTION,
+};
+use futures::TryStreamExt;
+use mongodb::bson::{doc, Document};
+use mongodb::Database;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::time::Instant;
+use utoipa::ToSchema;
+
+pub const TASK_TYPE: &str = "rematch_track_designations";
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RematchTrackDesignationsParams {
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Only these tracks, by id.
+    #[serde(default)]
+    pub track_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Counts {
+    unchanged: u64,
+    named: u64,
+    renamed: u64,
+    cleared: u64,
+    missing_alerts: u64,
+    changed_meanwhile: u64,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Pass {
+    last_epoch: Option<i64>,
+    tracks: u64,
+    by_survey: BTreeMap<String, Counts>,
+    unreadable: u64,
+    failed: u64,
+}
+
+impl Pass {
+    fn total(&self, field: fn(&Counts) -> u64) -> u64 {
+        self.by_survey.values().map(field).sum()
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "{} named, {} renamed, {} cleared",
+            self.total(|c| c.named),
+            self.total(|c| c.renamed),
+            self.total(|c| c.cleared)
+        )
+    }
+
+    fn counts(&mut self, members: &[Member]) -> &mut Counts {
+        self.by_survey.entry(surveys_of(members)).or_default()
+    }
+}
+
+fn failed(e: impl std::fmt::Display) -> TaskError {
+    TaskError::Failed(e.to_string())
+}
+
+/// A name the catalog no longer finds is kept: DECam's own matches name tracks too.
+fn new_designation(
+    stored: Option<&str>,
+    now: Option<&str>,
+    without_offset_limit: Option<&str>,
+) -> Option<Option<String>> {
+    match (stored, now) {
+        (_, Some(now)) if stored != Some(now) => Some(Some(now.to_string())),
+        (Some(stored), None) if without_offset_limit == Some(stored) => Some(None),
+        _ => None,
+    }
+}
+
+async fn match_epoch(
+    ctx: &TaskContext,
+    db: &Database,
+    ids: &[String],
+    catalog: &[OrbitEntry],
+    dry_run: bool,
+    pass: &mut Pass,
+) -> Result<Vec<(StoredTrack, Option<String>)>, TaskError> {
+    let mut tracks = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(1_000) {
+        let docs: Vec<Document> = db
+            .collection::<Document>(TRACKS_COLLECTION)
+            .find(doc! { "_id": { "$in": chunk } })
+            .await
+            .map_err(failed)?
+            .try_collect()
+            .await
+            .map_err(failed)?;
+        for doc in docs {
+            match mongodb::bson::from_document::<StoredTrack>(doc) {
+                Ok(track) => tracks.push(track),
+                Err(e) => {
+                    ctx.warn(format!("could not read a track: {e}"));
+                    pass.unreadable += 1;
+                }
+            }
+        }
+    }
+    let members: Vec<Member> = tracks.iter().flat_map(|t| t.member_keys()).collect();
+    let positions = load_positions(db, &members).await.map_err(failed)?;
+
+    let mut checked = Vec::with_capacity(tracks.len());
+    let mut groups: Vec<Vec<i64>> = Vec::with_capacity(tracks.len());
+    let mut detections: Vec<Detection> = Vec::new();
+    let mut seen = HashSet::new();
+    for track in tracks {
+        pass.tracks += 1;
+        let keys = track.member_keys();
+        let mut found: Vec<Detection> = keys
+            .iter()
+            .filter_map(|(survey, id)| positions.get(&detection_id(survey, *id)).copied())
+            .collect();
+        if found.len() < keys.len() {
+            pass.counts(&keys).missing_alerts += 1;
+            continue;
+        }
+        found.extend(track.itf.iter().map(|o| o.detection()));
+        groups.push(found.iter().map(|d| d.id).collect());
+        detections.extend(found.into_iter().filter(|d| seen.insert(d.id)));
+        checked.push(track);
+    }
+
+    let identify = IdentifyConfig::default();
+    let matched = designations(
+        &groups,
+        &detections,
+        catalog,
+        &identify,
+        &KnownRule::default(),
+    );
+    let lost: Vec<usize> = (0..checked.len())
+        .filter(|&i| checked[i].designation.is_some() && matched[i].is_none())
+        .collect();
+    let lost_groups: Vec<Vec<i64>> = lost.iter().map(|&i| groups[i].clone()).collect();
+    let mut without_offset_limit = vec![None; checked.len()];
+    let loose = KnownRule {
+        max_offset_arcsec: f64::INFINITY,
+        ..KnownRule::default()
+    };
+    for (i, d) in lost.iter().zip(designations(
+        &lost_groups,
+        &detections,
+        catalog,
+        &identify,
+        &loose,
+    )) {
+        without_offset_limit[*i] = d;
+    }
+
+    let mut changes = Vec::new();
+    for ((track, now), loose) in checked.into_iter().zip(matched).zip(without_offset_limit) {
+        let stored = track.designation.as_deref();
+        let Some(to) = new_designation(stored, now.as_deref(), loose.as_deref()) else {
+            pass.counts(&track.member_keys()).unchanged += 1;
+            continue;
+        };
+        let verb = if dry_run { "would" } else { "will" };
+        let counts = pass.counts(&track.member_keys());
+        match (stored, to.as_deref()) {
+            (None, Some(to)) => {
+                counts.named += 1;
+                ctx.info(format!("{verb} name {} {to}", track.id));
+            }
+            (Some(from), Some(to)) => {
+                counts.renamed += 1;
+                ctx.info(format!("{verb} rename {} from {from} to {to}", track.id));
+            }
+            (Some(from), None) => {
+                counts.cleared += 1;
+                ctx.info(format!("{verb} clear {} (was {from})", track.id));
+            }
+            (None, None) => {}
+        }
+        changes.push((track, to));
+    }
+    Ok(changes)
+}
+
+async fn write(
+    ctx: &TaskContext,
+    db: &Database,
+    lock: &TracksLock,
+    changes: Vec<(StoredTrack, Option<String>)>,
+    pass: &mut Pass,
+) -> Result<(), TaskError> {
+    let tracks = db.collection::<Document>(TRACKS_COLLECTION);
+    let mut renewed = Instant::now();
+    for (track, to) in changes {
+        if renewed.elapsed() >= LOCK_RENEW_EVERY {
+            if !renew_lock(db, lock).await.map_err(failed)? {
+                return Err(failed("lost the tracks lock"));
+            }
+            renewed = Instant::now();
+        }
+        let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+        let update = match &to {
+            Some(designation) => {
+                doc! { "$set": { "designation": designation, "updated_at": now } }
+            }
+            None => doc! { "$unset": { "designation": "" }, "$set": { "updated_at": now } },
+        };
+        let written = tracks
+            .update_one(
+                doc! { "_id": &track.id, "updated_at": track.updated_at },
+                update,
+            )
+            .await
+            .map_err(failed)?;
+        if written.matched_count == 0 {
+            pass.counts(&track.member_keys()).changed_meanwhile += 1;
+            continue;
+        }
+        let track = StoredTrack {
+            designation: to,
+            updated_at: now,
+            ..track
+        };
+        if let Err(e) = stamp_members(db, &track).await {
+            ctx.error(format!("could not stamp the alerts of {}: {e}", track.id));
+            pass.failed += 1;
+        }
+    }
+    Ok(())
+}
+
+pub async fn run(
+    ctx: &TaskContext,
+    params: RematchTrackDesignationsParams,
+) -> Result<serde_json::Value, TaskError> {
+    let db = ctx.db();
+    let checkpoints = db.collection::<Document>(COUNTERS_COLLECTION);
+    let checkpoint_id = format!("{TASK_TYPE}:{}", ctx.task_id());
+    let mut pass = checkpoints
+        .find_one(doc! { "_id": &checkpoint_id })
+        .await
+        .map_err(failed)?
+        .and_then(|d| d.get_document("pass").ok().cloned())
+        .and_then(|p| mongodb::bson::from_document::<Pass>(p).ok())
+        .unwrap_or_default();
+
+    let epochs: Vec<f64> = db
+        .collection::<Document>(EPOCHS_COLLECTION)
+        .find(doc! {})
+        .await
+        .map_err(failed)?
+        .try_collect::<Vec<Document>>()
+        .await
+        .map_err(failed)?
+        .iter()
+        .filter_map(|d| d.get_f64("_id").ok())
+        .collect();
+    let filter = match &params.track_ids {
+        Some(ids) => doc! { "_id": { "$in": ids } },
+        None => doc! {},
+    };
+    let mut by_epoch: BTreeMap<i64, (Option<f64>, Vec<String>)> = BTreeMap::new();
+    let mut cursor = db
+        .collection::<Document>(TRACKS_COLLECTION)
+        .find(filter)
+        .projection(doc! { "first_jd": 1, "last_jd": 1 })
+        .await
+        .map_err(failed)?;
+    while let Some(d) = cursor.try_next().await.map_err(failed)? {
+        let (Ok(id), Ok(first), Ok(last)) = (
+            d.get_str("_id"),
+            d.get_f64("first_jd"),
+            d.get_f64("last_jd"),
+        ) else {
+            continue;
+        };
+        let epoch = closest_epoch(&epochs, 0.5 * (first + last));
+        let key = epoch.map_or(i64::MIN, |e| (e * 10.0).round() as i64);
+        by_epoch
+            .entry(key)
+            .or_insert_with(|| (epoch, Vec::new()))
+            .1
+            .push(id.to_string());
+    }
+    by_epoch.retain(|key, _| pass.last_epoch.is_none_or(|done| *key > done));
+    let total = pass.tracks
+        + by_epoch
+            .values()
+            .map(|(_, ids)| ids.len() as u64)
+            .sum::<u64>();
+    ctx.info(format!(
+        "{} track(s) to match over {} epoch(s){}",
+        total - pass.tracks,
+        by_epoch.len(),
+        if params.dry_run {
+            ", dry run: nothing is written"
+        } else {
+            ""
+        }
+    ));
+
+    load_planets().await.map_err(failed)?;
+    let base = load_mpcorb(db).await.map_err(failed)?;
+    let mut outcome = Ok(());
+    for (key, (epoch, ids)) in by_epoch {
+        if ctx.is_canceled() {
+            outcome = Err(TaskError::Canceled);
+            break;
+        }
+        let catalog = match epoch {
+            Some(epoch) => propagated_to(db, base.clone(), epoch)
+                .await
+                .map_err(failed)?,
+            None => base.clone(),
+        };
+        let changes = match_epoch(ctx, db, &ids, &catalog, params.dry_run, &mut pass).await?;
+        if !params.dry_run && !changes.is_empty() {
+            let lock = take_lock(ctx, db).await?;
+            let written = write(ctx, db, &lock, changes, &mut pass).await;
+            if let Err(e) = release_lock(db, &lock).await {
+                ctx.warn(format!("could not release the tracks lock: {e}"));
+            }
+            if let Err(e) = written {
+                outcome = Err(e);
+                break;
+            }
+        }
+        pass.last_epoch = Some(key);
+        if !ctx.task_id().is_empty() {
+            let saved = mongodb::bson::to_document(&pass).map_err(failed)?;
+            checkpoints
+                .replace_one(
+                    doc! { "_id": &checkpoint_id },
+                    doc! { "_id": &checkpoint_id, "pass": saved },
+                )
+                .upsert(true)
+                .await
+                .map_err(failed)?;
+        }
+        ctx.progress(pass.tracks, total.max(pass.tracks), pass.summary())
+            .await;
+    }
+    if !matches!(outcome, Err(TaskError::Canceled)) {
+        if let Err(e) = checkpoints.delete_one(doc! { "_id": &checkpoint_id }).await {
+            ctx.warn(format!("could not remove the checkpoint: {e}"));
+        }
+    }
+    outcome?;
+
+    let changed = pass.total(|c| c.named) + pass.total(|c| c.renamed) + pass.total(|c| c.cleared);
+    if !params.dry_run && changed > 0 {
+        ctx.record_mutation(
+            MutationTarget {
+                database: db.name().to_string(),
+                collection: TRACKS_COLLECTION.to_string(),
+                catalog: None,
+                survey: None,
+            },
+            Operation::Recompute,
+            doc! {
+                "named": pass.total(|c| c.named) as i64,
+                "renamed": pass.total(|c| c.renamed) as i64,
+                "cleared": pass.total(|c| c.cleared) as i64,
+            },
+        )
+        .await;
+    }
+    ctx.info(format!(
+        "{} track(s) matched, {}",
+        pass.tracks,
+        pass.summary()
+    ));
+
+    Ok(serde_json::json!({
+        "dry_run": params.dry_run,
+        "tracks": pass.tracks,
+        "by_survey": pass.by_survey,
+        "unreadable": pass.unreadable,
+        "failed": pass.failed,
+    }))
+}

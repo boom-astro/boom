@@ -55,6 +55,7 @@ pub mod prepare_catalog;
 pub mod propagate_orbits;
 pub mod publish_tracks;
 pub mod rematch_aliases;
+pub mod rematch_track_designations;
 pub mod repair_photometry;
 pub mod reprocess_crossmatch;
 pub mod sso_baselines;
@@ -112,6 +113,7 @@ pub enum TaskType {
     RepairPhotometry,
     ReprocessCrossmatch,
     RematchAliases,
+    RematchTrackDesignations,
     MigrateSnr,
     MigrateFpFlux,
     MigrateZtfFlux,
@@ -121,7 +123,7 @@ pub enum TaskType {
 }
 
 impl TaskType {
-    pub const ALL: [TaskType; 25] = [
+    pub const ALL: [TaskType; 26] = [
         Self::CatalogIngest,
         Self::StreamKowalskiAlerts,
         Self::CopyCutouts,
@@ -141,6 +143,7 @@ impl TaskType {
         Self::RepairPhotometry,
         Self::ReprocessCrossmatch,
         Self::RematchAliases,
+        Self::RematchTrackDesignations,
         Self::MigrateSnr,
         Self::MigrateFpFlux,
         Self::MigrateZtfFlux,
@@ -170,6 +173,7 @@ impl TaskType {
             Self::RepairPhotometry => repair_photometry::TASK_TYPE,
             Self::ReprocessCrossmatch => reprocess_crossmatch::TASK_TYPE,
             Self::RematchAliases => rematch_aliases::TASK_TYPE,
+            Self::RematchTrackDesignations => rematch_track_designations::TASK_TYPE,
             Self::MigrateSnr => migrate_snr::TASK_TYPE,
             Self::MigrateFpFlux => migrate_fp_flux::TASK_TYPE,
             Self::MigrateZtfFlux => migrate_ztf_flux::TASK_TYPE,
@@ -498,6 +502,19 @@ pub const TASKS: &[TaskSpec] = &[
         params_schema: || schema_of::<rematch_aliases::RematchAliasesParams>(),
     },
     TaskSpec {
+        id: rematch_track_designations::TASK_TYPE,
+        title: "Match stored tracks to the catalog again",
+        description: "Match every stored track to the current catalog the way the linker \
+                      matches a new one, and update its designation: name the tracks the \
+                      catalog now matches, rename those it matches to another object, and \
+                      clear a name the offset limit on well-known orbits now rejects. A name \
+                      the catalog no longer finds at all is kept. Writes hold the tracks \
+                      lock. Run with dry_run first.",
+        idempotent: true,
+        destructive: true,
+        params_schema: || schema_of::<rematch_track_designations::RematchTrackDesignationsParams>(),
+    },
+    TaskSpec {
         id: migrate_snr::TASK_TYPE,
         title: "Recompute signal-to-noise for ZTF and LSST",
         description: "Recompute snr_psf, snr_ap and (for ZTF) apFlux/apFluxErr on alerts \
@@ -678,6 +695,11 @@ pub fn validate_params(task_type: &str, params: &serde_json::Value) -> Result<()
                     .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             parsed.validate_params().map_err(TaskError::InvalidParams)
         }
+        rematch_track_designations::TASK_TYPE => serde_json::from_value::<
+            rematch_track_designations::RematchTrackDesignationsParams,
+        >(params.clone())
+        .map(|_| ())
+        .map_err(|e| TaskError::InvalidParams(e.to_string())),
         migrate_snr::TASK_TYPE => {
             let parsed: migrate_snr::MigrateSnrParams = serde_json::from_value(params.clone())
                 .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
@@ -768,6 +790,7 @@ pub fn single_flight_key(
             .map(|catalog| doc! { "catalog": catalog }),
         backfill_track_elements::TASK_TYPE => Some(doc! {}),
         hold_tracks_to_precision::TASK_TYPE => Some(doc! {}),
+        rematch_track_designations::TASK_TYPE => Some(doc! {}),
         publish_tracks::TASK_TYPE => Some(doc! {}),
         // One migration of a collection at a time: two concurrent runs would
         // rewrite the same documents with the same pipeline, wasting a large
@@ -997,6 +1020,12 @@ pub async fn dispatch(
             let params = rematch_aliases::RematchAliasesParams::deserialize(params)
                 .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             rematch_aliases::run(ctx, params).await
+        }
+        rematch_track_designations::TASK_TYPE => {
+            let params =
+                rematch_track_designations::RematchTrackDesignationsParams::deserialize(params)
+                    .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            rematch_track_designations::run(ctx, params).await
         }
         migrate_snr::TASK_TYPE => {
             let params = migrate_snr::MigrateSnrParams::deserialize(params)
