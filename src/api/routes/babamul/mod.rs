@@ -236,6 +236,17 @@ impl BabamulUser {
             vec![1]
         }
     }
+
+    pub fn survey_access(&self, survey: &Survey) -> Result<(), HttpResponse> {
+        match survey {
+            Survey::Ztf | Survey::Lsst | Survey::Roman => Ok(()),
+            Survey::Decam if self.has_acl(BabamulAcl::Decam) => Ok(()),
+            Survey::Decam => Err(response::forbidden("DECam data requires DECam access")),
+            _ => Err(response::bad_request(&format!(
+                "Unsupported survey: {survey}. Supported surveys are: ztf, lsst, roman, decam"
+            ))),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, ToSchema)]
