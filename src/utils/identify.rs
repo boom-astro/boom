@@ -398,6 +398,33 @@ pub fn leading_designation<'a>(matches: &[&'a Match]) -> Option<(&'a str, Vec<&'
 /// A steady neighbour passes the rule, so this radius is tight.
 const NBODY_MATCH_RADIUS_ARCSEC: f64 = 10.0;
 
+/// Arcseconds from each detection to the object, where its orbit could be propagated.
+pub fn nbody_separations(
+    detections: &[&Detection],
+    elements: &OrbitalElements,
+    site: &Site,
+) -> Option<Vec<Option<f64>>> {
+    let mut epochs: Vec<f64> = detections.iter().map(|d| d.jd).collect();
+    epochs.sort_by(f64::total_cmp);
+    epochs.dedup();
+    let propagated = crate::utils::nbody::propagate_all(std::slice::from_ref(elements), &epochs, 0)
+        .ok()?
+        .pop()?;
+    Some(
+        detections
+            .iter()
+            .map(|d| {
+                let at = propagated
+                    .get(epochs.partition_point(|&jd| jd < d.jd))
+                    .copied()
+                    .flatten()?;
+                let (ra, dec) = predict_radec_from(&at, d.jd, d.site.as_ref().unwrap_or(site));
+                Some(angular_separation_deg(ra, dec, d.ra, d.dec) * 3600.0)
+            })
+            .collect(),
+    )
+}
+
 /// Two-body from the catalog's N-body epoch drifts arcseconds a day near Earth.
 pub fn designation_on_nbody_orbit(
     detections: &[&Detection],
@@ -407,21 +434,11 @@ pub fn designation_on_nbody_orbit(
     cfg: &IdentifyConfig,
     rule: &KnownRule,
 ) -> Option<String> {
-    let mut epochs: Vec<f64> = detections.iter().map(|d| d.jd).collect();
-    epochs.sort_by(f64::total_cmp);
-    epochs.dedup();
-    let propagated = crate::utils::nbody::propagate_all(std::slice::from_ref(elements), &epochs, 0)
-        .ok()?
-        .pop()?;
     let matches: Vec<Match> = detections
         .iter()
-        .filter_map(|d| {
-            let at = propagated
-                .get(epochs.partition_point(|&jd| jd < d.jd))
-                .copied()
-                .flatten()?;
-            let (ra, dec) = predict_radec_from(&at, d.jd, d.site.as_ref().unwrap_or(&cfg.site));
-            let separation_arcsec = angular_separation_deg(ra, dec, d.ra, d.dec) * 3600.0;
+        .zip(nbody_separations(detections, elements, &cfg.site)?)
+        .filter_map(|(d, separation)| {
+            let separation_arcsec = separation?;
             (separation_arcsec <= NBODY_MATCH_RADIUS_ARCSEC).then(|| Match {
                 detection_id: d.id,
                 designation: designation.to_string(),

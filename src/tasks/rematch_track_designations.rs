@@ -2,11 +2,12 @@ use super::context::TaskContext;
 use super::hold_tracks_to_precision::{surveys_of, take_lock};
 use super::ledger::{MutationTarget, Operation};
 use super::TaskError;
-use crate::utils::discovery::{designations, load_positions};
-use crate::utils::identify::{IdentifyConfig, KnownRule, OrbitEntry};
+use crate::utils::discovery::{designations, load_positions, WELL_KNOWN_UNCERTAINTY};
+use crate::utils::identify::{median, nbody_separations, IdentifyConfig, KnownRule, OrbitEntry};
 use crate::utils::linking::Detection;
 use crate::utils::mpcorb::{closest_epoch, load_mpcorb, propagated_to, EPOCHS_COLLECTION};
 use crate::utils::nbody::load_planets;
+use crate::utils::sso_geometry::OrbitalElements;
 use crate::utils::tracks::{
     detection_id, release_lock, renew_lock, stamp_members, Member, StoredTrack, TracksLock,
     COUNTERS_COLLECTION, LOCK_RENEW_EVERY, TRACKS_COLLECTION,
@@ -15,7 +16,7 @@ use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
 use mongodb::Database;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 use utoipa::ToSchema;
 
@@ -72,15 +73,15 @@ fn failed(e: impl std::fmt::Display) -> TaskError {
     TaskError::Failed(e.to_string())
 }
 
-/// A name the catalog no longer finds is kept: DECam's own matches name tracks too.
+/// A name the catalog no longer finds is kept unless ruled out: DECam's own matches name tracks too.
 fn new_designation(
     stored: Option<&str>,
     now: Option<&str>,
-    without_offset_limit: Option<&str>,
+    ruled_out: bool,
 ) -> Option<Option<String>> {
     match (stored, now) {
         (_, Some(now)) if stored != Some(now) => Some(Some(now.to_string())),
-        (Some(stored), None) if without_offset_limit == Some(stored) => Some(None),
+        (Some(_), None) if ruled_out => Some(None),
         _ => None,
     }
 }
@@ -138,36 +139,42 @@ async fn match_epoch(
     }
 
     let identify = IdentifyConfig::default();
-    let matched = designations(
-        &groups,
-        &detections,
-        catalog,
-        &identify,
-        &KnownRule::default(),
-    );
-    let lost: Vec<usize> = (0..checked.len())
-        .filter(|&i| checked[i].designation.is_some() && matched[i].is_none())
+    let rule = KnownRule::default();
+    let matched = designations(&groups, &detections, catalog, &identify, &rule);
+    let lost: HashSet<&str> = checked
+        .iter()
+        .zip(&matched)
+        .filter(|(_, now)| now.is_none())
+        .filter_map(|(track, _)| track.designation.as_deref())
         .collect();
-    let lost_groups: Vec<Vec<i64>> = lost.iter().map(|&i| groups[i].clone()).collect();
-    let mut without_offset_limit = vec![None; checked.len()];
-    let loose = KnownRule {
-        max_offset_arcsec: f64::INFINITY,
-        ..KnownRule::default()
-    };
-    for (i, d) in lost.iter().zip(designations(
-        &lost_groups,
-        &detections,
-        catalog,
-        &identify,
-        &loose,
-    )) {
-        without_offset_limit[*i] = d;
-    }
+    let well_known: HashMap<&str, &OrbitalElements> = catalog
+        .iter()
+        .filter(|o| o.uncertainty.is_some_and(|u| u <= WELL_KNOWN_UNCERTAINTY))
+        .filter(|o| lost.contains(o.designation.as_str()))
+        .map(|o| (o.designation.as_str(), &o.elements))
+        .collect();
+    let by_id: HashMap<i64, &Detection> = detections.iter().map(|d| (d.id, d)).collect();
 
     let mut changes = Vec::new();
-    for ((track, now), loose) in checked.into_iter().zip(matched).zip(without_offset_limit) {
+    for ((track, now), group) in checked.iter().zip(matched).zip(&groups) {
         let stored = track.designation.as_deref();
-        let Some(to) = new_designation(stored, now.as_deref(), loose.as_deref()) else {
+        let ruled_out = now.is_none()
+            && stored
+                .and_then(|d| well_known.get(d))
+                .and_then(|elements| {
+                    let members: Vec<&Detection> = group
+                        .iter()
+                        .filter_map(|id| by_id.get(id).copied())
+                        .collect();
+                    let separations: Vec<f64> =
+                        nbody_separations(&members, elements, &identify.site)?
+                            .into_iter()
+                            .flatten()
+                            .collect();
+                    median(&separations)
+                })
+                .is_some_and(|offset| offset > rule.max_offset_arcsec);
+        let Some(to) = new_designation(stored, now.as_deref(), ruled_out) else {
             pass.counts(&track.member_keys()).unchanged += 1;
             continue;
         };
@@ -188,7 +195,7 @@ async fn match_epoch(
             }
             (None, None) => {}
         }
-        changes.push((track, to));
+        changes.push((track.clone(), to));
     }
     Ok(changes)
 }

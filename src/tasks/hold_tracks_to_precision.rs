@@ -7,10 +7,10 @@ use crate::utils::discovery::{
 };
 use crate::utils::enums::Survey;
 use crate::utils::heliolinc::{night_magnitude_spread, LinkConfig, State};
-use crate::utils::identify::{predict_radec_from, KnownRule};
-use crate::utils::linking::{angular_separation_deg, Detection, TrackletConfig};
+use crate::utils::identify::{nbody_separations, KnownRule};
+use crate::utils::linking::{Detection, TrackletConfig};
 use crate::utils::mpcorb::{elements_from_document, ORBITS_COLLECTION};
-use crate::utils::nbody::{load_planets, propagate_all};
+use crate::utils::nbody::load_planets;
 use crate::utils::sso_geometry::{OrbitalElements, ZTF};
 use crate::utils::tracks::{
     acquire_lock, alerts_by_survey, bridged, commit_upsert, delete_track, detection_id, observed,
@@ -416,22 +416,9 @@ fn on_known_orbit(
         .iter()
         .map(|(survey, id)| positions.get(&detection_id(survey, *id)))
         .collect::<Option<_>>()?;
-    let mut epochs: Vec<f64> = detections.iter().map(|d| d.jd).collect();
-    epochs.sort_by(f64::total_cmp);
-    epochs.dedup();
-    let propagated = propagate_all(std::slice::from_ref(elements), &epochs, 0)
-        .ok()?
-        .pop()?;
-    detections
-        .iter()
-        .map(|d| {
-            let at = propagated
-                .get(epochs.partition_point(|&jd| jd < d.jd))
-                .copied()
-                .flatten()?;
-            let (ra, dec) = predict_radec_from(&at, d.jd, &d.site.unwrap_or(ZTF));
-            Some(angular_separation_deg(ra, dec, d.ra, d.dec) * 3600.0 <= ON_KNOWN_ORBIT_ARCSEC)
-        })
+    nbody_separations(&detections, elements, &ZTF)?
+        .into_iter()
+        .map(|separation| Some(separation? <= ON_KNOWN_ORBIT_ARCSEC))
         .collect()
 }
 

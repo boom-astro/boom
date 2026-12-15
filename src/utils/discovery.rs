@@ -904,7 +904,7 @@ pub fn thor_clusters(
     kept
 }
 
-const WELL_KNOWN_UNCERTAINTY: u8 = 2;
+pub const WELL_KNOWN_UNCERTAINTY: u8 = 2;
 
 /// The cataloged object each group of detections is, if any, in the order of
 /// `groups`.
