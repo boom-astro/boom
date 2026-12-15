@@ -244,7 +244,8 @@ async fn add_spectrum_at_host_center(
     if !catalog::lacks_spectroscopic_redshift(best.z, best.z_type.as_deref()) {
         return;
     }
-    let (ra, dec, radius) = (best.ra, best.dec, config.spectrum_match_arcsec);
+    let (ra, dec) = (best.ra, best.dec);
+    let radius = config.host_match_arcsec(best.catalog.as_deref(), config.spectrum_match_arcsec);
     let in_xmatches = xmatches
         .get(&config.desi_catalog)
         .and_then(|rows| catalog::nearest_galaxy_spectrum(rows, ra, dec, radius))
@@ -303,7 +304,8 @@ async fn add_stellar_mass(
         return;
     }
     let (ra, dec, z) = (best.ra, best.dec, best.z);
-    let radius = config.stellar_mass_match_arcsec;
+    let radius =
+        config.host_match_arcsec(best.catalog.as_deref(), config.stellar_mass_match_arcsec);
     let search = crate::conf::CatalogXmatchConfig {
         catalog: catalog.clone(),
         radius: crate::conf::arcsec_to_radians(radius),

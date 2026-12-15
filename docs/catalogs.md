@@ -329,7 +329,8 @@ Catalogs with an `r_half` column also add the galaxies too faint for Legacy
 Survey: a row that no earlier candidate covers (d_DLR <= 1) becomes a circular
 candidate with its half-light radius, photo-z and magnitude. All three have
 one, so this covers COSMOS and the Euclid Deep Fields, EDF-South among them.
-Deep-field rows do not enter the
+Its spectroscopic redshift, photometry and stellar mass only come from rows
+within `deep_field_match_arcsec` of it. Deep-field rows do not enter the
 fallback redshift list of the credible-level search, which takes the best
 level over every catalogued galaxy near an alert without a reliable host:
 COSMOS-Web averages about six galaxies within 4".

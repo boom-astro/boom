@@ -189,6 +189,19 @@ impl HostGalaxyConfig {
         config
     }
 
+    /// Around a deep-field host, a wider match would land on a brighter neighbor.
+    pub(super) fn host_match_arcsec(&self, catalog: Option<&str>, radius: f64) -> f64 {
+        let deep = self
+            .deep_fields
+            .iter()
+            .any(|d| catalog == Some(d.catalog.as_str()));
+        if deep {
+            radius.min(self.deep_field_match_arcsec)
+        } else {
+            radius
+        }
+    }
+
     pub fn association_config(&self) -> AssociationConfig {
         AssociationConfig {
             max_fractional_offset: self.max_dlr,
