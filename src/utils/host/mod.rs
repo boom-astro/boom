@@ -93,11 +93,13 @@ pub async fn associate_with_photometry(
     db: &mongodb::Database,
 ) -> Option<HostGalaxyAssociation> {
     let mut association = associate_from_xmatches(ra, dec, xmatches, config)?;
-    if association.candidates.is_empty() {
+    if association.best_host.is_none() {
         if let Some(fallback) =
             ps1::associate(ra, dec, xmatches, config, survey, object_id, db).await
         {
-            association = fallback;
+            if fallback.best_host.is_some() || association.candidates.is_empty() {
+                association = fallback;
+            }
         }
     }
     add_spectrum_at_host_center(
