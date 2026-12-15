@@ -310,12 +310,13 @@ db.ZTF_alerts.find({
 })
 ```
 
-Fast risers with a slow decline — the classic superluminous-supernova corner:
+Slow rise and slow decline, typical of superluminous supernovae (a Type Ia
+usually has about 3 and 27 days):
 
 ```js
 db.ZTF_alerts.find({
   "villar_fit.reduced_chi2":     { $lt: 3 },
-  "villar_fit.tau_rise_ZTF_r":   { $lt: 3 },
+  "villar_fit.tau_rise_ZTF_r":   { $gt: 5 },
   "villar_fit.tau_fall_ZTF_r":   { $gt: 40 }
 })
 ```
