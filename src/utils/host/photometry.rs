@@ -145,7 +145,7 @@ pub(super) fn legacy_row<'a>(
             rows.iter().filter(|doc| !is_duplicate(doc)),
             best.ra,
             best.dec,
-            config.photometry_match_arcsec,
+            config.host_match_arcsec(best.catalog.as_deref(), config.photometry_match_arcsec),
         )?,
     };
     Some((catalog, row, sep))
@@ -206,18 +206,19 @@ async fn photometry_from_ps1(
     object_id: &str,
     db: &mongodb::Database,
 ) -> Option<HostPhotometry> {
+    let radius = config.host_match_arcsec(best.catalog.as_deref(), config.photometry_match_arcsec);
     let rows = rows_at(
         best.ra,
         best.dec,
         &config.ps1_catalog,
-        config.photometry_match_arcsec,
+        radius,
         xmatch_configs,
         survey,
         object_id,
         db,
     )
     .await?;
-    let (row, sep) = nearest(&rows, best.ra, best.dec, config.photometry_match_arcsec)?;
+    let (row, sep) = nearest(&rows, best.ra, best.dec, radius)?;
     from_ps1(row, &config.ps1_catalog, sep)
 }
 
@@ -310,6 +311,24 @@ mod tests {
         assert!(p.mag_g_err.is_none(), "no ivar, no error");
         assert_eq!(p.source_id.as_deref(), Some("7"));
         assert_eq!(p.mag_type, "model");
+    }
+
+    #[test]
+    fn a_deep_field_host_does_not_take_a_neighbors_photometry() {
+        let config: HostGalaxyConfig = serde_json::from_str(
+            r#"{"deep_fields": [{"catalog": "COSMOS_Web_DR1", "z": "z", "z_low": "l", "z_high": "h"}]}"#,
+        )
+        .unwrap();
+        let (ra, dec) = (150.1, 2.2);
+        let source_id = |catalog: &str, offset_arcsec: f64| {
+            let row = legacy_row(7, ra, dec + offset_arcsec / 3600.0);
+            let xmatches = HashMap::from([(LS_DR10.to_string(), vec![row])]);
+            photometry_from_xmatches(&best_host(catalog, "11", ra, dec), &xmatches, &config)
+                .and_then(|p| p.source_id)
+        };
+        assert_eq!(source_id("COSMOS_Web_DR1", 0.2).as_deref(), Some("7"));
+        assert!(source_id("COSMOS_Web_DR1", 1.2).is_none());
+        assert_eq!(source_id("NED", 1.2).as_deref(), Some("7"));
     }
 
     #[test]

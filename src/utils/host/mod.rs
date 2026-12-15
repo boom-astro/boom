@@ -46,7 +46,7 @@ mod types;
 pub use associate::{associate_host, AssociationConfig, AssociationResult};
 pub use association::{HostGalaxyAssociation, HostSummary, StoredHostCandidate};
 pub use catalog::{collect_galaxies, galaxy_from_legacy, galaxy_from_ned, LS_DR10, LS_DR9, NED};
-pub use config::{HostGalaxyConfig, Ps1FallbackConfig};
+pub use config::{DeepFieldCatalog, HostGalaxyConfig, Ps1FallbackConfig};
 pub use dlr::{compute_dlr, DlrResult};
 pub use ellipse::Ellipse;
 pub use error::HostError;
@@ -244,7 +244,8 @@ async fn add_spectrum_at_host_center(
     if !catalog::lacks_spectroscopic_redshift(best.z, best.z_type.as_deref()) {
         return;
     }
-    let (ra, dec, radius) = (best.ra, best.dec, config.spectrum_match_arcsec);
+    let (ra, dec) = (best.ra, best.dec);
+    let radius = config.host_match_arcsec(best.catalog.as_deref(), config.spectrum_match_arcsec);
     let in_xmatches = xmatches
         .get(&config.desi_catalog)
         .and_then(|rows| catalog::nearest_galaxy_spectrum(rows, ra, dec, radius))
@@ -303,7 +304,8 @@ async fn add_stellar_mass(
         return;
     }
     let (ra, dec, z) = (best.ra, best.dec, best.z);
-    let radius = config.stellar_mass_match_arcsec;
+    let radius =
+        config.host_match_arcsec(best.catalog.as_deref(), config.stellar_mass_match_arcsec);
     let search = crate::conf::CatalogXmatchConfig {
         catalog: catalog.clone(),
         radius: crate::conf::arcsec_to_radians(radius),

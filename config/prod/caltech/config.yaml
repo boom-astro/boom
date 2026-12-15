@@ -414,6 +414,31 @@ host_galaxy:
   ps1_catalog: PS1_DR2 # host photometry fallback, queried at the host's position
   photometry_match_arcsec: 2.0
   stellar_mass_catalog: REGALADE_v2 # logM of the best host when its Legacy photometry gives none
+  # Deep-field catalogs, best first. Within deep_field_match_arcsec of a galaxy's
+  # centre their photo-z replaces a missing or Legacy/PS1/NED photo-z (a
+  # spectroscopic redshift is kept); half the interval becomes z_err. Those with
+  # r_half also add the galaxies no NED-LVS or Legacy galaxy covers, as circles of
+  # that half-light radius in arcsec.
+  deep_field_match_arcsec: 0.5
+  deep_fields:
+    - catalog: COSMOS_Web_DR1
+      z: zpdf_med
+      z_low: zpdf_l68
+      z_high: zpdf_u68
+      r_half: r_half_arcsec
+      mag: mag_model_f444w
+    - catalog: COSMOS2020_Classic
+      z: lp_zpdf
+      z_low: lp_zpdf_l68
+      z_high: lp_zpdf_u68
+      r_half: r_half_arcsec
+      mag: hsc_i_mag_auto
+    - catalog: Euclid_DR1_PHZ
+      z: phz_median
+      z_low: phz_70_int_1 # 70% interval
+      z_high: phz_70_int_2
+      r_half: r_half_arcsec # MER flux_radius
+      mag: mag_vis
   p_unobserved: 0.01 # prior that the host is too faint for the galaxy catalogs
   require_host_over_none: false # leave best_host empty when no host is more likely
   surveys:
@@ -977,6 +1002,10 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+        r_half_arcsec: 1
+        mag_vis: 1
+    COSMOS_Web_DR1: null
+    COSMOS2020_Classic: null
     NED_ObjectDir:
       radius: 3.0
       use_distance: false
@@ -1473,6 +1502,10 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+        r_half_arcsec: 1
+        mag_vis: 1
+    COSMOS_Web_DR1: null
+    COSMOS2020_Classic: null
     NED_ObjectDir:
       radius: 3.0
       use_distance: false
@@ -1866,6 +1899,10 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+        r_half_arcsec: 1
+        mag_vis: 1
+    COSMOS_Web_DR1: null
+    COSMOS2020_Classic: null
     NED_ObjectDir:
       radius: 3.0
       use_distance: false
@@ -2252,6 +2289,10 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+        r_half_arcsec: 1
+        mag_vis: 1
+    COSMOS_Web_DR1: null
+    COSMOS2020_Classic: null
     NED_ObjectDir:
       radius: 3.0
       use_distance: false
@@ -2635,6 +2676,10 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+        r_half_arcsec: 1
+        mag_vis: 1
+    COSMOS_Web_DR1: null
+    COSMOS2020_Classic: null
     NED_ObjectDir:
       radius: 3.0
       use_distance: false
@@ -3042,6 +3087,10 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+        r_half_arcsec: 1
+        mag_vis: 1
+    COSMOS_Web_DR1: null
+    COSMOS2020_Classic: null
     NED_ObjectDir:
       radius: 3.0
       use_distance: false
