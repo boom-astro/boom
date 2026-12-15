@@ -46,7 +46,7 @@ mod types;
 pub use associate::{associate_host, AssociationConfig, AssociationResult};
 pub use association::{HostGalaxyAssociation, HostSummary, StoredHostCandidate};
 pub use catalog::{collect_galaxies, galaxy_from_legacy, galaxy_from_ned, LS_DR10, LS_DR9, NED};
-pub use config::{HostGalaxyConfig, Ps1FallbackConfig};
+pub use config::{DeepFieldCatalog, HostGalaxyConfig, Ps1FallbackConfig};
 pub use dlr::{compute_dlr, DlrResult};
 pub use ellipse::Ellipse;
 pub use error::HostError;

@@ -52,6 +52,28 @@ impl Ps1FallbackConfig {
     }
 }
 
+/// A deep-field galaxy catalog: many-band photo-z, and optionally sizes for
+/// galaxies too faint for Legacy Survey.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeepFieldCatalog {
+    /// Cross-match key.
+    pub catalog: String,
+    /// Column holding the redshift point estimate.
+    pub z: String,
+    /// Columns holding the lower and upper bounds of its interval; half the
+    /// width becomes the host's `z_err`.
+    pub z_low: String,
+    pub z_high: String,
+    /// Column holding a half-light radius in arcseconds. When set, a row that no
+    /// NED-LVS, Legacy or earlier deep-field galaxy covers (d_DLR <= 1) becomes a
+    /// circular candidate of that radius.
+    #[serde(default)]
+    pub r_half: Option<String>,
+    /// Column holding the candidate's magnitude, reported with it.
+    #[serde(default)]
+    pub mag: Option<String>,
+}
+
 /// Host-galaxy association, read from `config.yaml` under `host_galaxy`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -102,6 +124,12 @@ pub struct HostGalaxyConfig {
     pub desi_catalog: String,
     /// Largest offset between a spectrum and the galaxy centre, arcsec.
     pub spectrum_match_arcsec: f64,
+    /// Deep-field catalogs, best first. Their many-band redshifts replace a
+    /// galaxy's missing or photometric one (a spectroscopic one is kept), and
+    /// those with `r_half` add the galaxies too faint for Legacy Survey.
+    pub deep_fields: Vec<DeepFieldCatalog>,
+    /// Largest offset between a deep-field row and the galaxy centre, arcsec.
+    pub deep_field_match_arcsec: f64,
     /// Catalog whose `logM` is copied onto the best host, queried at its center.
     pub stellar_mass_catalog: Option<String>,
     /// Largest offset between a stellar-mass row and the galaxy center, arcsec.
@@ -138,6 +166,8 @@ impl Default for HostGalaxyConfig {
             ps1_fallback: None,
             desi_catalog: "DESI_DR1".to_string(),
             spectrum_match_arcsec: 1.0,
+            deep_fields: Vec::new(),
+            deep_field_match_arcsec: 0.5,
             stellar_mass_catalog: None,
             stellar_mass_match_arcsec: 2.0,
             p_unobserved: prior::p_unobserved(),

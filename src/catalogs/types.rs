@@ -2367,6 +2367,144 @@ impl super::arrow::FromRecordBatch for EuclidPhz {
 impl HasCoordinates for EuclidPhz {}
 
 // ---------------------------------------------------------------------------
+// COSMOS deep fields -- parquet written by boompy
+// ---------------------------------------------------------------------------
+
+/// One clean COSMOS2020 Classic galaxy. Masses and SFRs are log10 (Msun,
+/// Msun/yr); `r_half_arcsec` is `flux_radius` in arcseconds.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Cosmos2020 {
+    #[serde(rename(serialize = "_id"))]
+    pub id: i64,
+    pub ra: f64,
+    pub dec: f64,
+    pub lp_zpdf: Option<f64>,
+    pub lp_zpdf_l68: Option<f64>,
+    pub lp_zpdf_u68: Option<f64>,
+    pub lp_mass_med: Option<f64>,
+    pub lp_sfr_med: Option<f64>,
+    pub hsc_i_mag_auto: Option<f64>,
+    pub uvista_ks_mag_auto: Option<f64>,
+    pub r_half_arcsec: Option<f64>,
+}
+
+impl super::arrow::FromRecordBatch for Cosmos2020 {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column};
+
+        let id = i64_column(batch, "id")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let lp_zpdf = f64_column(batch, "lp_zpdf")?;
+        let lp_zpdf_l68 = f64_column(batch, "lp_zpdf_l68")?;
+        let lp_zpdf_u68 = f64_column(batch, "lp_zpdf_u68")?;
+        let lp_mass_med = f64_column(batch, "lp_mass_med")?;
+        let lp_sfr_med = f64_column(batch, "lp_sfr_med")?;
+        let hsc_i_mag_auto = f64_column(batch, "hsc_i_mag_auto")?;
+        let uvista_ks_mag_auto = f64_column(batch, "uvista_ks_mag_auto")?;
+        let r_half_arcsec = f64_column(batch, "r_half_arcsec")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(id), Some(ra), Some(dec)) = (id[i], ra[i], dec[i]) else {
+                continue;
+            };
+            rows.push(Cosmos2020 {
+                id,
+                ra,
+                dec,
+                lp_zpdf: lp_zpdf[i],
+                lp_zpdf_l68: lp_zpdf_l68[i],
+                lp_zpdf_u68: lp_zpdf_u68[i],
+                lp_mass_med: lp_mass_med[i],
+                lp_sfr_med: lp_sfr_med[i],
+                hsc_i_mag_auto: hsc_i_mag_auto[i],
+                uvista_ks_mag_auto: uvista_ks_mag_auto[i],
+                r_half_arcsec: r_half_arcsec[i],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for Cosmos2020 {}
+
+/// One clean COSMOS-Web DR1 galaxy. Masses and SFRs are log10; magnitudes are
+/// Sersic-model AB; `r_half_arcsec` is the Sersic half-light radius circularised
+/// by `sqrt(axratio_sersic)`.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CosmosWeb {
+    #[serde(rename(serialize = "_id"))]
+    pub id: i64,
+    pub ra: f64,
+    pub dec: f64,
+    pub zfinal: Option<f64>,
+    pub zpdf_med: Option<f64>,
+    pub zpdf_l68: Option<f64>,
+    pub zpdf_u68: Option<f64>,
+    pub mass_med: Option<f64>,
+    pub sfr_med: Option<f64>,
+    pub mag_model_f277w: Option<f64>,
+    pub mag_model_f444w: Option<f64>,
+    pub radius_sersic_arcsec: Option<f64>,
+    pub axratio_sersic: Option<f64>,
+    pub r_half_arcsec: Option<f64>,
+}
+
+impl super::arrow::FromRecordBatch for CosmosWeb {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column};
+
+        let id = i64_column(batch, "id")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let zfinal = f64_column(batch, "zfinal")?;
+        let zpdf_med = f64_column(batch, "zpdf_med")?;
+        let zpdf_l68 = f64_column(batch, "zpdf_l68")?;
+        let zpdf_u68 = f64_column(batch, "zpdf_u68")?;
+        let mass_med = f64_column(batch, "mass_med")?;
+        let sfr_med = f64_column(batch, "sfr_med")?;
+        let mag_model_f277w = f64_column(batch, "mag_model_f277w")?;
+        let mag_model_f444w = f64_column(batch, "mag_model_f444w")?;
+        let radius_sersic_arcsec = f64_column(batch, "radius_sersic_arcsec")?;
+        let axratio_sersic = f64_column(batch, "axratio_sersic")?;
+        let r_half_arcsec = f64_column(batch, "r_half_arcsec")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(id), Some(ra), Some(dec)) = (id[i], ra[i], dec[i]) else {
+                continue;
+            };
+            rows.push(CosmosWeb {
+                id,
+                ra,
+                dec,
+                zfinal: zfinal[i],
+                zpdf_med: zpdf_med[i],
+                zpdf_l68: zpdf_l68[i],
+                zpdf_u68: zpdf_u68[i],
+                mass_med: mass_med[i],
+                sfr_med: sfr_med[i],
+                mag_model_f277w: mag_model_f277w[i],
+                mag_model_f444w: mag_model_f444w[i],
+                radius_sersic_arcsec: radius_sersic_arcsec[i],
+                axratio_sersic: axratio_sersic[i],
+                r_half_arcsec: r_half_arcsec[i],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for CosmosWeb {}
+
+// ---------------------------------------------------------------------------
 // ZTF SCoPe -- parquet from Zenodo record 20057104 archives
 // ---------------------------------------------------------------------------
 
