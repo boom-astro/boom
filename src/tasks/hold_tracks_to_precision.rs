@@ -318,7 +318,16 @@ async fn vet(
     if let Some(designation) = identity.renamed {
         plan.designation = Some(designation.to_string());
     }
-    let far = beyond_arc(track, positions);
+    let mut far = beyond_arc(track, positions);
+    if let (false, Some(designation)) = (far.is_empty(), plan.designation.as_deref()) {
+        if let Some(elements) = known_orbit(db, designation).await? {
+            if let Some(on) = on_known_orbit(&elements, &plan.members, positions) {
+                if 2 * on.iter().filter(|&&on| on).count() > on.len() {
+                    far.retain(|m| !plan.members.iter().zip(&on).any(|(k, &on)| on && k == m));
+                }
+            }
+        }
+    }
     let gone: Vec<Member> = identity
         .others
         .iter()
