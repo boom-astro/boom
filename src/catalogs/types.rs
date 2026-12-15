@@ -2275,7 +2275,9 @@ impl super::arrow::FromRecordBatch for EuclidSpe {
 impl HasCoordinates for EuclidSpe {}
 
 /// One Euclid DR1 galaxy photometric redshift, for rows with `phz_flags` 0
-/// that PHZ accepts as a galaxy and not as a star. Fluxes are in µJy.
+/// that PHZ accepts as a galaxy and not as a star. Fluxes are in µJy;
+/// `r_half_arcsec` is the MER morphology half-light radius and `mag_vis` the VIS
+/// flux as an AB magnitude.
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EuclidPhz {
@@ -2301,6 +2303,8 @@ pub struct EuclidPhz {
     pub flux_y_unif: Option<f64>,
     pub flux_j_unif: Option<f64>,
     pub flux_h_unif: Option<f64>,
+    pub r_half_arcsec: Option<f64>,
+    pub mag_vis: Option<f64>,
 }
 
 impl super::arrow::FromRecordBatch for EuclidPhz {
@@ -2330,6 +2334,8 @@ impl super::arrow::FromRecordBatch for EuclidPhz {
         let flux_y_unif = f64_column(batch, "flux_y_unif")?;
         let flux_j_unif = f64_column(batch, "flux_j_unif")?;
         let flux_h_unif = f64_column(batch, "flux_h_unif")?;
+        let r_half_arcsec = f64_column(batch, "r_half_arcsec")?;
+        let mag_vis = f64_column(batch, "mag_vis")?;
 
         let mut rows = Vec::with_capacity(batch.num_rows());
         for i in 0..batch.num_rows() {
@@ -2358,6 +2364,8 @@ impl super::arrow::FromRecordBatch for EuclidPhz {
                 flux_y_unif: flux_y_unif[i],
                 flux_j_unif: flux_j_unif[i],
                 flux_h_unif: flux_h_unif[i],
+                r_half_arcsec: r_half_arcsec[i],
+                mag_vis: mag_vis[i],
             });
         }
         Ok(rows)
@@ -3511,8 +3519,51 @@ mod tests {
                         "flux_y_unif",
                         "flux_j_unif",
                         "flux_h_unif",
+                        "r_half_arcsec",
+                        "mag_vis",
                     ],
                     &["survey"],
+                )),
+            ),
+            (
+                "COSMOS2020_Classic",
+                first::<Cosmos2020>(one_row(
+                    &["id"],
+                    &[
+                        "ra",
+                        "dec",
+                        "lp_zpdf",
+                        "lp_zpdf_l68",
+                        "lp_zpdf_u68",
+                        "lp_mass_med",
+                        "lp_sfr_med",
+                        "hsc_i_mag_auto",
+                        "uvista_ks_mag_auto",
+                        "r_half_arcsec",
+                    ],
+                    &[],
+                )),
+            ),
+            (
+                "COSMOS_Web_DR1",
+                first::<CosmosWeb>(one_row(
+                    &["id"],
+                    &[
+                        "ra",
+                        "dec",
+                        "zfinal",
+                        "zpdf_med",
+                        "zpdf_l68",
+                        "zpdf_u68",
+                        "mass_med",
+                        "sfr_med",
+                        "mag_model_f277w",
+                        "mag_model_f444w",
+                        "radius_sersic_arcsec",
+                        "axratio_sersic",
+                        "r_half_arcsec",
+                    ],
+                    &[],
                 )),
             ),
         ];

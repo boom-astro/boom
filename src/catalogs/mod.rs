@@ -419,9 +419,9 @@ pub const CATALOGS: &[CatalogDef] = &[
         id: "euclid-dr1-phz",
         collection: "Euclid_DR1_PHZ",
         title: "Euclid DR1 photometric redshifts",
-        description: "Photo-z summaries and VIS/NISP fluxes for unflagged galaxies in the \
-                      Euclid Deep Fields, from IRSA's HATS mirror. Wide follows once IRSA \
-                      publishes it.",
+        description: "Photo-z summaries, VIS/NISP fluxes and MER half-light radii for \
+                      unflagged galaxies in the Euclid Deep Fields, from IRSA's HATS mirror. \
+                      Wide follows once IRSA publishes it.",
         reader: Reader::EuclidPhz,
         source: Source::Fetched,
         aliases: &[],

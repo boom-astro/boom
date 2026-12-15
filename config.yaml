@@ -435,6 +435,8 @@ host_galaxy:
       z: phz_median
       z_low: phz_70_int_1 # 70% interval
       z_high: phz_70_int_2
+      r_half: r_half_arcsec # MER flux_radius
+      mag: mag_vis
   p_unobserved: 0.01 # prior that the host is too faint for the galaxy catalogs
   require_host_over_none: false # leave best_host empty when no host is more likely
   surveys:
@@ -1149,6 +1151,8 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+        r_half_arcsec: 1
+        mag_vis: 1
     COSMOS_Web_DR1:
       radius: 4.0 # as Euclid; COSMOS-Web averages about six galaxies inside it
       use_distance: false
@@ -1826,6 +1830,8 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+        r_half_arcsec: 1
+        mag_vis: 1
     COSMOS_Web_DR1:
       radius: 4.0 # as Euclid; COSMOS-Web averages about six galaxies inside it
       use_distance: false
@@ -2400,6 +2406,8 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+        r_half_arcsec: 1
+        mag_vis: 1
     COSMOS_Web_DR1:
       radius: 4.0 # as Euclid; COSMOS-Web averages about six galaxies inside it
       use_distance: false
@@ -2967,6 +2975,8 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+        r_half_arcsec: 1
+        mag_vis: 1
     COSMOS_Web_DR1:
       radius: 4.0 # as Euclid; COSMOS-Web averages about six galaxies inside it
       use_distance: false
@@ -3531,6 +3541,8 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+        r_half_arcsec: 1
+        mag_vis: 1
     COSMOS_Web_DR1:
       radius: 4.0 # as Euclid; COSMOS-Web averages about six galaxies inside it
       use_distance: false
@@ -4119,6 +4131,8 @@ crossmatch:
         phz_classification: 1
         phz_weight: 1
         flux_vis_unif: 1
+        r_half_arcsec: 1
+        mag_vis: 1
     COSMOS_Web_DR1:
       radius: 4.0 # as Euclid; COSMOS-Web averages about six galaxies inside it
       use_distance: false
