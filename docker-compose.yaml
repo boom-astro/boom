@@ -756,6 +756,10 @@ services:
       BOOM_MILVUS__USERNAME: ${BOOM_MILVUS__USERNAME:-}
       BOOM_MILVUS__PASSWORD: ${BOOM_MILVUS__PASSWORD:-}
       BOOM_MILVUS__DATABASE: ${BOOM_MILVUS__DATABASE:-}
+      # The ZTF alert workers copy photometry there after MongoDB, when the
+      # password is set; see docs/clickhouse.md.
+      BOOM_CLICKHOUSE__URL: ${BOOM_CLICKHOUSE__URL:-http://clickhouse:8123}
+      BOOM_CLICKHOUSE__PASSWORD: ${BOOM_CLICKHOUSE__PASSWORD:-}
     networks:
       - boom
     profiles:

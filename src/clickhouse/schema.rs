@@ -4,8 +4,8 @@
 //! stored fields, and `SELECT *` returns the computed ones with
 //! `asterisk_include_alias_columns = 1`.
 //!
-//! `f32` fields are `Float32`, exact as long as writers send each as its f64
-//! without an exponent; see docs/clickhouse.md.
+//! `f32` fields are `Float32`, exact as long as rows are written with
+//! [`super::photometry::write_row`].
 
 use super::client::{ClickhouseClient, ClickhouseError};
 

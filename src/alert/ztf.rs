@@ -3,6 +3,7 @@ use crate::{
         base::{AlertError, AlertWorker, AlertWorkerError, ProcessAlertStatus, SchemaCache},
         decam, lsst, LightcurveJdOnly, TimeSeries,
     },
+    clickhouse::{photometry, schema::ZTF_TABLES, PhotometryWriter},
     conf::{self, AppConfig},
     utils::{
         cutouts::CutoutStorage,
@@ -21,7 +22,10 @@ use flare::Time;
 use mongodb::bson::{doc, Document};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_with::{serde_as, skip_serializing_none};
-use std::{collections::HashMap, ops::RangeInclusive};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::RangeInclusive,
+};
 use tracing::{debug, error, instrument, warn};
 use utoipa::ToSchema;
 
@@ -168,6 +172,25 @@ pub struct ZtfPrvCandidate {
     // legacy `rb`). `default` so pre-existing aux docs still deserialize.
     #[serde(default)]
     pub drb: Option<f32>,
+}
+
+/// The fields of a `ZtfPrvCandidate` that ClickHouse stores; it computes the
+/// fluxes, SNRs and band.
+#[skip_serializing_none]
+#[derive(Serialize)]
+pub struct StoredPrvCandidate<'a> {
+    #[serde(flatten)]
+    pub prv_candidate: &'a PrvCandidate,
+    pub drb: Option<f32>,
+}
+
+impl ZtfPrvCandidate {
+    pub fn stored(&self) -> StoredPrvCandidate<'_> {
+        StoredPrvCandidate {
+            prv_candidate: &self.prv_candidate,
+            drb: self.drb,
+        }
+    }
 }
 
 impl TimeSeries for ZtfPrvCandidate {
@@ -397,6 +420,13 @@ impl TryFrom<FpHist> for ZtfForcedPhot {
             snr_psf,
             band,
         })
+    }
+}
+
+impl ZtfForcedPhot {
+    /// The fields ClickHouse stores; it computes the magnitudes, fluxes, SNR and band.
+    pub fn stored(&self) -> &FpHist {
+        &self.fp_hist
     }
 }
 
@@ -914,6 +944,68 @@ pub struct ZtfAlertWorker {
     schema_cache: SchemaCache,
     lsst_alert_aux_collection: mongodb::Collection<Document>,
     decam_alert_aux_collection: mongodb::Collection<Document>,
+    /// `None` when ClickHouse is not configured.
+    photometry: Option<PhotometryWriter>,
+}
+
+/// The points [`ZtfAlertWorker::upsert_aux`] added to aux.
+#[derive(Debug, PartialEq)]
+pub enum AuxPointsAdded {
+    /// Possibly all of them: the object was new, or the fallback update merged
+    /// in the database without saying which points were new.
+    All,
+    /// Those with these `jd`s (as bits), per series: prv_candidates,
+    /// prv_nondetections, fp_hists.
+    Only([HashSet<u64>; 3]),
+}
+
+impl AuxPointsAdded {
+    fn keep<T: TimeSeries>(&self, series: usize, points: Vec<T>) -> Vec<T> {
+        match self {
+            Self::All => points,
+            Self::Only(jds) => points
+                .into_iter()
+                .filter(|p| jds[series].contains(&p.time().to_bits()))
+                .collect(),
+        }
+    }
+}
+
+/// The `jd`s of the points a prepared update pushes.
+fn pushed_jds(prepared: &(Vec<Document>, bool)) -> HashSet<u64> {
+    prepared
+        .0
+        .iter()
+        .filter_map(|point| point.get_f64("jd").ok())
+        .map(f64::to_bits)
+        .collect()
+}
+
+/// One alert's ClickHouse rows for each of [`ZTF_TABLES`], in that order.
+fn photometry_rows(
+    object_id: &str,
+    prv_candidates: &[ZtfPrvCandidate],
+    prv_nondetections: &[ZtfPrvCandidate],
+    fp_hists: &[ZtfForcedPhot],
+) -> Result<Vec<Vec<u8>>, serde_json::Error> {
+    let version = photometry::version_now();
+    Ok(vec![
+        photometry::encode_rows(
+            object_id,
+            version,
+            prv_candidates.iter().map(ZtfPrvCandidate::stored),
+        )?,
+        photometry::encode_rows(
+            object_id,
+            version,
+            prv_nondetections.iter().map(ZtfPrvCandidate::stored),
+        )?,
+        photometry::encode_rows(
+            object_id,
+            version,
+            fp_hists.iter().map(ZtfForcedPhot::stored),
+        )?,
+    ])
 }
 
 impl ZtfAlertWorker {
@@ -1017,7 +1109,7 @@ impl ZtfAlertWorker {
         survey_matches: &Option<ZtfAliases>,
         now: f64,
         existing_alert_aux: &AlertAuxForUpdate,
-    ) -> Result<(), AlertError> {
+    ) -> Result<[HashSet<u64>; 3], AlertError> {
         let current_version = existing_alert_aux.version;
 
         let prepared_prv_candidates = ZtfPrvCandidate::prepare_timeseries_update(
@@ -1038,6 +1130,12 @@ impl ZtfAlertWorker {
             "fp_hists",
         )?;
 
+        let pushed = [
+            pushed_jds(&prepared_prv_candidates),
+            pushed_jds(&prepared_prv_nondetections),
+            pushed_jds(&prepared_fp_hists),
+        ];
+
         let mut push_updates = Document::new();
         Self::add_to_push_aux_update(&mut push_updates, "prv_candidates", prepared_prv_candidates);
         Self::add_to_push_aux_update(
@@ -1056,7 +1154,8 @@ impl ZtfAlertWorker {
             &self.alert_aux_collection,
             Document::new(),
         )
-        .await
+        .await?;
+        Ok(pushed)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1069,7 +1168,7 @@ impl ZtfAlertWorker {
         prv_nondetections: Vec<ZtfPrvCandidate>,
         fp_hists: Vec<ZtfForcedPhot>,
         now: f64,
-    ) -> Result<(), AlertError> {
+    ) -> Result<AuxPointsAdded, AlertError> {
         let survey_matches = Some(
             self.get_survey_matches(ra, dec)
                 .await
@@ -1097,18 +1196,18 @@ impl ZtfAlertWorker {
         let existing_alert_aux = self.get_existing_aux(object_id).await?;
 
         if let Some(existing) = existing_alert_aux {
-            self.update_aux(
-                object_id,
-                &prv_candidates,
-                &prv_nondetections,
-                &fp_hists,
-                &survey_matches,
-                now,
-                &existing,
-            )
-            .await
-            .inspect_err(as_error!())?;
-            return Ok(());
+            return self
+                .update_aux(
+                    object_id,
+                    &prv_candidates,
+                    &prv_nondetections,
+                    &fp_hists,
+                    &survey_matches,
+                    now,
+                    &existing,
+                )
+                .await
+                .inspect_err(as_error!());
         }
 
         let xmatches = xmatch(
@@ -1162,7 +1261,7 @@ impl ZtfAlertWorker {
         } else {
             result.inspect_err(as_error!())?;
         }
-        Ok(())
+        Ok(AuxPointsAdded::All)
     }
 
     async fn update_aux(
@@ -1174,7 +1273,7 @@ impl ZtfAlertWorker {
         survey_matches: &Option<ZtfAliases>,
         now: f64,
         existing_alert_aux: &AlertAuxForUpdate,
-    ) -> Result<(), AlertError> {
+    ) -> Result<AuxPointsAdded, AlertError> {
         match self
             .update_aux_inner(
                 object_id,
@@ -1187,7 +1286,7 @@ impl ZtfAlertWorker {
             )
             .await
         {
-            Ok(_) => Ok(()),
+            Ok(pushed) => Ok(AuxPointsAdded::Only(pushed)),
             Err(e) => {
                 // if we get a concurrent modification error or an error preparing the lightcurves update,
                 // we fallback to a full in-DB update, safe against concurrency and "self-healing", but less efficient
@@ -1204,7 +1303,8 @@ impl ZtfAlertWorker {
                     survey_matches,
                     now,
                 )
-                .await
+                .await?;
+                Ok(AuxPointsAdded::All)
             }
         }
     }
@@ -1257,6 +1357,7 @@ impl AlertWorker for ZtfAlertWorker {
             lsst_alert_aux_collection,
             decam_alert_aux_collection,
             alert_aux_collection_update,
+            photometry: PhotometryWriter::spawn(&config.clickhouse, &ZTF_TABLES),
         };
         Ok(worker)
     }
@@ -1318,16 +1419,38 @@ impl AlertWorker for ZtfAlertWorker {
             return Ok(ProcessAlertStatus::Exists(candid));
         }
 
-        self.upsert_aux(
-            &object_id,
-            ra,
-            dec,
-            prv_candidates,
-            prv_nondetections,
-            fp_hists,
-            now,
-        )
-        .await?;
+        // Aux takes the points, so ClickHouse needs its own copy.
+        let for_clickhouse = self.photometry.as_ref().map(|_| {
+            (
+                prv_candidates.clone(),
+                prv_nondetections.clone(),
+                fp_hists.clone(),
+            )
+        });
+
+        let added = self
+            .upsert_aux(
+                &object_id,
+                ra,
+                dec,
+                prv_candidates,
+                prv_nondetections,
+                fp_hists,
+                now,
+            )
+            .await?;
+
+        // Only the points aux added, so ClickHouse gets each point once, as aux did.
+        let photometry_rows = for_clickhouse.and_then(|(detections, nondetections, forced)| {
+            photometry_rows(
+                &object_id,
+                &added.keep(0, detections),
+                &added.keep(1, nondetections),
+                &added.keep(2, forced),
+            )
+            .inspect_err(as_error!("failed to encode photometry for clickhouse"))
+            .ok()
+        });
 
         self.format_and_insert_cutouts(
             candid,
@@ -1346,6 +1469,14 @@ impl AlertWorker for ZtfAlertWorker {
             .await
             .inspect_err(as_error!())?;
 
+        if let (ProcessAlertStatus::Added(_), Some(writer), Some(rows)) =
+            (&status, &self.photometry, photometry_rows)
+        {
+            if rows.iter().any(|table| !table.is_empty()) {
+                writer.send(rows);
+            }
+        }
+
         Ok(status)
     }
 }
@@ -1354,11 +1485,15 @@ impl AlertWorker for ZtfAlertWorker {
 mod tests {
     use super::*;
     use crate::alert::base::get_schema_and_startidx;
+    use crate::clickhouse::{
+        schema::{ZTF_FP_HISTS, ZTF_PRV_CANDIDATES, ZTF_PRV_NONDETECTIONS},
+        ClickhouseClient, Table,
+    };
     use crate::utils::{
         enums::Survey,
         testing::{
             assert_update_aux_branches_and_fallback, drop_alert_from_collections, ztf_alert_worker,
-            AlertRandomizer, AuxBranchSnapshot, AuxUpdateBranchTestAdapter,
+            AlertRandomizer, AuxBranchSnapshot, AuxUpdateBranchTestAdapter, TEST_CONFIG_FILE,
         },
     };
     use apache_avro::{from_value, types::Value, Reader};
@@ -2020,5 +2155,300 @@ mod tests {
         drop_alert_from_collections(candid, &Survey::Ztf)
             .await
             .unwrap();
+    }
+
+    /// `object_id`'s rows in `table`, once `worker` has written what it queued.
+    async fn photometry_of(
+        worker: &ZtfAlertWorker,
+        table: &Table,
+        object_id: &str,
+    ) -> Vec<serde_json::Value> {
+        worker
+            .photometry
+            .as_ref()
+            .expect("tests/config.test.yaml turns clickhouse on")
+            .flush()
+            .await;
+        let config = AppConfig::from_path(TEST_CONFIG_FILE).unwrap();
+        let client = ClickhouseClient::new(&config.clickhouse).unwrap();
+        photometry::object_rows(&client, table, object_id)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_photometry_goes_to_clickhouse_once_per_point() {
+        let mut worker = ztf_alert_worker().await;
+        let (candid, object_id, parsed_alert) = seed_ztf_alert(&mut worker).await;
+
+        // A second alert of the object repeats the first one's history.
+        let (second, _, _, _, bytes) = AlertRandomizer::new_randomized(Survey::Ztf)
+            .objectid(&object_id)
+            .get()
+            .await;
+        worker.process_alert(&bytes).await.unwrap();
+
+        let detections = photometry_of(&worker, &ZTF_PRV_CANDIDATES, &object_id).await;
+        let mut jds: Vec<f64> = detections
+            .iter()
+            .map(|p| p["jd"].as_f64().unwrap())
+            .collect();
+        let n = jds.len();
+        jds.dedup();
+        assert_eq!(jds.len(), n, "each point should be stored once");
+        let aux = load_aux(&worker, &object_id).await;
+        let aux_jds: Vec<f64> = aux.prv_candidates.iter().map(|p| p.jd).collect();
+        assert_eq!(jds, aux_jds, "clickhouse should hold the points aux holds");
+        assert!(detections
+            .iter()
+            .any(|p| p["jd"] == parsed_alert.candidate.candidate.jd));
+        assert!(!photometry_of(&worker, &ZTF_PRV_NONDETECTIONS, &object_id)
+            .await
+            .is_empty());
+        assert!(!photometry_of(&worker, &ZTF_FP_HISTS, &object_id)
+            .await
+            .is_empty());
+
+        for c in [candid, second] {
+            drop_alert_from_collections(c, &Survey::Ztf).await.unwrap();
+        }
+    }
+
+    /// Each stored field reads back as the alert has it, f32s to the bit.
+    #[tokio::test]
+    async fn test_stored_fields_read_back_exactly() {
+        let mut worker = ztf_alert_worker().await;
+        let (candid, object_id, parsed_alert) = seed_ztf_alert(&mut worker).await;
+
+        async fn check(
+            worker: &ZtfAlertWorker,
+            table: &Table,
+            object_id: &str,
+            points: impl IntoIterator<Item = (f64, serde_json::Value)>,
+        ) {
+            let rows: HashMap<u64, serde_json::Value> = photometry_of(worker, table, object_id)
+                .await
+                .into_iter()
+                .map(|r| (r["jd"].as_f64().unwrap().to_bits(), r))
+                .collect();
+            let mut checked = 0;
+            for (jd, point) in points {
+                let row = &rows[&jd.to_bits()];
+                for (name, expected) in point.as_object().unwrap() {
+                    let column = table.columns.iter().find(|c| c.name == name).unwrap();
+                    if column.ty.contains("Float32") {
+                        let bits = |v: &serde_json::Value| v.as_f64().map(|v| (v as f32).to_bits());
+                        assert_eq!(bits(&row[name]), bits(expected), "{name}");
+                    } else {
+                        assert_eq!(&row[name], expected, "{name}");
+                    }
+                    checked += 1;
+                }
+            }
+            assert!(checked > 0, "{}", table.name);
+        }
+
+        let points = parsed_alert.prv_candidates.unwrap_or_default();
+        let (detections, nondetections): (Vec<_>, Vec<_>) = points
+            .iter()
+            .partition(|p| p.prv_candidate.magpsf.is_some());
+        for (table, points) in [
+            (&ZTF_PRV_CANDIDATES, detections),
+            (&ZTF_PRV_NONDETECTIONS, nondetections),
+        ] {
+            let points = points.into_iter().map(|p| {
+                (
+                    p.prv_candidate.jd,
+                    serde_json::to_value(p.stored()).unwrap(),
+                )
+            });
+            check(&worker, table, &object_id, points).await;
+        }
+        let forced = parsed_alert.fp_hists.unwrap_or_default();
+        let forced = forced
+            .iter()
+            .map(|p| (p.fp_hist.jd, serde_json::to_value(p.stored()).unwrap()));
+        check(&worker, &ZTF_FP_HISTS, &object_id, forced).await;
+
+        drop_alert_from_collections(candid, &Survey::Ztf)
+            .await
+            .unwrap();
+    }
+
+    /// ClickHouse's computed columns agree with the values ingest derives.
+    #[tokio::test]
+    async fn test_computed_columns_match_ingest() {
+        let mut worker = ztf_alert_worker().await;
+        let (candid, object_id, parsed_alert) = seed_ztf_alert(&mut worker).await;
+
+        let by_jd = |rows: Vec<serde_json::Value>| -> HashMap<u64, serde_json::Value> {
+            rows.into_iter()
+                .map(|r| (r["jd"].as_f64().unwrap().to_bits(), r))
+                .collect()
+        };
+        let check = |row: &serde_json::Value, name: &str, expected: Option<f32>| match expected {
+            Some(e) => {
+                let stored = row[name].as_f64().unwrap();
+                assert!(
+                    (stored - e as f64).abs() <= 1e-5 * (e as f64).abs(),
+                    "{name}: {stored} != {e}"
+                );
+            }
+            None => assert!(row[name].is_null(), "{name}: {} != null", row[name]),
+        };
+
+        let mut rows = by_jd(photometry_of(&worker, &ZTF_PRV_CANDIDATES, &object_id).await);
+        rows.extend(by_jd(
+            photometry_of(&worker, &ZTF_PRV_NONDETECTIONS, &object_id).await,
+        ));
+        let points = parsed_alert.prv_candidates.unwrap_or_default();
+        assert!(points.iter().any(|p| p.psf_flux.is_some()));
+        assert!(points.iter().any(|p| p.psf_flux.is_none()));
+        for p in &points {
+            let row = &rows[&p.prv_candidate.jd.to_bits()];
+            check(row, "psfFlux", p.psf_flux);
+            check(row, "psfFluxErr", p.psf_flux_err);
+            check(row, "snr_psf", p.snr_psf);
+            check(row, "apFlux", p.ap_flux);
+            check(row, "apFluxErr", p.ap_flux_err);
+            check(row, "snr_ap", p.snr_ap);
+            assert_eq!(row["band"], serde_json::to_value(&p.band).unwrap());
+        }
+
+        let rows = by_jd(photometry_of(&worker, &ZTF_FP_HISTS, &object_id).await);
+        let forced = parsed_alert.fp_hists.unwrap_or_default();
+        assert!(forced.iter().any(|p| p.magpsf.is_some()));
+        for p in &forced {
+            let row = &rows[&p.fp_hist.jd.to_bits()];
+            check(row, "magpsf", p.magpsf);
+            check(row, "sigmapsf", p.sigmapsf);
+            check(row, "psfFlux", p.psf_flux);
+            check(row, "psfFluxErr", p.psf_flux_err);
+            check(row, "snr_psf", p.snr_psf);
+            assert_eq!(row["isdiffpos"].as_bool(), p.isdiffpos);
+            assert_eq!(row["band"], serde_json::to_value(&p.band).unwrap());
+        }
+
+        drop_alert_from_collections(candid, &Survey::Ztf)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_alert_is_stored_when_clickhouse_is_unreachable() {
+        let mut worker = ztf_alert_worker().await;
+        let unreachable = conf::ClickhouseConfig {
+            url: "http://127.0.0.1:1".to_string(),
+            password: "unused".to_string(),
+            ..Default::default()
+        };
+        worker.photometry = PhotometryWriter::spawn(&unreachable, &ZTF_TABLES);
+        assert!(worker.photometry.is_some());
+
+        let (candid, object_id, _) = seed_ztf_alert(&mut worker).await;
+        assert!(worker
+            .check_alert_exists(candid, &worker.alert_collection)
+            .await
+            .unwrap());
+        assert!(worker.get_existing_aux(&object_id).await.unwrap().is_some());
+
+        drop_alert_from_collections(candid, &Survey::Ztf)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_upsert_aux_reports_the_points_it_added() {
+        let mut worker = ztf_alert_worker().await;
+        let (candid, object_id, _) = seed_ztf_alert(&mut worker).await;
+        let stored = load_aux(&worker, &object_id).await.prv_candidates;
+        let last_jd = stored.last().unwrap().jd;
+
+        // One point aux already has and one it does not.
+        let (_, _, _, _, bytes) = AlertRandomizer::new_randomized(Survey::Ztf).get().await;
+        let alert: ZtfRawAvroAlert = worker.schema_cache.alert_from_avro_bytes(&bytes).unwrap();
+        let template = ZtfPrvCandidate::try_from(&alert.candidate).unwrap();
+        let mut known = template.clone();
+        known.prv_candidate.jd = last_jd;
+        let mut new = template;
+        new.prv_candidate.jd = last_jd + 1.0;
+
+        let added = worker
+            .upsert_aux(&object_id, 0.0, 0.0, vec![known, new], vec![], vec![], 0.0)
+            .await
+            .unwrap();
+        assert_eq!(
+            added,
+            AuxPointsAdded::Only([
+                HashSet::from([(last_jd + 1.0).to_bits()]),
+                HashSet::new(),
+                HashSet::new(),
+            ])
+        );
+
+        drop_alert_from_collections(candid, &Survey::Ztf)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_upsert_aux_reports_all_points_when_it_cannot_tell() {
+        let mut worker = ztf_alert_worker().await;
+        let (_, object_id, _, _, bytes) = AlertRandomizer::new_randomized(Survey::Ztf).get().await;
+        let alert: ZtfRawAvroAlert = worker.schema_cache.alert_from_avro_bytes(&bytes).unwrap();
+        let point = ZtfPrvCandidate::try_from(&alert.candidate).unwrap();
+        let (ra, dec) = (alert.candidate.candidate.ra, alert.candidate.candidate.dec);
+
+        // A new object.
+        let added = worker
+            .upsert_aux(
+                &object_id,
+                ra,
+                dec,
+                vec![point.clone()],
+                vec![],
+                vec![],
+                0.0,
+            )
+            .await
+            .unwrap();
+        assert_eq!(added, AuxPointsAdded::All);
+
+        // Out-of-order stored points send the update down the fallback path.
+        set_aux_fields(
+            &worker,
+            &object_id,
+            doc! { "prv_candidates": [ { "jd": 2.0 }, { "jd": 1.0 } ] },
+        )
+        .await;
+        let added = worker
+            .upsert_aux(&object_id, ra, dec, vec![point], vec![], vec![], 0.0)
+            .await
+            .unwrap();
+        assert_eq!(added, AuxPointsAdded::All);
+
+        worker
+            .alert_aux_collection
+            .delete_one(doc! { "_id": &object_id })
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn test_aux_points_added_keeps_only_those_points() {
+        let point = |jd: f64| LightcurveJdOnly { jd };
+        let only = AuxPointsAdded::Only([
+            HashSet::from([2.0f64.to_bits()]),
+            HashSet::new(),
+            HashSet::new(),
+        ]);
+        let kept: Vec<f64> = only
+            .keep(0, vec![point(1.0), point(2.0)])
+            .iter()
+            .map(|p| p.jd)
+            .collect();
+        assert_eq!(kept, vec![2.0]);
+        assert!(only.keep(1, vec![point(1.0)]).is_empty());
+        assert_eq!(AuxPointsAdded::All.keep(2, vec![point(1.0)]).len(), 1);
     }
 }
