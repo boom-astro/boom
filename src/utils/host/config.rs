@@ -130,6 +130,13 @@ pub struct HostGalaxyConfig {
     pub deep_fields: Vec<DeepFieldCatalog>,
     /// Largest offset between a deep-field row and the galaxy centre, arcsec.
     pub deep_field_match_arcsec: f64,
+    /// A listing centred within this d_DLR of a larger listing from the same
+    /// catalog is the same galaxy. NED-LVS duplicates sit within 0.2; members of
+    /// a pair are mostly further apart.
+    pub duplicate_max_dlr: f64,
+    /// Listings whose spectroscopic redshifts differ by more than this are
+    /// separate galaxies, however close their centres.
+    pub duplicate_max_dz: f64,
     /// Catalog whose `logM` is copied onto the best host, queried at its center.
     pub stellar_mass_catalog: Option<String>,
     /// Largest offset between a stellar-mass row and the galaxy center, arcsec.
@@ -168,6 +175,8 @@ impl Default for HostGalaxyConfig {
             spectrum_match_arcsec: 1.0,
             deep_fields: Vec::new(),
             deep_field_match_arcsec: 0.5,
+            duplicate_max_dlr: 0.5,
+            duplicate_max_dz: 0.005,
             stellar_mass_catalog: None,
             stellar_mass_match_arcsec: 2.0,
             p_unobserved: prior::p_unobserved(),

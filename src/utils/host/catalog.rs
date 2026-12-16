@@ -284,7 +284,8 @@ pub(super) fn legacy_rows<'a>(
 /// a galaxy's centre then replaces its missing or photometric redshift, and
 /// failing that a NED spectroscopic redshift there, even from a row with no
 /// diameter or of an excluded type, and failing that a deep-field photo-z.
-/// Deep-field galaxies with sizes that none of these covers come last.
+/// Deep-field galaxies with sizes that none of these covers come last. Last,
+/// a galaxy listed twice in one catalog is reduced to its larger listing.
 pub fn collect_galaxies(
     xmatches: &std::collections::HashMap<String, Vec<Document>>,
     config: &HostGalaxyConfig,
@@ -305,7 +306,83 @@ pub fn collect_galaxies(
             add_deep_field_redshift(galaxy, xmatches, config);
         }
     }
-    galaxies
+    merge_duplicate_listings(galaxies, config)
+}
+
+/// NED-LVS lists some galaxies under several names, and Legacy Survey and
+/// Pan-STARRS split some into a core and a disk, so each listing would take a
+/// share of one galaxy's posterior. A listing centred within `duplicate_max_dlr`
+/// of a larger listing from the same catalog is dropped, unless both have
+/// spectroscopic redshifts more than `duplicate_max_dz` apart (a background
+/// galaxy seen through a foreground one). The larger listing takes the dropped
+/// one's spectroscopic redshift when it has none.
+pub(super) fn merge_duplicate_listings(
+    galaxies: Vec<GalaxyCandidate>,
+    config: &HostGalaxyConfig,
+) -> Vec<GalaxyCandidate> {
+    let mut largest_first: Vec<usize> = (0..galaxies.len()).collect();
+    largest_first.sort_by(|&i, &j| galaxies[j].a_arcsec.total_cmp(&galaxies[i].a_arcsec));
+    let mut slots: Vec<Option<GalaxyCandidate>> = galaxies.into_iter().map(Some).collect();
+    let mut kept: Vec<(usize, Ellipse)> = Vec::new();
+    for i in largest_first {
+        let Some(galaxy) = slots[i].as_ref() else {
+            continue;
+        };
+        let larger = kept.iter().find_map(|(k, ellipse)| {
+            let other = slots[*k].as_ref()?;
+            (other.catalog == galaxy.catalog
+                && compute_dlr(galaxy.ra, galaxy.dec, other.ra, other.dec, ellipse)
+                    .fractional_offset
+                    <= config.duplicate_max_dlr
+                && !spectroscopic_redshifts_differ(other, galaxy, config.duplicate_max_dz))
+            .then_some(*k)
+        });
+        match larger {
+            Some(k) => {
+                let duplicate = slots[i].take().expect("listing visited once");
+                if let Some(galaxy) = slots[k].as_mut() {
+                    adopt_spectroscopic_redshift(galaxy, duplicate);
+                }
+            }
+            None => {
+                if let Ok(ellipse) = Ellipse::from_candidate(galaxy, config.min_axis_arcsec) {
+                    kept.push((i, ellipse));
+                }
+            }
+        }
+    }
+    slots.into_iter().flatten().collect()
+}
+
+fn spectroscopic_redshift(galaxy: &GalaxyCandidate) -> Option<f64> {
+    if lacks_spectroscopic_redshift(galaxy.redshift, galaxy.redshift_type.as_deref()) {
+        None
+    } else {
+        galaxy.redshift
+    }
+}
+
+fn spectroscopic_redshifts_differ(a: &GalaxyCandidate, b: &GalaxyCandidate, max_dz: f64) -> bool {
+    match (spectroscopic_redshift(a), spectroscopic_redshift(b)) {
+        (Some(za), Some(zb)) => (za - zb).abs() > max_dz,
+        _ => false,
+    }
+}
+
+fn adopt_spectroscopic_redshift(galaxy: &mut GalaxyCandidate, duplicate: GalaxyCandidate) {
+    if spectroscopic_redshift(galaxy).is_some() || spectroscopic_redshift(&duplicate).is_none() {
+        return;
+    }
+    galaxy.redshift = duplicate.redshift;
+    galaxy.redshift_err = duplicate.redshift_err;
+    galaxy.redshift_type = duplicate.redshift_type;
+    galaxy.redshift_catalog = duplicate.redshift_catalog;
+    galaxy.redshift_source_id = duplicate.redshift_source_id;
+    drop_redshift_distance(&mut galaxy.dist_mpc, &mut galaxy.dist_mpc_method);
+    if galaxy.dist_mpc.is_none() {
+        galaxy.dist_mpc = duplicate.dist_mpc;
+        galaxy.dist_mpc_method = duplicate.dist_mpc_method;
+    }
 }
 
 /// Deep-field galaxies, from the catalogs with an `r_half` column, that no
@@ -1144,6 +1221,8 @@ mod projection_tests {
             "stellar_mass_catalog",
             "deep_fields",
             "deep_field_match_arcsec",
+            "duplicate_max_dlr",
+            "duplicate_max_dz",
             "p_unobserved",
             "require_host_over_none",
             "surveys",
@@ -1434,5 +1513,128 @@ mod stellar_mass_tests {
         let rows = rows();
         let far = stellar_mass_row(&rows[3..], RA, DEC, 2.0, Some(0.1));
         assert!(far.is_none());
+    }
+}
+
+#[cfg(test)]
+mod duplicate_tests {
+    use super::*;
+    use mongodb::bson::doc;
+    use std::collections::HashMap;
+
+    const RA: f64 = 185.728_75;
+    const DEC: f64 = 15.822_3;
+
+    /// A NED-LVS row `dec_arcsec` north of RA, DEC with a 60 arcsec semi-major axis.
+    fn ned(name: &str, dec_arcsec: f64, z: Option<(f64, &str)>) -> Document {
+        let mut row = doc! {
+            "_id": name,
+            "ra": RA,
+            "dec": DEC + dec_arcsec / 3600.0,
+            "objtype": "G",
+            "Diam": 120.0_f64,
+            "Diam_ba": 0.8_f64,
+            "Diam_pa": 0.0_f64,
+        };
+        if let Some((z, tech)) = z {
+            row.insert("z", z);
+            row.insert("z_tech", tech);
+        }
+        row
+    }
+
+    fn collect_ned(rows: Vec<Document>) -> Vec<GalaxyCandidate> {
+        let config = HostGalaxyConfig::default();
+        let mut xmatches = HashMap::new();
+        xmatches.insert(config.ned_catalog.clone(), rows);
+        collect_galaxies(&xmatches, &config)
+    }
+
+    fn names(galaxies: &[GalaxyCandidate]) -> Vec<&str> {
+        galaxies
+            .iter()
+            .filter_map(|g| g.objname.as_deref())
+            .collect()
+    }
+
+    #[test]
+    fn aliases_of_one_ned_galaxy_become_one_candidate_with_the_spectroscopic_redshift() {
+        // The alias is beyond spectrum_match_arcsec, so only the merge can carry its redshift.
+        let galaxies = collect_ned(vec![
+            ned("UGC 05867", 0.0, Some((0.0401, "PHOT"))),
+            ned("SDSS J104504.40+000617.2", 3.0, Some((0.0393, "SPEC"))),
+        ]);
+        assert_eq!(names(&galaxies), ["UGC 05867"]);
+        let host = &galaxies[0];
+        assert_eq!(host.redshift, Some(0.0393));
+        assert_eq!(host.redshift_type.as_deref(), Some(SPECTROSCOPIC));
+        assert_eq!(
+            host.redshift_source_id.as_deref(),
+            Some("SDSS J104504.40+000617.2")
+        );
+    }
+
+    #[test]
+    fn the_larger_listing_is_kept() {
+        let mut small = ned("small", 5.0, None);
+        small.insert("Diam", 20.0_f64);
+        let galaxies = collect_ned(vec![small, ned("large", 0.0, None)]);
+        assert_eq!(names(&galaxies), ["large"]);
+    }
+
+    #[test]
+    fn a_background_galaxy_with_another_spectroscopic_redshift_stays() {
+        let galaxies = collect_ned(vec![
+            ned("foreground", 0.0, Some((0.027, "SPEC"))),
+            ned("background", 10.0, Some((0.115, "SPEC"))),
+        ]);
+        assert_eq!(names(&galaxies), ["foreground", "background"]);
+    }
+
+    #[test]
+    fn pair_members_beyond_duplicate_max_dlr_stay_separate() {
+        // 45 arcsec along a 60 arcsec major axis is d_DLR 0.75.
+        let galaxies = collect_ned(vec![ned("NED01", 0.0, None), ned("NED02", 45.0, None)]);
+        assert_eq!(names(&galaxies), ["NED01", "NED02"]);
+    }
+
+    #[test]
+    fn listings_from_different_catalogs_are_not_merged() {
+        let config = HostGalaxyConfig::default();
+        let ned_galaxy = galaxy_from_ned(&ned("NED", 0.0, None), &config).unwrap();
+        let mut other = ned_galaxy.clone();
+        other.catalog = Some(crate::catalogs::PS1_HOSTS_COLLECTION.to_string());
+        other.a_arcsec /= 2.0;
+        assert_eq!(
+            merge_duplicate_listings(vec![ned_galaxy, other], &config).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_legacy_core_inside_its_disk_is_merged() {
+        let config = HostGalaxyConfig::default();
+        let row = |id: &str, dec_arcsec: f64, shape_r: f64| {
+            doc! {
+                "_id": id,
+                "ra": RA,
+                "dec": DEC + dec_arcsec / 3600.0,
+                "objtype": "SER",
+                "shape_r": shape_r,
+                "shape_e1": 0.0_f64,
+                "shape_e2": 0.0_f64,
+            }
+        };
+        let mut xmatches = HashMap::new();
+        xmatches.insert(
+            config.ls_dr10_catalog.clone(),
+            vec![
+                row("core", 0.3, 0.8),
+                row("disk", 0.0, 4.0),
+                row("neighbour", 30.0, 1.0),
+            ],
+        );
+        let galaxies = collect_galaxies(&xmatches, &config);
+        assert_eq!(names(&galaxies), ["disk", "neighbour"]);
     }
 }
