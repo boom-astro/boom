@@ -9,6 +9,7 @@ use boom::{
     scheduler::{
         record_mpc_orbits_state, record_worker_pool_state, take_heartbeat_counts, ThreadPool,
     },
+    tasks::{rematch_track_designations, schedule},
     utils::{
         db::{initialize_angular_size_indexes, initialize_survey_indexes},
         enums::Survey,
@@ -198,6 +199,8 @@ async fn keep_live_epoch(db: &Database, refreshed: bool) {
         },
         None => Vec::new(),
     };
+    let started = chrono::Utc::now().timestamp();
+    let orbits_changed = !changed.is_empty();
     let older_live: Vec<f64> = live
         .into_iter()
         .filter(|&e| Some(e) != current && e > now_jd - LIVE_EPOCH_KEEP_DAYS)
@@ -262,6 +265,23 @@ async fn keep_live_epoch(db: &Database, refreshed: bool) {
         }
         Ok(_) => {}
         Err(error) => log_error!(WARN, error, "could not list old live epochs"),
+    }
+    if orbits_changed {
+        let task_type = rematch_track_designations::TASK_TYPE;
+        if let Err(error) = schedule::submit(
+            db,
+            format!("sched:{task_type}:{started}"),
+            task_type,
+            serde_json::json!({ "orbits_changed_since": started as f64 }),
+        )
+        .await
+        {
+            log_error!(
+                WARN,
+                error,
+                "could not queue the match of unnamed tracks to the changed orbits"
+            );
+        }
     }
 }
 
