@@ -817,7 +817,16 @@ pub async fn propagated_to(
     mut orbits: Vec<crate::utils::identify::OrbitEntry>,
     epoch: f64,
 ) -> Result<Vec<crate::utils::identify::OrbitEntry>, mongodb::error::Error> {
-    let propagated = load_epoch(db, epoch).await?;
+    let filter = if orbits.len() > MAX_ORBITS_BY_ID {
+        doc! { "epoch_jd": epoch }
+    } else {
+        let ids: Vec<String> = orbits
+            .iter()
+            .map(|o| propagated_id(epoch, &o.designation))
+            .collect();
+        doc! { "_id": { "$in": ids } }
+    };
+    let propagated = load_propagated(db, filter).await?;
     let mut replaced = 0usize;
     for orbit in &mut orbits {
         if let Some((source, elements)) = propagated.get(&orbit.designation) {
@@ -839,6 +848,12 @@ pub async fn propagated_to(
 pub const PROPAGATED_COLLECTION: &str = "MPC_orbits_nbody";
 pub const EPOCHS_COLLECTION: &str = "MPC_orbits_epochs";
 pub const MAX_EPOCH_GAP_DAYS: f64 = 15.0;
+/// Keeps the query under MongoDB's 16 MB limit.
+const MAX_ORBITS_BY_ID: usize = 200_000;
+
+fn propagated_id(epoch: f64, designation: &str) -> String {
+    format!("{epoch}|{designation}")
+}
 
 async fn nearest_epoch(
     db: &mongodb::Database,
@@ -870,13 +885,13 @@ pub fn closest_epoch(epochs: &[f64], jd: f64) -> Option<f64> {
 }
 
 /// `(source, propagated)` elements by designation.
-async fn load_epoch(
+async fn load_propagated(
     db: &mongodb::Database,
-    epoch: f64,
+    filter: Document,
 ) -> Result<HashMap<String, (OrbitalElements, OrbitalElements)>, mongodb::error::Error> {
     let mut cursor = db
         .collection::<Document>(PROPAGATED_COLLECTION)
-        .find(doc! { "epoch_jd": epoch })
+        .find(filter)
         .await?;
     let mut out = HashMap::new();
     while let Some(d) = cursor.try_next().await? {
@@ -924,7 +939,7 @@ pub async fn stale_orbits(
     orbits: &[crate::utils::identify::OrbitEntry],
     epoch: f64,
 ) -> Result<Vec<crate::utils::identify::OrbitEntry>, mongodb::error::Error> {
-    let stored = load_epoch(db, epoch).await?;
+    let stored = load_propagated(db, doc! { "epoch_jd": epoch }).await?;
     Ok(orbits
         .iter()
         .filter(|o| {
@@ -934,6 +949,35 @@ pub async fn stale_orbits(
         })
         .cloned()
         .collect())
+}
+
+/// Designations of the orbits propagated again since `since`, a Unix time.
+pub async fn changed_since(
+    db: &mongodb::Database,
+    since: f64,
+) -> Result<HashSet<String>, mongodb::error::Error> {
+    // The oldest epoch, because every orbit is new in one that was just added.
+    let oldest = db
+        .collection::<Document>(EPOCHS_COLLECTION)
+        .find_one(doc! {})
+        .sort(doc! { "_id": 1 })
+        .await?
+        .and_then(|d| d.get_f64("_id").ok());
+    let Some(oldest) = oldest else {
+        return Ok(HashSet::new());
+    };
+    let mut cursor = db
+        .collection::<Document>(PROPAGATED_COLLECTION)
+        .find(doc! { "epoch_jd": oldest, "updated_at": { "$gte": since } })
+        .projection(doc! { "designation": 1 })
+        .await?;
+    let mut changed = HashSet::new();
+    while let Some(d) = cursor.try_next().await? {
+        if let Ok(designation) = d.get_str("designation") {
+            changed.insert(designation.to_string());
+        }
+    }
+    Ok(changed)
 }
 
 pub async fn propagate_to_epochs<F, Fut>(
@@ -981,7 +1025,7 @@ where
         for (orbit, at_epochs) in chunk.iter().zip(&results) {
             for (epoch, elements) in epochs.iter().zip(at_epochs) {
                 let Some(elements) = elements else { continue };
-                let id = format!("{epoch}|{}", orbit.designation);
+                let id = propagated_id(*epoch, &orbit.designation);
                 let mut replacement = elements_document(elements);
                 replacement.insert("_id", id.as_str());
                 replacement.insert("epoch_jd", *epoch);
