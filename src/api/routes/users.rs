@@ -112,8 +112,10 @@ pub async fn post_user(
                 body.username
             )),
         // Catch other errors
-        Err(e) => HttpResponse::InternalServerError()
-            .body(format!("failed to insert user into database. error: {}", e)),
+        Err(e) => response::internal_error(&format!(
+            "failed to insert user into database. error: {}",
+            e
+        )),
     }
 }
 
@@ -141,14 +143,13 @@ pub async fn get_users(db: web::Data<Database>) -> HttpResponse {
                         user_list.push(user);
                     }
                     Err(e) => {
-                        return HttpResponse::InternalServerError()
-                            .body(format!("error reading user: {}", e));
+                        return response::internal_error(&format!("error reading user: {}", e));
                     }
                 }
             }
             response::ok_ser("success", user_list)
         }
-        Err(e) => HttpResponse::InternalServerError().body(format!("failed to query users: {}", e)),
+        Err(e) => response::internal_error(&format!("failed to query users: {}", e)),
     }
 }
 
@@ -234,8 +235,7 @@ pub async fn patch_watchlist_access(
             },
         ),
         Ok(None) => HttpResponse::NotFound().body("user not found"),
-        Err(e) => HttpResponse::InternalServerError()
-            .body(format!("failed to update watchlist access: {}", e)),
+        Err(e) => response::internal_error(&format!("failed to update watchlist access: {}", e)),
     }
 }
 
@@ -280,9 +280,7 @@ pub async fn delete_user(
                 HttpResponse::NotFound().body("user not found")
             }
         }
-        Err(e) => {
-            HttpResponse::InternalServerError().body(format!("failed to delete user ID: {}", e))
-        }
+        Err(e) => response::internal_error(&format!("failed to delete user ID: {}", e)),
     }
 }
 
