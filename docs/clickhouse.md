@@ -79,6 +79,20 @@ Repeats reach the table when all of an alert's points are sent. The copy of a
 point from the earliest alert is the one to keep, because only that one
 carries `drb`.
 
+## Backfill
+
+The `clickhouse_backfill` task, run from the admin page, copies every
+`ZTF_alerts_aux` object's light curves into ClickHouse: the history from before
+the worker wrote there, and whatever it dropped. It walks aux in `_id` order,
+`batch_size` objects at a time (500 by default), and reports the last
+`objectId` it copied; `start_after` resumes after that one.
+
+It writes at `_version` `u64::MAX`, so aux's copy of a point outranks any the
+worker wrote. Running it again, or alongside the worker, is safe: the repeats
+collapse. An object it cannot read is skipped and named in the task's log and
+result. The task worker needs the same `BOOM_CLICKHOUSE__*` variables as the
+scheduler.
+
 ## Running it
 
 Set `BOOM_CLICKHOUSE__PASSWORD` in `.env` and start the service:

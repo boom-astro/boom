@@ -981,14 +981,14 @@ fn pushed_jds(prepared: &(Vec<Document>, bool)) -> HashSet<u64> {
         .collect()
 }
 
-/// One alert's ClickHouse rows for each of [`ZTF_TABLES`], in that order.
-fn photometry_rows(
+/// An object's ClickHouse rows for each of [`ZTF_TABLES`], in that order.
+pub fn photometry_rows(
     object_id: &str,
+    version: u64,
     prv_candidates: &[ZtfPrvCandidate],
     prv_nondetections: &[ZtfPrvCandidate],
     fp_hists: &[ZtfForcedPhot],
 ) -> Result<Vec<Vec<u8>>, serde_json::Error> {
-    let version = photometry::version_now();
     Ok(vec![
         photometry::encode_rows(
             object_id,
@@ -1444,6 +1444,7 @@ impl AlertWorker for ZtfAlertWorker {
         let photometry_rows = for_clickhouse.and_then(|(detections, nondetections, forced)| {
             photometry_rows(
                 &object_id,
+                photometry::version_now(),
                 &added.keep(0, detections),
                 &added.keep(1, nondetections),
                 &added.keep(2, forced),

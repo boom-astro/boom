@@ -41,6 +41,7 @@ pub mod backfill_host_galaxy;
 pub mod backfill_hpx;
 pub mod backfill_track_elements;
 pub mod catalog_ingest;
+pub mod clickhouse_backfill;
 pub mod copy_cutouts;
 pub mod enrich_reprocess;
 pub mod export_catalog;
@@ -105,6 +106,7 @@ pub enum TaskType {
     BackfillDetectionSpan,
     BackfillHostGalaxy,
     BackfillHpx,
+    ClickhouseBackfill,
     BackfillTrackElements,
     HoldTracksToPrecision,
     PublishTracks,
@@ -119,7 +121,7 @@ pub enum TaskType {
 }
 
 impl TaskType {
-    pub const ALL: [TaskType; 24] = [
+    pub const ALL: [TaskType; 25] = [
         Self::CatalogIngest,
         Self::StreamKowalskiAlerts,
         Self::CopyCutouts,
@@ -133,6 +135,7 @@ impl TaskType {
         Self::BackfillDetectionSpan,
         Self::BackfillHostGalaxy,
         Self::BackfillHpx,
+        Self::ClickhouseBackfill,
         Self::BackfillTrackElements,
         Self::HoldTracksToPrecision,
         Self::PublishTracks,
@@ -161,6 +164,7 @@ impl TaskType {
             Self::BackfillDetectionSpan => backfill_detection_span::TASK_TYPE,
             Self::BackfillHostGalaxy => backfill_host_galaxy::TASK_TYPE,
             Self::BackfillHpx => backfill_hpx::TASK_TYPE,
+            Self::ClickhouseBackfill => clickhouse_backfill::TASK_TYPE,
             Self::BackfillTrackElements => backfill_track_elements::TASK_TYPE,
             Self::HoldTracksToPrecision => hold_tracks_to_precision::TASK_TYPE,
             Self::PublishTracks => publish_tracks::TASK_TYPE,
@@ -454,6 +458,17 @@ pub const TASKS: &[TaskSpec] = &[
         params_schema: || schema_of::<backfill_hpx::BackfillHpxParams>(),
     },
     TaskSpec {
+        id: clickhouse_backfill::TASK_TYPE,
+        title: "Copy ZTF light curves into ClickHouse",
+        description: "Copy every ZTF_alerts_aux object's prv_candidates, prv_nondetections \
+                      and fp_hists into ClickHouse: the history from before the alert \
+                      worker wrote there, and any points it dropped. See docs/clickhouse.md.",
+        // A point copied twice collapses onto one row.
+        idempotent: true,
+        destructive: false,
+        params_schema: || schema_of::<clickhouse_backfill::ClickhouseBackfillParams>(),
+    },
+    TaskSpec {
         id: repair_photometry::TASK_TYPE,
         title: "Repair out-of-order photometry timeseries",
         description: "Rewrite alerts_aux timeseries arrays that are out of order by jd, hold \
@@ -703,6 +718,12 @@ pub fn validate_params(task_type: &str, params: &serde_json::Value) -> Result<()
                 .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             parsed.validate_params().map_err(TaskError::InvalidParams)
         }
+        clickhouse_backfill::TASK_TYPE => {
+            let parsed: clickhouse_backfill::ClickhouseBackfillParams =
+                serde_json::from_value(params.clone())
+                    .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            parsed.validate_params().map_err(TaskError::InvalidParams)
+        }
         repair_photometry::TASK_TYPE => {
             let parsed: repair_photometry::RepairPhotometryParams =
                 serde_json::from_value(params.clone())
@@ -852,6 +873,8 @@ pub fn single_flight_key(
         // One per deployment: an all-surveys run and a single-survey run would
         // walk the same collections, and params cannot express that overlap.
         backfill_hpx::TASK_TYPE => Some(doc! {}),
+        // One per deployment: two runs would copy the same objects.
+        clickhouse_backfill::TASK_TYPE => Some(doc! {}),
         // Keyed by survey: two runs over the same aux collection would scan
         // and rewrite the same documents.
         repair_photometry::TASK_TYPE => Some(
@@ -931,6 +954,11 @@ pub async fn dispatch(
             let params = backfill_hpx::BackfillHpxParams::deserialize(params)
                 .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
             backfill_hpx::run(ctx, params).await
+        }
+        clickhouse_backfill::TASK_TYPE => {
+            let params = clickhouse_backfill::ClickhouseBackfillParams::deserialize(params)
+                .map_err(|e| TaskError::InvalidParams(e.to_string()))?;
+            clickhouse_backfill::run(ctx, params).await
         }
         repair_photometry::TASK_TYPE => {
             let params = repair_photometry::RepairPhotometryParams::deserialize(params)
