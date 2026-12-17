@@ -74,7 +74,7 @@ type Detection = {
 type CandidateData = {
   objectId?: string;
   candid?: number;
-  candidate?: { ra?: number; dec?: number; drb?: number; ndethist?: number };
+  candidate?: { jd?: number; ra?: number; dec?: number; drb?: number; ndethist?: number };
   classifications?: Record<string, number>;
   properties?: { star?: boolean };
   prv_candidates?: Detection[];
@@ -545,15 +545,36 @@ export default function Header({
               <IconGalaxy className="hidden sm:inline mr-1" size={16} /> NED
             </Button>
             <Button variant="outline" className="w-full text-xs sm:text-sm"
-              onClick={() =>
-                toast("Not implemented yet", {
-                  description: "Crossmatching against the MPC is not implemented yet",
-                  action: {
-                    label: "Undo",
-                    onClick: () => console.log("Undo"),
-                  },
-                })
-              }
+              disabled={data.candidate?.jd == null || data.candidate.ra == null || data.candidate.dec == null}
+              onClick={() => {
+                const { jd, ra: raDeg, dec: decDeg } = data.candidate as { jd: number; ra: number; dec: number };
+                const time = dayjs.unix((jd - 2440587.5) * 86400).utc();
+                const sexagesimal = (value: number) => {
+                  const tenths = Math.round(Math.abs(value) * 36000);
+                  const pad = (n: number, width: number) => n.toFixed(width > 2 ? 1 : 0).padStart(width, "0");
+                  return `${pad(Math.floor(tenths / 36000), 2)} ${pad(Math.floor((tenths % 36000) / 600), 2)} ${pad((tenths % 600) / 10, 4)}`;
+                };
+                const params = new URLSearchParams({
+                  year: time.format("YYYY"),
+                  month: time.format("MM"),
+                  day: (Math.floor((time.date() + (time.hour() * 3600 + time.minute() * 60 + time.second()) / 86400) * 100) / 100).toFixed(2),
+                  which: "pos",
+                  ra: sexagesimal(raDeg / 15),
+                  decl: `${decDeg < 0 ? "-" : "+"}${sexagesimal(decDeg)}`,
+                  TextArea: "",
+                  radius: "5",
+                  limit: "24.0",
+                  oc: survey === ZTF ? "I41" : "X05",
+                  sort: "d",
+                  mot: "h",
+                  tmot: "s",
+                  pdes: "u",
+                  needed: "f",
+                  ps: "n",
+                  type: "p",
+                });
+                window.open(`https://minorplanetcenter.net/cgi-bin/mpcheck.cgi?${params}`, "_blank");
+              }}
             >
               <IconMeteor className="hidden sm:inline mr-1" size={16} /> MPC
             </Button>

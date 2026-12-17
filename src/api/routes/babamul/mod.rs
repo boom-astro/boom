@@ -437,8 +437,10 @@ pub async fn post_babamul_signup(
             &config.api.domain,
             &config.babamul.webapp_url,
         ) {
-            // Deliberately not fatal: the code can be resent from the sign-up form.
             tracing::error!("Failed to send activation email to {}: {}", email, e);
+            return response::service_unavailable(
+                "Could not send the activation email. Please try again.",
+            );
         }
     } else if let Some(webapp_url) = &config.babamul.webapp_url {
         tracing::info!(
