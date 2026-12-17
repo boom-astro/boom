@@ -108,9 +108,8 @@ fn is_stellar(alert: &BabamulLsstAlert, cross_matches: &CrossMatches) -> bool {
     properties.star != Some(false)
         || properties.near_brightstar != Some(false)
         || any(cross_matches, "Gaia_DR4", |m| {
-            let bright = distance(m) <= 20.0 && number(m, "phot_g_mean_mag") <= 16.0;
             let parallax_snr = (number(m, "parallax") / number(m, "parallax_error")).abs();
-            bright || (distance(m) <= 1.0 && parallax_snr >= 2.0)
+            distance(m) <= 1.0 && parallax_snr >= 2.0
         })
         || any(cross_matches, "LSPSC", |m| {
             let (d, mag) = (distance(m), number(m, "mag_white"));
@@ -329,10 +328,6 @@ mod tests {
     #[test]
     fn stars_agn_and_nuclei_fail_and_a_galaxy_does_not() {
         let rejected = [
-            (
-                "Gaia_DR4",
-                json!({"distance_arcsec": 15.0, "phot_g_mean_mag": 14.0}),
-            ),
             (
                 "Gaia_DR4",
                 json!({"distance_arcsec": 0.5, "parallax": 3.0, "parallax_error": 1.0}),

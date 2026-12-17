@@ -413,18 +413,21 @@ category topic. An alert passes when it is:
 - detected at least twice, by LSST or public ZTF, with LSST history under 30
   days, and never before the event;
 - not stellar: LSPSC `star` and `near_brightstar` are both false, with no Gaia
-  DR4 source brighter than G = 16 within 20″ or with a 2σ parallax within 1″,
-  no LSPSC point source (score ≥ 0.7) under the filter's magnitude-distance
-  cut, and no non-galaxy PS1 source within 0.5″;
+  DR4 source with a 2σ parallax within 1″, no LSPSC point source (score ≥ 0.7)
+  under the filter's magnitude-distance cut, and no non-galaxy PS1 source
+  within 0.5″;
 - not an AGN or a nucleus: no Milliquas match, no CatWISE source with
   W1−W2 > 0.5, and no NED source or LSPSC galaxy within 0.5″.
 
 Fritz's filter can also count a DECam detection as the second one; Babamul
 counts only public data. The Fritz filter checks only `pixelFlags`, which marks
 a failure to set the per-pixel flags; Babamul also cuts the flux and footprint
-flags. LSPSC sets `star` only inside its footprint, so alerts
-outside it never reach the topic. The topic is empty while no significant event
-is active. To search past alerts against a skymap of your own, use
+flags. Its cut on a Gaia star brighter than G = 16 within 20″ is left out:
+LSST alerts carry Gaia matches only within 2″, so that cut never applies, and
+`near_brightstar` covers these stars. LSPSC sets `star` only inside its
+footprint, so alerts outside it never reach the topic. The topic is empty while
+no significant event is active. To search past alerts against a skymap of your
+own, use
 `POST /babamul/surveys/{survey}/alerts/skymap-search`.
 
 ## Usage analytics
