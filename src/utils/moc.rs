@@ -120,6 +120,16 @@ impl std::fmt::Display for Skymap3dError {
 }
 
 pub fn parse_3d_skymap(path: &str) -> Result<LIGO3dskymap, Skymap3dError> {
+    parse_skymap_file(path, true)
+}
+
+/// As [`parse_3d_skymap`], but a map without distance columns loads with NaN
+/// distances, which every distance lookup treats as missing.
+pub fn parse_skymap(path: &str) -> Result<LIGO3dskymap, Skymap3dError> {
+    parse_skymap_file(path, false)
+}
+
+fn parse_skymap_file(path: &str, require_distance: bool) -> Result<LIGO3dskymap, Skymap3dError> {
     use Skymap3dError::{Invalid, NotThreeDimensional};
     let invalid = |e: String| Invalid(e);
 
@@ -127,15 +137,16 @@ pub fn parse_3d_skymap(path: &str) -> Result<LIGO3dskymap, Skymap3dError> {
     let hdu = fits.hdu(1).map_err(|e| Invalid(e.to_string()))?;
 
     // Read the distance columns first: only their absence may fall back to a 2D search.
-    let distmu: Vec<f64> = hdu
-        .read_col(&mut fits, "DISTMU")
-        .map_err(|_| NotThreeDimensional)?;
-    let distsigma: Vec<f64> = hdu
-        .read_col(&mut fits, "DISTSIGMA")
-        .map_err(|_| NotThreeDimensional)?;
-    let distnorm: Vec<f64> = hdu
-        .read_col(&mut fits, "DISTNORM")
-        .map_err(|_| NotThreeDimensional)?;
+    let distance = (|| -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+        Some((
+            hdu.read_col(&mut fits, "DISTMU").ok()?,
+            hdu.read_col(&mut fits, "DISTSIGMA").ok()?,
+            hdu.read_col(&mut fits, "DISTNORM").ok()?,
+        ))
+    })();
+    if distance.is_none() && require_distance {
+        return Err(NotThreeDimensional);
+    }
 
     let (uniq, pixel_area_sr, prob, uniq_to_row) =
         if let Ok(uniq_i64) = hdu.read_col::<i64>(&mut fits, "UNIQ") {
@@ -206,6 +217,10 @@ pub fn parse_3d_skymap(path: &str) -> Result<LIGO3dskymap, Skymap3dError> {
             (uniq, areas, prob, None)
         };
 
+    let (distmu, distsigma, distnorm) = distance.unwrap_or_else(|| {
+        let nan = vec![f64::NAN; prob.len()];
+        (nan.clone(), nan.clone(), nan)
+    });
     if distmu.len() != prob.len() || distsigma.len() != prob.len() || distnorm.len() != prob.len() {
         return Err(invalid(
             "DISTMU/DISTSIGMA/DISTNORM lengths do not match the probability column".to_string(),
@@ -231,6 +246,18 @@ pub fn parse_3d_skymap(path: &str) -> Result<LIGO3dskymap, Skymap3dError> {
 /// Writes bytes to a temp file then delegates to `parse_3d_skymap`, because fitsio
 /// (based on cfitsio) requires a file path.
 pub fn parse_3d_skymap_bytes(bytes: &[u8]) -> Result<LIGO3dskymap, Skymap3dError> {
+    parse_skymap_bytes_with(bytes, parse_3d_skymap)
+}
+
+/// As [`parse_skymap`], from raw FITS bytes.
+pub fn parse_skymap_bytes(bytes: &[u8]) -> Result<LIGO3dskymap, Skymap3dError> {
+    parse_skymap_bytes_with(bytes, parse_skymap)
+}
+
+fn parse_skymap_bytes_with(
+    bytes: &[u8],
+    parse: impl FnOnce(&str) -> Result<LIGO3dskymap, Skymap3dError>,
+) -> Result<LIGO3dskymap, Skymap3dError> {
     use std::io::Write;
     let invalid = |e: std::io::Error| Skymap3dError::Invalid(e.to_string());
     let mut tmp = tempfile::NamedTempFile::new().map_err(invalid)?;
@@ -241,7 +268,49 @@ pub fn parse_3d_skymap_bytes(bytes: &[u8]) -> Result<LIGO3dskymap, Skymap3dError
         .to_str()
         .ok_or_else(|| Skymap3dError::Invalid("temp file path is not valid UTF-8".to_string()))?
         .to_string();
-    parse_3d_skymap(&path)
+    parse(&path)
+}
+
+/// A skymap with each pixel's searched probability: the probability inside the
+/// smallest credible region that contains the pixel.
+pub struct CredibleArea {
+    skymap: LIGO3dskymap,
+    searched_prob: Vec<f64>,
+}
+
+impl CredibleArea {
+    pub fn build(skymap: LIGO3dskymap) -> Self {
+        let prob = |row: usize| {
+            let p = skymap.prob[row];
+            if p.is_finite() && p > 0.0 {
+                p
+            } else {
+                0.0
+            }
+        };
+        let density = |row: usize| prob(row) / skymap.pixel_area_sr[row];
+        let mut rows: Vec<usize> = (0..skymap.prob.len()).collect();
+        rows.sort_unstable_by(|&a, &b| density(b).total_cmp(&density(a)));
+        let total: f64 = rows.iter().map(|&row| prob(row)).sum();
+        let mut searched_prob = vec![1.0; rows.len()];
+        let mut running = 0.0;
+        if total > 0.0 {
+            for &row in &rows {
+                running += prob(row);
+                searched_prob[row] = (running / total).min(1.0);
+            }
+        }
+        CredibleArea {
+            skymap,
+            searched_prob,
+        }
+    }
+
+    /// `None` when the position falls in a gap in the map's coverage.
+    pub fn credible_level_at(&self, ra_deg: f64, dec_deg: f64) -> Option<f64> {
+        let row = self.skymap.ang2pix(ra_deg, dec_deg)?;
+        Some(self.searched_prob[row])
+    }
 }
 
 impl LIGO3dskymap {

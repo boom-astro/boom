@@ -389,6 +389,40 @@ subscribe to the `hosted` topics and keep the alerts whose
 the `Nearby` profile in the web app, or `max_host_dist_mpc` on
 `GET /babamul/surveys/{survey}/alerts`.
 
+### Gravitational-wave counterparts
+
+Every LSST alert carries `properties.gw_matches`, with one entry for each
+significant, unretracted LVK event of the last 31 days whose latest skymap
+holds the alert within its 95% credible region when the alert is enriched.
+Subthreshold events are not matched. An entry names the `event` (its
+`gcn_events` id), its `aliases` (`IGWN#S261128a`) and `tags` (`BNS`, `HasNS`),
+and the `localization` it was matched against. It also gives the alert's
+`credible_level`, the smallest credible region that contains it (keep
+`credible_level <= 0.9` for the 90% region), and `delta_t`, the days from the
+event to the alert.
+
+The `babamul.lsst.gw` topic carries the matched alerts that pass the cuts of
+the TVS-MMA `LSST_EMGW_basic` filter on Fritz. These alerts also stay on their
+category topic. An alert passes when it is:
+
+- a positive, point-like (`extendedness <= 0.8`) subtraction with
+  `reliability > 0.5`, no dipole, glint, pixel, centroid or shape flag, and no
+  solar system association;
+- detected at least twice, by LSST or public ZTF, with LSST history under 30
+  days, and never before the event;
+- not stellar: LSPSC `star` and `near_brightstar` are both false, with no Gaia
+  DR4 source brighter than G = 16 within 20″ or with a 2σ parallax within 1″,
+  no LSPSC point source (score ≥ 0.7) under the filter's magnitude-distance
+  cut, and no non-galaxy PS1 source within 0.5″;
+- not an AGN or a nucleus: no Milliquas match, no CatWISE source with
+  W1−W2 > 0.5, and no NED source or LSPSC galaxy within 0.5″.
+
+Fritz's filter can also count a DECam detection as the second one; Babamul
+counts only public data. LSPSC sets `star` only inside its footprint, so alerts
+outside it never reach the topic. The topic is empty while no significant event
+is active. To search past alerts against a skymap of your own, use
+`POST /babamul/surveys/{survey}/alerts/skymap-search`.
+
 ## Usage analytics
 
 Babamul usage is measured server-side only: API requests we already serve, and

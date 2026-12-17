@@ -2,6 +2,7 @@
 //! which sends enriched alerts to various Kafka topics for public consumption.
 use crate::alert::{LsstCandidate, RomanCandidate, ZtfCandidate};
 use crate::conf::AppConfig;
+use crate::enrichment::gw_counterparts::{is_gw_counterpart_candidate, GW_TOPIC};
 use crate::enrichment::lsst::{
     is_in_footprint, LsstAlertForEnrichment, LsstAlertProperties, IS_HOSTED_SCORE_THRESH,
 };
@@ -763,10 +764,10 @@ impl Babamul {
         )>,
     ) -> Result<usize, EnrichmentWorkerError> {
         // Create a hash map for alerts to send to each topic
-        let mut alerts_by_topic: HashMap<String, Vec<BabamulLsstAlert>> = HashMap::new();
+        let mut alerts_by_topic: HashMap<String, Vec<&BabamulLsstAlert>> = HashMap::new();
 
         // Iterate over the alerts
-        for (alert, cross_matches) in alerts {
+        for (alert, cross_matches) in &alerts {
             if alert.candidate.dia_source.reliability.unwrap_or(0.0) < LSST_MIN_RELIABILITY
                 || alert.candidate.dia_source.pixel_flags.unwrap_or(false)
                 || alert.properties.rock
@@ -776,12 +777,19 @@ impl Babamul {
             }
 
             // Compute the category for this alert to determine the topic
-            let category = alert.compute_babamul_category(&cross_matches);
+            let category = alert.compute_babamul_category(cross_matches);
             let topic_name = format!("babamul.lsst.{}", category);
             alerts_by_topic
                 .entry(topic_name)
                 .or_insert_with(Vec::new)
                 .push(alert);
+            // A candidate counterpart stays on its category topic as well.
+            if is_gw_counterpart_candidate(alert, cross_matches) {
+                alerts_by_topic
+                    .entry(GW_TOPIC.to_string())
+                    .or_default()
+                    .push(alert);
+            }
         }
 
         for (topic_name, alerts) in &alerts_by_topic {

@@ -994,6 +994,88 @@ async fn test_babamul_process_lsst_alerts() {
     );
 }
 
+/// The objectIds of the LSST alerts on `topic`.
+async fn lsst_object_ids_on(topic: &str, config: &AppConfig) -> std::collections::HashSet<String> {
+    let schema = BabamulLsstAlert::get_schema();
+    let mut ids = std::collections::HashSet::new();
+    for msg in consume_kafka_messages(topic, config).await {
+        let Ok(reader) = apache_avro::Reader::with_schema(&schema, &msg[..]) else {
+            continue;
+        };
+        for record in reader.flatten() {
+            if let apache_avro::types::Value::Record(fields) = record {
+                if let Some((_, apache_avro::types::Value::String(id))) =
+                    fields.into_iter().find(|(n, _)| n == "objectId")
+                {
+                    ids.insert(id);
+                }
+            }
+        }
+    }
+    ids
+}
+
+#[tokio::test]
+async fn test_babamul_sends_gw_counterpart_candidates_to_the_gw_topic() {
+    use boom::enrichment::babamul::Babamul;
+    use boom::enrichment::gw_counterparts::GW_TOPIC;
+    use boom::gcn::GwMatch;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let config = AppConfig::from_path(TEST_CONFIG_FILE).unwrap();
+    let babamul = Babamul::new(&config);
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let in_skymap = format!("LSST24gwaaaaa-{}", ts);
+    let outside = format!("LSST24gwaaaab-{}", ts + 1);
+
+    // Clean on every cut; only the GW match differs.
+    let mut alerts = Vec::new();
+    for (candid, object_id, gw) in [
+        (9876543290, &in_skymap, true),
+        (9876543291, &outside, false),
+    ] {
+        let (mut alert, cross_matches) =
+            create_mock_enriched_lsst_alert(candid, object_id, 0.9, false, false, None, None).await;
+        let source = &mut alert.candidate.dia_source;
+        source.is_dipole = Some(false);
+        source.glint_trail = Some(false);
+        source.centroid_flag = Some(false);
+        source.shape_flag = Some(false);
+        source.extendedness = Some(0.1);
+        alert.properties.stationary = true;
+        alert.properties.star = Some(false);
+        alert.properties.near_brightstar = Some(false);
+        if gw {
+            // Twelve days before the alert, so before the object's first detection.
+            alert.properties.gw_matches = vec![GwMatch {
+                event: "2023-02-13T00:00:00".to_string(),
+                aliases: vec!["IGWN#S230213a".to_string()],
+                tags: vec!["GW".to_string(), "Significant".to_string()],
+                localization: "2023-02-13T00:00:00/0123456789abcdef".to_string(),
+                credible_level: 0.5,
+                delta_t: 12.0,
+            }];
+        }
+        alerts.push((alert, cross_matches));
+    }
+    let category_topic = format!(
+        "babamul.lsst.{}",
+        alerts[0].0.compute_babamul_category(&alerts[0].1)
+    );
+
+    babamul.process_lsst_alerts(alerts).await.unwrap();
+
+    let on_gw_topic = lsst_object_ids_on(GW_TOPIC, &config).await;
+    assert!(on_gw_topic.contains(&in_skymap), "{:?}", on_gw_topic);
+    assert!(!on_gw_topic.contains(&outside), "{:?}", on_gw_topic);
+    let on_category_topic = lsst_object_ids_on(&category_topic, &config).await;
+    assert!(on_category_topic.contains(&in_skymap));
+    assert!(on_category_topic.contains(&outside));
+}
+
 #[tokio::test]
 async fn test_babamul_filters_low_reliability() {
     use boom::enrichment::babamul::Babamul;
