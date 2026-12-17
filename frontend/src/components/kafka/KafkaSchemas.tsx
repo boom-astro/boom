@@ -70,6 +70,8 @@ const getFieldDescriptions = (survey: Survey): Record<string, ReactNode> => ({
   multisurvey_photstats: "Same statistics recomputed from the combined light curve when a cross-survey match exists.",
   multisurvey_detection_history: "First detection in any linked survey and the latest non-detection before it.",
   variability: "Per-band variability statistics on the forced photometry flux, as defined in SCOPE. Null below 3 points.",
+  gw_matches: "Significant LVK events of the last 31 days whose latest skymap holds the alert in its 95% credible region.",
+  credible_level: "Smallest credible region of the skymap that contains the alert: 0.9 or less means inside the 90% region.",
   n: "Forced photometry points used.",
   chi2red: "Reduced chi-squared against a constant flux, about 1 when constant.",
   inv_vonneumannratio: "Inverse time-weighted von Neumann ratio: high for a smooth trend, about 0.5 for random scatter.",

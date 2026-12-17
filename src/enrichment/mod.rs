@@ -3,6 +3,7 @@ mod askap;
 pub mod babamul;
 mod base;
 mod decam;
+pub mod gw_counterparts;
 mod known;
 mod lsst;
 pub mod models;

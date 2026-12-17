@@ -8,12 +8,16 @@
 //! - `gcn_notices`: every notice, with its content and parsed properties.
 //! - `gcn_localizations`: every distinct skymap or error circle, with the
 //!   notices that carried it.
+//!
+//! Alerts are matched against the skymaps of significant GW events in [`matching`].
 
 pub mod consumer;
+pub mod matching;
 pub mod notices;
 pub mod store;
 
 pub use consumer::GcnConsumer;
+pub use matching::{ActiveGwLocalizations, GwMatch};
 pub use notices::{decode_notice, is_supported_topic, NoticeError};
 pub use store::{store_notice, GcnCollections, Stored};
 

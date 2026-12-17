@@ -110,6 +110,17 @@ const TOPIC_TREE: TopicNode[] = [
       },
     ],
   },
+  // Its own group: these alerts are also on their LSST topics.
+  {
+    key: "babamul.gw",
+    label: "GW counterparts",
+    children: [
+      {
+        key: "babamul.lsst.gw",
+        desc: "LSST alerts in a significant GW skymap that pass the TVS-MMA counterpart cuts",
+      },
+    ],
+  },
 ];
 
 const KAFKA_BOOTSTRAP = import.meta.env.VITE_KAFKA_DOMAIN ?? "kafka.boom.example.com:9092";
