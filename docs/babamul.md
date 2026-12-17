@@ -406,8 +406,10 @@ the TVS-MMA `LSST_EMGW_basic` filter on Fritz. These alerts also stay on their
 category topic. An alert passes when it is:
 
 - a positive, point-like (`extendedness <= 0.8`) subtraction with
-  `reliability > 0.5`, no dipole, glint, pixel, centroid or shape flag, and no
-  solar system association;
+  `reliability > 0.5`, no solar system association, and none of these set:
+  `isDipole`, `glint_trail`, `centroid_flag`, `shape_flag`, `psfFlux_flag`,
+  `psfFlux_flag_edge`, `apFlux_flag`, `pixelFlags`, and the footprint flags
+  `pixelFlags_bad`, `_cr`, `_nodata`, `_saturated` and `_streak`;
 - detected at least twice, by LSST or public ZTF, with LSST history under 30
   days, and never before the event;
 - not stellar: LSPSC `star` and `near_brightstar` are both false, with no Gaia
@@ -418,7 +420,9 @@ category topic. An alert passes when it is:
   W1−W2 > 0.5, and no NED source or LSPSC galaxy within 0.5″.
 
 Fritz's filter can also count a DECam detection as the second one; Babamul
-counts only public data. LSPSC sets `star` only inside its footprint, so alerts
+counts only public data. The Fritz filter checks only `pixelFlags`, which marks
+a failure to set the per-pixel flags; Babamul also cuts the flux and footprint
+flags. LSPSC sets `star` only inside its footprint, so alerts
 outside it never reach the topic. The topic is empty while no significant event
 is active. To search past alerts against a skymap of your own, use
 `POST /babamul/surveys/{survey}/alerts/skymap-search`.

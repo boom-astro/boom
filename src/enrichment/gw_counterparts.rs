@@ -2,8 +2,10 @@
 //!
 //! The cuts are the TVS-MMA `LSST_EMGW_basic` filter on Fritz (BOOM filter
 //! `888c6006`, version `0666b8e9`), restricted to public data: a second
-//! detection counts from LSST or public ZTF, not DECam.
+//! detection counts from LSST or public ZTF, not DECam. It also cuts the flux
+//! and footprint pixel flags, which the Fritz filter does not check.
 
+use crate::alert::DiaSource;
 use crate::enrichment::babamul::BabamulLsstAlert;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -59,16 +61,34 @@ fn is_real(alert: &BabamulLsstAlert) -> bool {
     let source = &candidate.dia_source;
     let properties = &alert.properties;
     candidate.isdiffpos
-        && source.is_dipole == Some(false)
-        && source.glint_trail == Some(false)
-        && source.pixel_flags == Some(false)
-        && source.centroid_flag == Some(false)
-        && source.shape_flag == Some(false)
+        && quality_flags(source)
+            .iter()
+            .all(|flag| *flag == Some(false))
         && source.extendedness.is_some_and(|e| e <= MAX_EXTENDEDNESS)
         && source.reliability.is_some_and(|r| r > MIN_RELIABILITY)
         && !properties.rock
         && properties.sso.as_ref().is_some_and(|sso| !sso.is_sso)
         && properties.stationary
+}
+
+/// Flags that must all be false. `pixel_flags` only marks a failure to set
+/// the per-pixel flags, so those are read one by one.
+fn quality_flags(source: &DiaSource) -> [Option<bool>; 13] {
+    [
+        source.is_dipole,
+        source.glint_trail,
+        source.centroid_flag,
+        source.shape_flag,
+        source.psf_flux_flag,
+        source.psf_flux_flag_edge,
+        source.ap_flux_flag,
+        source.pixel_flags,
+        source.pixel_flags_bad,
+        source.pixel_flags_cr,
+        source.pixel_flags_nodata,
+        source.pixel_flags_saturated,
+        source.pixel_flags_streak,
+    ]
 }
 
 /// Seen twice, by LSST or public ZTF, with LSST history under 30 days old.
@@ -137,7 +157,7 @@ fn distance(row: &Value) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alert::{DiaSource, LsstCandidate};
+    use crate::alert::LsstCandidate;
     use crate::enrichment::lsst::{lsst_alert_properties, LsstAlertForEnrichment, LsstPhotometry};
     use crate::gcn::GwMatch;
     use crate::utils::lightcurves::Band;
@@ -175,9 +195,17 @@ mod tests {
             extendedness: Some(0.1),
             is_dipole: Some(false),
             glint_trail: Some(false),
-            pixel_flags: Some(false),
             centroid_flag: Some(false),
             shape_flag: Some(false),
+            psf_flux_flag: Some(false),
+            psf_flux_flag_edge: Some(false),
+            ap_flux_flag: Some(false),
+            pixel_flags: Some(false),
+            pixel_flags_bad: Some(false),
+            pixel_flags_cr: Some(false),
+            pixel_flags_nodata: Some(false),
+            pixel_flags_saturated: Some(false),
+            pixel_flags_streak: Some(false),
             ..DiaSource::default()
         };
         let alert = LsstAlertForEnrichment {
@@ -276,6 +304,25 @@ mod tests {
             let (mut alert, cross_matches) = candidate();
             check(&mut alert);
             assert!(!passes(&alert, &cross_matches));
+        }
+    }
+
+    #[test]
+    fn each_pixel_and_flux_flag_fails() {
+        let checks: [fn(&mut DiaSource); 8] = [
+            |s| s.psf_flux_flag = Some(true),
+            |s| s.psf_flux_flag_edge = Some(true),
+            |s| s.ap_flux_flag = Some(true),
+            |s| s.pixel_flags_bad = Some(true),
+            |s| s.pixel_flags_cr = Some(true),
+            |s| s.pixel_flags_nodata = Some(true),
+            |s| s.pixel_flags_saturated = Some(true),
+            |s| s.pixel_flags_streak = Some(true),
+        ];
+        for (i, check) in checks.into_iter().enumerate() {
+            let (mut alert, cross_matches) = candidate();
+            check(&mut alert.candidate.dia_source);
+            assert!(!passes(&alert, &cross_matches), "flag {i}");
         }
     }
 

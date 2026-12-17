@@ -1044,6 +1044,14 @@ async fn test_babamul_sends_gw_counterpart_candidates_to_the_gw_topic() {
         source.glint_trail = Some(false);
         source.centroid_flag = Some(false);
         source.shape_flag = Some(false);
+        source.psf_flux_flag = Some(false);
+        source.psf_flux_flag_edge = Some(false);
+        source.ap_flux_flag = Some(false);
+        source.pixel_flags_bad = Some(false);
+        source.pixel_flags_cr = Some(false);
+        source.pixel_flags_nodata = Some(false);
+        source.pixel_flags_saturated = Some(false);
+        source.pixel_flags_streak = Some(false);
         source.extendedness = Some(0.1);
         alert.properties.stationary = true;
         alert.properties.star = Some(false);
