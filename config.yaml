@@ -418,6 +418,11 @@ host_galaxy:
   # r_half also add the galaxies no NED-LVS or Legacy galaxy covers, as circles of
   # that half-light radius in arcsec.
   deep_field_match_arcsec: 0.5
+  # A listing centred within duplicate_max_dlr of a larger listing from the same
+  # catalog is the same galaxy (NED-LVS aliases, Legacy and Pan-STARRS cores),
+  # unless their spectroscopic redshifts differ by more than duplicate_max_dz.
+  duplicate_max_dlr: 0.5
+  duplicate_max_dz: 0.005
   deep_fields:
     - catalog: COSMOS_Web_DR1
       z: zpdf_med
