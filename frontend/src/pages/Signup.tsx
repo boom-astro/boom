@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';
 import { OAuthButtons } from '@/components/oauth-buttons';
 import * as analytics from '@/lib/analytics';
+import { ensureOk } from '@/lib/api';
 
 // Use same-origin proxy; prod nginx should route /api to backend
 const API_BASE = '/api/babamul';
@@ -61,10 +62,7 @@ export default function SignupPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, name }),
       });
-      if (!res.ok) {
-        const txt = await res.text().catch(() => '');
-        throw new Error(`Sign up failed: ${res.status} ${txt}`);
-      }
+      await ensureOk(res, 'Sign up');
       const body = await res.json().catch(() => ({}));
       // backend may return { activation_code } for dev; or just a message telling email was sent
       if (body && (body.activation_code || body.code)) {
@@ -96,10 +94,7 @@ export default function SignupPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, activation_code: activationCode }),
       });
-      if (!res.ok) {
-        const txt = await res.text().catch(() => '');
-        throw new Error(`Activation failed: ${res.status} ${txt}`);
-      }
+      await ensureOk(res, 'Activation');
       const body = await res.json().catch(() => ({}));
       // backend returns the password in the response (per spec)
       const pw = (body && (body.password ?? body.pw ?? body.pass)) as string | undefined;
@@ -132,10 +127,7 @@ export default function SignupPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: emailToUse, activation_code: codeToUse }),
       });
-      if (!res.ok) {
-        const txt = await res.text().catch(() => '');
-        throw new Error(`Activation failed: ${res.status} ${txt}`);
-      }
+      await ensureOk(res, 'Activation');
       const body = await res.json().catch(() => ({}));
       const pw = (body && (body.password ?? body.pw ?? body.pass)) as string | undefined;
       if (pw) {
