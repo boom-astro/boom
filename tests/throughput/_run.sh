@@ -68,6 +68,17 @@ if [ "${BOOM_GPU__ENABLED:-false}" = "true" ] && [ "$PLATFORM" = "linux" ]; then
     COMPOSE_CONFIG+=("-f" "$TESTS_DIR/throughput/compose.cuda.yaml")
 fi
 
+CLICKHOUSE="${BOOM_THROUGHPUT_CLICKHOUSE:-false}"
+if [ "$CLICKHOUSE" = "true" ]; then
+    COMPOSE_CONFIG+=("-f" "$TESTS_DIR/throughput/compose.clickhouse.yaml")
+fi
+
+# Further overrides, colon-separated, e.g. to start from prepared databases.
+if [ -n "${EXTRA_COMPOSE_FILES:-}" ]; then
+    IFS=: read -ra EXTRA <<< "$EXTRA_COMPOSE_FILES"
+    for f in "${EXTRA[@]}"; do COMPOSE_CONFIG+=("-f" "$f"); done
+fi
+
 # If LOW_STORAGE mode is enabled, use the override to prevent volume mounts
 if [ "${LOW_STORAGE:-}" = "true" ]; then
     COMPOSE_CONFIG+=("-f" "$TESTS_DIR/throughput/compose.low-storage.yaml")
@@ -145,12 +156,16 @@ docker compose "${COMPOSE_CONFIG[@]}" stats consumer --format json > "$LOGS_DIR/
 BG_PIDS+=($!)
 docker compose "${COMPOSE_CONFIG[@]}" stats scheduler --format json > "$LOGS_DIR/scheduler.stats.log" &
 BG_PIDS+=($!)
+if [ "$CLICKHOUSE" = "true" ]; then
+    docker compose "${COMPOSE_CONFIG[@]}" stats clickhouse --format json > "$LOGS_DIR/clickhouse.stats.log" &
+    BG_PIDS+=($!)
+fi
 if [ "$CUTOUTS_TYPE" = "s3" ]; then
     docker compose "${COMPOSE_CONFIG[@]}" stats valkey-cutouts --format json > "$LOGS_DIR/valkey-cutouts.stats.log" &
     BG_PIDS+=($!)
 fi
 
-EXPECTED_ALERTS=29142
+EXPECTED_ALERTS=${EXPECTED_ALERTS:-29142}
 N_FILTERS=25
 TIMEOUT_SECS=${TIMEOUT_SECS:-300} # 5 minutes default
 
@@ -322,6 +337,89 @@ if [ -n "$MONGO_RESULT" ]; then
 		printf '%s\n' "$MONGO_RESULT" > "$LOGS_DIR/collection_stats.json"
 	fi
 	echo "$(current_datetime) - Wrote collection stats to $LOGS_DIR/collection_stats.json"
+fi
+
+# -----------------------------
+# Check that ClickHouse received the night's points
+# -----------------------------
+if [ "$CLICKHOUSE" = "true" ]; then
+    echo "$(current_datetime) - Checking ClickHouse against the points the night added to aux"
+    run_clickhouse_query() {
+        docker compose "${COMPOSE_CONFIG[@]}" exec -T clickhouse \
+            clickhouse-client --user boom --password boomthroughput --query "$1"
+    }
+    TABLES=(ztf_prv_candidates ztf_prv_nondetections ztf_fp_hists)
+    ARRAYS=(prv_candidates prv_nondetections fp_hists)
+    raw_rows() {
+        run_clickhouse_query "SELECT sum(rows) FROM system.parts WHERE database = 'boom' AND active" | tr -cd '0-9'
+    }
+    # The workers write in the background; wait until 10 s pass with no new rows.
+    START_TIME=$(date +%s)
+    LAST="" STEADY=0
+    while [ $STEADY -lt 5 ]; do
+        NOW=$(raw_rows)
+        if [ "$NOW" = "$LAST" ]; then STEADY=$((STEADY + 1)); else STEADY=0; LAST=$NOW; fi
+        if [ $(($(date +%s) - START_TIME)) -ge "$TIMEOUT_SECS" ]; then
+            echo -e "$(current_datetime) - ${RED}ClickHouse was still receiving rows at the timeout${END}"
+            break
+        fi
+        sleep 2
+    done
+    echo "$(current_datetime) - ClickHouse settled $(($(date +%s) - START_TIME - 10)) seconds after filtering"
+
+    ADDED_JSON="$(run_mongo_query '
+const d = db.getSiblingDB("boom-benchmarking");
+const restored = d.throughput_aux_points.findOne({ _id: "restored" }) || {};
+const totals = { _id: null };
+for (const a of ["prv_candidates", "prv_nondetections", "fp_hists"]) {
+  totals[a] = { $sum: { $size: { $ifNull: ["$" + a, []] } } };
+}
+const end = d.ZTF_alerts_aux.aggregate([{ $group: totals }]).toArray()[0] || {};
+const added = {};
+for (const a of ["prv_candidates", "prv_nondetections", "fp_hists"]) added[a] = (end[a] || 0) - (restored[a] || 0);
+print(JSON.stringify(added));
+' "true" | tail -n 1)"
+
+    MISMATCH=false
+    TABLE_ROWS=()
+    for i in 0 1 2; do
+        # FINAL: the distinct points, which is what aux holds.
+        GOT=$(run_clickhouse_query "SELECT count() FROM boom.${TABLES[$i]} FINAL" | tr -cd '0-9')
+        WANT=$(printf '%s' "$ADDED_JSON" | jq -r ".${ARRAYS[$i]} // empty" 2>/dev/null || true)
+        TABLE_ROWS+=("\"${TABLES[$i]}\": {\"rows\": ${GOT:-0}, \"aux_points_added\": ${WANT:-null}}")
+        echo "$(current_datetime) - ${TABLES[$i]}: $GOT rows, aux added $WANT points"
+        [ "$GOT" = "$WANT" ] || MISMATCH=true
+    done
+    DROPPED=$(grep -c "clickhouse photometry queue is full" "$LOGS_DIR/scheduler.log" || true)
+    FAILED=$(grep -c "dropped the photometry of" "$LOGS_DIR/scheduler.log" || true)
+    if [ "$MISMATCH" = true ] || [ "${DROPPED:-0}" -gt 0 ] || [ "${FAILED:-0}" -gt 0 ]; then
+        echo -e "$(current_datetime) - ${RED}ClickHouse is missing points: $DROPPED queue-full warnings, $FAILED failed inserts; see scheduler.log${END}"
+    fi
+
+    # Merged first, so the sizes are those of settled data.
+    for table in "${TABLES[@]}"; do
+        run_clickhouse_query "OPTIMIZE TABLE boom.$table FINAL"
+    done
+    SIZES=$(run_clickhouse_query "
+        SELECT table, sum(rows) AS rows, sum(bytes_on_disk) AS bytes_on_disk,
+               sum(data_compressed_bytes) AS compressed_bytes,
+               sum(data_uncompressed_bytes) AS uncompressed_bytes
+        FROM system.parts WHERE database = 'boom' AND active
+        GROUP BY table ORDER BY table FORMAT JSON")
+    # Each insert waits for its async flush, so its duration is what a writer waited.
+    run_clickhouse_query "SYSTEM FLUSH LOGS"
+    INSERTS=$(run_clickhouse_query "
+        SELECT count() AS inserts, round(avg(query_duration_ms)) AS avg_ms,
+               round(quantile(0.99)(query_duration_ms)) AS p99_ms
+        FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert'
+        FORMAT JSON")
+    printf '{"check": {%s, "queue_full_warnings": %s, "failed_inserts": %s, "match": %s}, "inserts": %s, "sizes": %s}\n' \
+        "$(IFS=,; echo "${TABLE_ROWS[*]}")" "${DROPPED:-0}" "${FAILED:-0}" \
+        "$([ "$MISMATCH" = true ] && echo false || echo true)" \
+        "$(printf '%s' "$INSERTS" | jq -c '.data[0]' 2>/dev/null || echo null)" \
+        "$(printf '%s' "$SIZES" | jq -c '.data' 2>/dev/null || echo null)" \
+        | jq . > "$LOGS_DIR/clickhouse_stats.json"
+    echo "$(current_datetime) - Wrote ClickHouse stats to $LOGS_DIR/clickhouse_stats.json"
 fi
 
 # -----------------------------

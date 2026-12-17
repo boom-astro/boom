@@ -547,6 +547,18 @@ Using Docker:
 uv run tests/throughput/run.py
 ```
 
+`--clickhouse` also runs ClickHouse and has the alert workers copy photometry
+there after MongoDB; afterward the run checks that ClickHouse holds exactly the
+points the night added to aux, and writes `clickhouse_stats.json` to the logs
+directory.
+
+Another night is picked with environment variables: `NIGHT` (and `NIGHT_DIR` if
+its alerts live outside `data/alerts`), `AUX_DUMP` for its aux history, and the
+counts to expect, `EXPECTED_ALERTS`, `EXPECTED_AUX_ALERTS` and
+`EXPECTED_OUTPUT_ALERTS` (empty skips the last two checks).
+`EXTRA_COMPOSE_FILES`, colon-separated, adds compose overrides, such as one that
+starts from a prepared MongoDB volume instead of restoring the night each run.
+
 ## Contributing
 
 We welcome contributions! Please read the [CONTRIBUTING.md](CONTRIBUTING.md) file for more information.

@@ -82,7 +82,7 @@ for i in $(seq 1 $N_FILTERS); do
     fi
 done
 
-# Now we load the ZTF_alerts_aux table with the history for all the objects detected on 2025-03-11
+# Now we load the ZTF_alerts_aux table with the history of every object detected on the night
 echo "Loading ZTF_alerts_aux collection from archive into $DB_NAME"
 mongorestore --uri="mongodb://mongoadmin:mongoadminsecret@mongo:27017/?authSource=admin" \
     --gzip \
@@ -94,14 +94,27 @@ mongosh "mongodb://mongoadmin:mongoadminsecret@mongo:27017/$DB_NAME?authSource=a
     --eval "db.ZTF_alerts_aux.createIndex({ 'coordinates.radec_geojson': '2dsphere' })"
 
 # verify that we have the expected number of documents in the ZTF_alerts_aux collection
-EXPECTED_AUX_ALERTS=27948
+# Empty accepts any non-empty restore, for a dump whose count is not yet known.
+EXPECTED_AUX_ALERTS=${EXPECTED_AUX_ALERTS-27948}
 ACTUAL_AUX_ALERTS=$(mongosh "mongodb://mongoadmin:mongoadminsecret@mongo:27017/$DB_NAME?authSource=admin" --quiet --eval "db.getSiblingDB('$DB_NAME').ZTF_alerts_aux.countDocuments()")
-if [ "$ACTUAL_AUX_ALERTS" -ne "$EXPECTED_AUX_ALERTS" ]; then
+if [ "${ACTUAL_AUX_ALERTS:-0}" -eq 0 ] || { [ -n "$EXPECTED_AUX_ALERTS" ] && [ "$ACTUAL_AUX_ALERTS" -ne "$EXPECTED_AUX_ALERTS" ]; }; then
     echo "Expected $EXPECTED_AUX_ALERTS documents in ZTF_alerts_aux collection, but found $ACTUAL_AUX_ALERTS"
     exit 1
 else
     echo "Successfully loaded ZTF_alerts_aux collection with $ACTUAL_AUX_ALERTS documents"
 fi
+
+# The restored points per light curve: what the night adds to aux is the end
+# count less these, and is what ClickHouse should receive.
+mongosh "mongodb://mongoadmin:mongoadminsecret@mongo:27017/$DB_NAME?authSource=admin" --quiet --eval '
+const totals = { _id: "restored" };
+for (const a of ["prv_candidates", "prv_nondetections", "fp_hists"]) {
+  totals[a] = { $sum: { $size: { $ifNull: ["$" + a, []] } } };
+}
+db.throughput_aux_points.replaceOne({ _id: "restored" },
+  db.ZTF_alerts_aux.aggregate([{ $group: totals }]).toArray()[0] || { _id: "restored" },
+  { upsert: true });
+printjson(db.throughput_aux_points.findOne());'
 
 echo "MongoDB initialization script completed successfully"
 exit 0

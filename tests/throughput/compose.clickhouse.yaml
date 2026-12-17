@@ -1,0 +1,25 @@
+# Adds ClickHouse, which the alert workers copy photometry into after MongoDB.
+# No volume: each run starts empty and receives only the night's new points.
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    hostname: clickhouse
+    expose:
+      - "8123"
+    environment:
+      CLICKHOUSE_USER: boom
+      CLICKHOUSE_PASSWORD: boomthroughput
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    networks:
+      - boom
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      interval: 10s
+      start_period: 20s
+  scheduler:
+    depends_on:
+      clickhouse:
+        condition: service_healthy

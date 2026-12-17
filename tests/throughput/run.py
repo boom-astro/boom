@@ -82,6 +82,12 @@ parser.add_argument(
     default=".",
 )
 parser.add_argument(
+    "--clickhouse",
+    action="store_true",
+    help="Also copy photometry to ClickHouse after MongoDB, as the alert workers do when it is configured.",
+    default=False,
+)
+parser.add_argument(
     "--timeout",
     type=int,
     default=300,
@@ -124,6 +130,11 @@ elif args.cutouts_storage_type == "mongo":
     config["cutouts_storage"]["name"] = "boom-benchmarking"
     config["cutouts_storage"]["username"] = "mongoadmin"
     config["cutouts_storage"]["password"] = "mongoadminsecret"
+if args.clickhouse:
+    config["clickhouse"]["url"] = "http://clickhouse:8123"
+    config["clickhouse"]["password"] = "boomthroughput"
+else:
+    config["clickhouse"]["password"] = ""
 config["babamul"]["enabled"] = True
 config["workers"]["ztf"]["alert"]["n_workers"] = args.n_alert_workers
 config["workers"]["ztf"]["enrichment"]["n_workers"] = args.n_enrichment_workers
@@ -184,6 +195,7 @@ logs_dir = os.path.join(
         f"ne={args.n_enrichment_workers}-"
         f"nf={args.n_filter_workers}-"
         f"gpu={gpus}"
+        + ("-clickhouse" if args.clickhouse else "")
     ),
 )
 
@@ -191,6 +203,7 @@ logs_dir = os.path.join(
 os.environ["BOOM_REPO_ROOT"] = os.path.abspath(args.boom_repo_dir)
 os.environ["TIMEOUT_SECS"] = str(args.timeout)
 os.environ["BOOM_CUTOUTS_STORAGE__TYPE"] = args.cutouts_storage_type
+os.environ["BOOM_THROUGHPUT_CLICKHOUSE"] = "true" if args.clickhouse else "false"
 cmd = [
     "bash",
     os.path.join(args.boom_repo_dir, "tests", "throughput", "_run.sh"),
@@ -205,7 +218,8 @@ t1_b, t2_b = None, None
 
 # To calculate BOOM wall time, take:
 # - Start: timestamp of the first message received by the consumer
-# - End: last timestamp in the scheduler log
+# - End: the scheduler's last filter result, so the stats collected after the
+#   run do not count
 with open(f"{logs_dir}/consumer.log") as f:
     lines = f.readlines()
     for line in lines:
@@ -216,12 +230,12 @@ with open(f"{logs_dir}/consumer.log") as f:
 if t1_b is None:
     raise ValueError("Could not find start time in consumer log")
 with open(f"{logs_dir}/scheduler.log") as f:
-    lines = f.readlines()
-    if len(lines) < 3:
-        raise ValueError(
-            "Scheduler log has fewer than 3 lines; cannot determine end time."
-        )
-    t2_b = parse_log_timestamp(lines[-3])
+    for line in f:
+        if "passed filter" in line:
+            t2_b = parse_log_timestamp(line)
+
+if t2_b is None:
+    raise ValueError("Could not find a filter result in scheduler log")
 
 wall_time_s = (t2_b - t1_b).total_seconds()
 print(f"BOOM throughput test wall time: {wall_time_s:.1f} seconds")
