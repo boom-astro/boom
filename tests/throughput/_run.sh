@@ -380,7 +380,9 @@ for (const a of ["prv_candidates", "prv_nondetections", "fp_hists"]) added[a] = 
 print(JSON.stringify(added));
 ' "true" | tail -n 1)"
 
-    MISMATCH=false
+    # More rows than aux added is expected: an alert whose new points cannot be
+    # told apart sends all of them, some already in the restored history.
+    MISSING=false
     TABLE_ROWS=()
     for i in 0 1 2; do
         # FINAL: the distinct points, which is what aux holds.
@@ -388,12 +390,14 @@ print(JSON.stringify(added));
         WANT=$(printf '%s' "$ADDED_JSON" | jq -r ".${ARRAYS[$i]} // empty" 2>/dev/null || true)
         TABLE_ROWS+=("\"${TABLES[$i]}\": {\"rows\": ${GOT:-0}, \"aux_points_added\": ${WANT:-null}}")
         echo "$(current_datetime) - ${TABLES[$i]}: $GOT rows, aux added $WANT points"
-        [ "$GOT" = "$WANT" ] || MISMATCH=true
+        if [ -z "$GOT" ] || [ -z "$WANT" ] || [ "$GOT" -lt "$WANT" ]; then MISSING=true; fi
     done
     DROPPED=$(grep -c "clickhouse photometry queue is full" "$LOGS_DIR/scheduler.log" || true)
     FAILED=$(grep -c "dropped the photometry of" "$LOGS_DIR/scheduler.log" || true)
-    if [ "$MISMATCH" = true ] || [ "${DROPPED:-0}" -gt 0 ] || [ "${FAILED:-0}" -gt 0 ]; then
+    if [ "$MISSING" = true ] || [ "${DROPPED:-0}" -gt 0 ] || [ "${FAILED:-0}" -gt 0 ]; then
         echo -e "$(current_datetime) - ${RED}ClickHouse is missing points: $DROPPED queue-full warnings, $FAILED failed inserts; see scheduler.log${END}"
+    else
+        echo -e "$(current_datetime) - ${GREEN}ClickHouse holds every point the night added to aux${END}"
     fi
 
     # Merged first, so the sizes are those of settled data.
@@ -413,9 +417,9 @@ print(JSON.stringify(added));
                round(quantile(0.99)(query_duration_ms)) AS p99_ms
         FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert'
         FORMAT JSON")
-    printf '{"check": {%s, "queue_full_warnings": %s, "failed_inserts": %s, "match": %s}, "inserts": %s, "sizes": %s}\n' \
+    printf '{"check": {%s, "queue_full_warnings": %s, "failed_inserts": %s, "complete": %s}, "inserts": %s, "sizes": %s}\n' \
         "$(IFS=,; echo "${TABLE_ROWS[*]}")" "${DROPPED:-0}" "${FAILED:-0}" \
-        "$([ "$MISMATCH" = true ] && echo false || echo true)" \
+        "$([ "$MISSING" = true ] && echo false || echo true)" \
         "$(printf '%s' "$INSERTS" | jq -c '.data[0]' 2>/dev/null || echo null)" \
         "$(printf '%s' "$SIZES" | jq -c '.data' 2>/dev/null || echo null)" \
         | jq . > "$LOGS_DIR/clickhouse_stats.json"
