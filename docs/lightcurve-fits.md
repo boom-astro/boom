@@ -1,16 +1,18 @@
-# Arnett and temperature fits
+# Arnett, temperature and kilonova fits
 
-Every ZTF alert that BOOM enriches gets two light-curve fits computed on the
+Every ZTF alert that BOOM enriches gets three light-curve fits computed on the
 CPU with [`lightcurve-fitting`](https://github.com/boom-astro/lightcurve-fitting):
-an Arnett model per band under `arnett_fit`, and a blackbody temperature
-evolution under `thermal_fit`. Like [`villar_fit`](villar-fit.md), they are
-stored per alert, from the light curve as it stood at that alert's epoch, and
-filters can use them.
+an Arnett model per band under `arnett_fit`, a blackbody temperature evolution
+under `thermal_fit`, and a kilonova model under `kilonova_fit`. Like
+[`villar_fit`](villar-fit.md), they are stored per alert, from the light curve
+as it stood at that alert's epoch, and filters can use them.
 
-Both fits use the light curve the Villar fit uses (the alert's ZTF detections
+The fits use the light curve the Villar fit uses (the alert's ZTF detections
 and forced photometry up to its epoch, without negative-flux detections or
-LSST points), restricted to the points from 50 days before to 100 days after
-its brightest point. Alerts enriched before these fits were added have neither key.
+LSST points). The Arnett and temperature fits keep the points from 50 days
+before to 100 days after its brightest point; the kilonova fit keeps the points
+from the object's first alert on. Alerts enriched before a fit was added lack
+its key.
 
 ## `arnett_fit`
 
@@ -60,6 +62,48 @@ The errors are the spread of two optimizer restarts, so only a rough guide.
 Every field but the two counts is `null` without a reference band or with
 fewer than 3 color points.
 
+## `kilonova_fit`
+
+A single blackbody fitted to the `g`, `r` and `i` magnitudes together, with
+luminosity and temperature evolving as
+
+```
+x        = log10(t - t_exp)
+log10 L  = log_l1 + a1 * x + a2 * x^2
+log10 T  = log_t1 - beta * x
+```
+
+so `log_t1` is the temperature one day after the explosion. Each band also
+carries a fixed offset from a blackbody, learned from POSSIS kilonova models
+(Bulla 2019), which also give a Gaussian prior on `a1`, `a2`, `log_t1` and
+`beta`. The light curve is fitted twice, once held to the prior and once free;
+`prior_cost` is how much the prior raises χ². It is near 0 for a light curve a
+kilonova could produce and grows as the light curve departs from the models, as
+it does for a supernova rising over a week.
+
+The explosion time is free within 3 days before the first alert, and after the
+last non-detection before it that is deeper than the first detection.
+
+| Field | Meaning | Unit |
+| --- | --- | --- |
+| `prior_cost` | χ² increase from holding the fit to the prior | |
+| `chi2` / `free_chi2` | χ² per point, with and without the prior | |
+| `t_exp` | Explosion time | JD |
+| `a1`, `a2` | Luminosity evolution | |
+| `log_t1` / `free_log_t1` | Temperature one day after `t_exp`, with and without the prior | log10 K |
+| `beta` / `free_beta` | Cooling index, T ∝ (t − t_exp)^−beta, with and without the prior | |
+| `t_peak_bol` | Peak of the bolometric luminosity after `t_exp`, `null` if it has none | days |
+| `last_nondetection` | The non-detection that bounds `t_exp`, if any | JD |
+| `n_points` | Points fitted | |
+| `n_bands` | Bands fitted | |
+
+Every field but `t_peak_bol` and `last_nondetection` is the prior-held fit's
+unless marked free. A kilonova fades below ZTF's limits within about 10 days, so
+`kilonova_fit` is `null` for an alert more than 10 days after the object's first
+alert, and for a light curve with fewer than 3 points. The luminosity scale
+`log_l1` is left out: without a distance it only restates how bright the source
+appears.
+
 ## In a filter
 
 A `null` field matches no comparison, so alerts without a fit drop out:
@@ -69,5 +113,15 @@ A `null` field matches no comparison, so alerts without a fit drop out:
     "arnett_fit.r.tau_m": { "$gt": 10, "$lt": 30 },
     "arnett_fit.r.mag_chi2": { "$lt": 5 },
     "thermal_fit.log_temp_latest": { "$gt": 4 }
+} }
+```
+
+and for kilonova candidates:
+
+```js
+{ "$match": {
+    "kilonova_fit.prior_cost": { "$lt": 5 },
+    "kilonova_fit.n_bands": { "$gte": 2 },
+    "kilonova_fit.n_points": { "$gte": 4 }
 } }
 ```
