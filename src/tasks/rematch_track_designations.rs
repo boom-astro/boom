@@ -1,5 +1,5 @@
 use super::context::TaskContext;
-use super::hold_tracks_to_precision::{surveys_of, take_lock};
+use super::hold_tracks_to_precision::{surveys_of, take_lock, ON_KNOWN_ORBIT_ARCSEC};
 use super::ledger::{MutationTarget, Operation};
 use super::TaskError;
 use crate::utils::discovery::{designations, load_positions, WELL_KNOWN_UNCERTAINTY};
@@ -210,22 +210,25 @@ async fn match_epoch(
     let mut changes = Vec::new();
     for ((track, now), group) in checked.iter().zip(matched).zip(&groups) {
         let stored = track.designation.as_deref();
-        let ruled_out = now.is_none()
-            && stored
-                .and_then(|d| well_known.get(d))
-                .and_then(|elements| {
-                    let members: Vec<&Detection> = group
-                        .iter()
-                        .filter_map(|id| by_id.get(id).copied())
-                        .collect();
-                    let separations: Vec<f64> =
-                        nbody_separations(&members, elements, &identify.site)?
-                            .into_iter()
-                            .flatten()
-                            .collect();
-                    median(&separations)
-                })
-                .is_some_and(|offset| offset > rule.max_offset_arcsec);
+        let separations: Option<Vec<f64>> = stored
+            .filter(|_| now.is_none())
+            .and_then(|d| well_known.get(d))
+            .and_then(|elements| {
+                let members: Vec<&Detection> = group
+                    .iter()
+                    .filter_map(|id| by_id.get(id).copied())
+                    .collect();
+                Some(
+                    nbody_separations(&members, elements, &identify.site)?
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                )
+            });
+        let ruled_out = separations.as_deref().is_some_and(|separations| {
+            separations.iter().all(|&s| s > ON_KNOWN_ORBIT_ARCSEC)
+                && median(separations).is_some_and(|offset| offset > rule.max_offset_arcsec)
+        });
         let Some(to) = new_designation(stored, now.as_deref(), ruled_out) else {
             pass.counts(&track.member_keys()).unchanged += 1;
             continue;
