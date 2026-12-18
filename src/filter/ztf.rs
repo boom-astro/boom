@@ -883,7 +883,14 @@ impl FilterWorker for ZtfFilterWorker {
         let alert_cutout_storage = config.build_cutout_storage(&Survey::Ztf).await?;
 
         let input_queue = "ZTF_alerts_filter_queue".to_string();
-        let output_topic = "ZTF_alerts_results".to_string();
+        let output_topic = format!(
+            "{}_alerts_results",
+            config
+                .workers
+                .get(&Survey::Ztf)
+                .and_then(|workers| workers.alert.object_id_prefix.as_deref())
+                .unwrap_or("ZTF")
+        );
 
         let watchlist_projections = watchlist_projections(&config, &Survey::Ztf);
         let filters = build_loaded_filters(
