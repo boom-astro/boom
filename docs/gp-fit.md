@@ -86,8 +86,6 @@ photometry is left out, and LSST alerts get no GP fit. The same cleaning
 
 - One point per exposure (time and band). Alert photometry wins over forced
   photometry for an exposure both report.
-- Detections from difference images shallower than 19.0 mag (`diffmaglim`) are
-  dropped.
 - No detection is trusted to better than 0.1 mag.
 - Non-detections enter as `flux = 0 ± f_lim/5`, the 1σ noise at that epoch,
   and only before the first or after the last detection. Inside that window
@@ -96,9 +94,9 @@ photometry is left out, and LSST alerts get no GP fit. The same cleaning
 - Detections more than 5σ from the leave-one-out prediction are clipped and
   the fit is redone, up to three times.
 
-`rust-gp`'s other image-quality cuts, on `rb`, `fwhm` and `nbad`, are not
-applied because the enrichment worker does not load those columns. A fit of
-the same photometry made offline with those cuts can therefore differ slightly.
+`rust-gp`'s image-quality cuts (`stein_cuts`) are off, as they are by default
+offline. Turned on, only the 19.0 mag depth cut on `diffmaglim` would apply,
+because the enrichment worker does not load `rb`, `fwhm` or `nbad`.
 
 ## When fields are null
 

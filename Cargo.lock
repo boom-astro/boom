@@ -5276,7 +5276,7 @@ dependencies = [
 [[package]]
 name = "rust-gp"
 version = "0.1.0"
-source = "git+https://github.com/frenbox/rust-gp?rev=1cc84cc0508798665b023d772c537e0afc9b29cb#1cc84cc0508798665b023d772c537e0afc9b29cb"
+source = "git+https://github.com/frenbox/rust-gp?rev=0a64270abf7832f441d6b25a864209a4885e0fe9#0a64270abf7832f441d6b25a864209a4885e0fe9"
 dependencies = [
  "csv",
  "rayon",
