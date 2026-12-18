@@ -511,7 +511,8 @@ pub const TASKS: &[TaskSpec] = &[
                       catalog now matches, rename those it matches to another object, and \
                       clear a name the offset limit on well-known orbits now rejects, unless \
                       some detection lies on that orbit. A name the catalog no longer finds \
-                      at all is kept. Writes hold the tracks lock. Run with dry_run first. \
+                      at all is kept. names gives back names to unnamed tracks, under the \
+                      same test. Writes hold the tracks lock. Run with dry_run first. \
                       The scheduler queues a run after each refresh of MPC_orbits, for the \
                       unnamed tracks near a changed orbit.",
         idempotent: true,
