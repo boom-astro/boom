@@ -1219,6 +1219,7 @@ mod projection_tests {
             "photometry_match_arcsec",
             "ps1_fallback",
             "stellar_mass_catalog",
+            "desi_sed_catalog",
             "deep_fields",
             "deep_field_match_arcsec",
             "duplicate_max_dlr",

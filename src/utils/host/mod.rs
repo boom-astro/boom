@@ -122,9 +122,23 @@ pub async fn associate_with_photometry(
         db,
     )
     .await;
-    // Stellar mass: Legacy relations, then REGALADE, then NED-LVS. Both catalogs'
-    // masses run ~0.2 dex above SED fits, so they only fill in for a missing Legacy row.
+    // DESI's SED fit first (its mass only from DESI_SED_MASS_MIN_Z up), then the
+    // Legacy relations and NED-LVS SFRs, then the REGALADE and NED-LVS masses, which
+    // run ~0.2 dex above SED fits. Each step fills only what is still missing.
+    let sed = desi_sed_fit(&association, xmatches, config, object_id, db).await;
+    let sed_mass_first = association
+        .best_host
+        .as_ref()
+        .and_then(|best| best.z)
+        .is_none_or(|z| z >= DESI_SED_MASS_MIN_Z);
+    if let Some(sed) = &sed {
+        let mass = sed.mass.filter(|_| sed_mass_first);
+        fill_desi_sed(&mut association, mass, sed.sfr, &sed.catalog);
+    }
     add_derived_properties(&mut association, xmatches, config);
+    if let Some(sed) = &sed {
+        fill_desi_sed(&mut association, sed.mass, None, &sed.catalog);
+    }
     add_stellar_mass(&mut association, config, survey, object_id, db).await;
     add_ned_stellar_mass(&mut association, xmatches, config);
     Some(association)
@@ -143,6 +157,7 @@ fn add_derived_properties(
     let ned = ned_row(best, xmatches, config);
     let legacy = photometry::legacy_row(best, xmatches, config).map(|(_, row, _)| row);
     let mass = legacy
+        .filter(|_| best.log_mstar.is_none())
         .and_then(|row| properties::stellar_mass(row, best.z, best.dist_mpc))
         .map(|e| (e.log_value, e.method.to_string()));
     let sfr = ned
@@ -151,7 +166,8 @@ fn add_derived_properties(
             legacy
                 .and_then(|row| properties::star_formation_rate(row, best.z, best.dist_mpc))
                 .map(|e| (e.log_value, e.method.to_string()))
-        });
+        })
+        .filter(|_| best.log_sfr.is_none());
     for host in association
         .best_host
         .iter_mut()
@@ -171,6 +187,105 @@ fn add_derived_properties(
 /// Median offsets of the catalog masses to FrankenBlast's SED fits on 600 supernova hosts.
 const REGALADE_MASS_OFFSET_DEX: f64 = -0.17;
 const NED_LVS_MASS_OFFSET_DEX: f64 = -0.20;
+
+/// Median offsets of DESI's CIGALE fits to FrankenBlast's on the 147 of those hosts
+/// with one: the mass over all of them, the SFR over the star-forming ones.
+const DESI_SED_MASS_OFFSET_DEX: f64 = 0.16;
+const DESI_SED_SFR_OFFSET_DEX: f64 = -0.38;
+
+/// Best-fit over likelihood-weighted value; DESI calls a posterior clean inside this.
+const DESI_SED_CLEAN_PDF: std::ops::RangeInclusive<f64> = 0.2..=5.0;
+
+/// Below this redshift the Legacy relations' masses scatter less than CIGALE's against
+/// FrankenBlast (0.12 vs 0.18 dex on the 147 hosts, all at z < 0.15), so they go first.
+const DESI_SED_MASS_MIN_Z: f64 = 0.5;
+
+struct DesiSedFit {
+    mass: Option<f64>,
+    sfr: Option<f64>,
+    catalog: String,
+}
+
+/// The CIGALE fit to the host's own DESI spectrum, an SED fit at its spectroscopic
+/// redshift, on FrankenBlast's scale.
+async fn desi_sed_fit(
+    association: &HostGalaxyAssociation,
+    xmatches: &HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+    object_id: &str,
+    db: &mongodb::Database,
+) -> Option<DesiSedFit> {
+    let catalog = config.desi_sed_catalog.as_ref()?;
+    let targetid = desi_targetid(association.best_host.as_ref()?, xmatches, config)?;
+    let row = match db
+        .collection::<Document>(catalog)
+        .find_one(mongodb::bson::doc! { "_id": targetid })
+        .projection(mongodb::bson::doc! {
+            "logm": 1, "logsfr": 1, "flag_masspdf": 1, "flag_sfrpdf": 1,
+        })
+        .await
+    {
+        Ok(row) => row?,
+        Err(error) => {
+            tracing::warn!(object_id, %error, "DESI SED fit lookup failed");
+            return None;
+        }
+    };
+    Some(DesiSedFit {
+        mass: desi_sed_value(&row, "logm", "flag_masspdf").map(|m| m + DESI_SED_MASS_OFFSET_DEX),
+        sfr: desi_sed_value(&row, "logsfr", "flag_sfrpdf").map(|s| s + DESI_SED_SFR_OFFSET_DEX),
+        catalog: catalog.clone(),
+    })
+}
+
+/// Sets the mass and SFR the best host does not have yet.
+fn fill_desi_sed(
+    association: &mut HostGalaxyAssociation,
+    mass: Option<f64>,
+    sfr: Option<f64>,
+    catalog: &str,
+) {
+    let Some(best) = association.best_host.as_ref() else {
+        return;
+    };
+    let mass = mass.filter(|_| best.log_mstar.is_none());
+    let sfr = sfr.filter(|_| best.log_sfr.is_none());
+    for host in association
+        .best_host
+        .iter_mut()
+        .chain(association.candidates.first_mut())
+    {
+        if let Some(value) = mass {
+            host.log_mstar = Some(value);
+            host.log_mstar_method = Some(catalog.to_string());
+        }
+        if let Some(value) = sfr {
+            host.log_sfr = Some(value);
+            host.log_sfr_method = Some(catalog.to_string());
+        }
+    }
+}
+
+/// The DESI spectrum the host's redshift came from, else a galaxy spectrum on its
+/// center in the alert's DESI cross-match.
+fn desi_targetid(
+    best: &StoredHostCandidate,
+    xmatches: &HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+) -> Option<i64> {
+    if best.z_catalog.as_deref() == Some(config.desi_catalog.as_str()) {
+        return best.z_source_id.as_deref()?.parse().ok();
+    }
+    let radius = config.host_match_arcsec(best.catalog.as_deref(), config.spectrum_match_arcsec);
+    let spectra = xmatches.get(&config.desi_catalog)?;
+    let spectrum = catalog::nearest_galaxy_spectrum(spectra, best.ra, best.dec, radius)?;
+    catalog::opt_objname(spectrum, "_id")?.parse().ok()
+}
+
+fn desi_sed_value(row: &Document, key: &str, flag: &str) -> Option<f64> {
+    let get = |key| crate::utils::spatial::get_opt_f64_from_doc(row, key);
+    get(key).filter(|_| get(flag).is_some_and(|f| DESI_SED_CLEAN_PDF.contains(&f)))
+}
 
 fn add_ned_stellar_mass(
     association: &mut HostGalaxyAssociation,
@@ -444,6 +559,117 @@ mod tests {
             "both duplicates are compared"
         );
         assert_eq!(with_legacy.1.as_deref(), Some("bell2003_gr"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_host_with_a_desi_spectrum_takes_its_cigale_sfr_first_and_its_mass_at_high_z(
+    ) -> anyhow::Result<()> {
+        use crate::utils::enums::Survey;
+
+        let catalog = "DESI_DR1_CIGALE";
+        let test_db = crate::conf::get_test_db().await;
+        let db = test_db
+            .client()
+            .database(&format!("test_host_sed_{}", uuid::Uuid::new_v4().simple()));
+        let (ra, dec) = (185.728_75, 15.822_3);
+        let (fit, flagged_sfr) = (39627848784286649_i64, 39627848784286650_i64);
+        db.collection::<Document>(catalog)
+            .insert_many([
+                doc! {
+                    "_id": fit, "logm": 10.6, "logsfr": 0.3,
+                    "flag_masspdf": 1.1, "flag_sfrpdf": 1.2,
+                },
+                doc! {
+                    "_id": flagged_sfr, "logm": 10.6, "logsfr": -5.0,
+                    "flag_masspdf": 1.1, "flag_sfrpdf": 40.0,
+                },
+            ])
+            .await?;
+        let spectrum = |targetid: i64, z: f64| {
+            doc! {
+                "_id": targetid, "ra": ra, "dec": dec, "z": z,
+                "zerr": 0.00001, "zwarn": 0, "spectype": "GALAXY",
+            }
+        };
+        let nmgy = |mag: f64| 10f64.powf(-0.4 * (mag - 22.5));
+        let legacy = doc! {
+            "_id": 1_i64, "ra": ra, "dec": dec, "ebv": 0.02,
+            "flux_g": nmgy(10.5), "flux_ivar_g": 1.0,
+            "flux_r": nmgy(9.9), "flux_ivar_r": 1.0,
+        };
+        let sed = HostGalaxyConfig {
+            desi_sed_catalog: Some(catalog.to_string()),
+            ..enabled_config()
+        };
+        let properties =
+            |config: &HostGalaxyConfig, z_tech: &str, targetid: i64, z: f64, with_legacy: bool| {
+                let mut host = ngc4321();
+                host.insert("z_tech", z_tech);
+                host.insert("SFR_W4", 2.0);
+                let mut xmatches = HashMap::from([
+                    (NED.to_string(), vec![host]),
+                    (config.desi_catalog.clone(), vec![spectrum(targetid, z)]),
+                ]);
+                if with_legacy {
+                    xmatches.insert(config.ls_dr10_catalog.clone(), vec![legacy.clone()]);
+                }
+                let (config, db) = (config.clone(), &db);
+                async move {
+                    let association = associate_with_photometry(
+                        ra + 30.0 / 3600.0,
+                        dec,
+                        &xmatches,
+                        &config,
+                        &[],
+                        &Survey::Ztf,
+                        "ZTF26aaaaaaa",
+                        db,
+                    )
+                    .await
+                    .unwrap();
+                    HostSummary::from(association.best_host.as_ref().unwrap())
+                }
+            };
+        let desi_z = properties(&sed, "PHOT", fit, 0.0054, true).await;
+        let no_legacy = properties(&sed, "PHOT", fit, 0.0054, false).await;
+        let high_z = properties(&sed, "PHOT", fit, 0.76, true).await;
+        let ned_z = properties(&sed, "SPEC", fit, 0.0054, true).await;
+        let flagged = properties(&sed, "PHOT", flagged_sfr, 0.0054, true).await;
+        let unfitted = properties(&sed, "PHOT", 123, 0.0054, true).await;
+        let off = properties(&enabled_config(), "PHOT", fit, 0.0054, true).await;
+        db.drop().await?;
+
+        assert_eq!(desi_z.z_source_id.as_deref(), Some("39627848784286649"));
+        assert_eq!(
+            desi_z.log_mstar_method.as_deref(),
+            Some("bell2003_gr"),
+            "below z = 0.5 the Legacy mass comes first"
+        );
+        assert_close!(desi_z.log_sfr.unwrap(), 0.3 + DESI_SED_SFR_OFFSET_DEX);
+        assert_eq!(desi_z.log_sfr_method.as_deref(), Some(catalog));
+        assert_close!(
+            no_legacy.log_mstar.unwrap(),
+            10.6 + DESI_SED_MASS_OFFSET_DEX
+        );
+        assert_eq!(
+            no_legacy.log_mstar_method.as_deref(),
+            Some(catalog),
+            "without a Legacy mass, CIGALE's comes before the catalog masses"
+        );
+        assert_close!(high_z.z.unwrap(), 0.76);
+        assert_eq!(high_z.log_mstar_method.as_deref(), Some(catalog));
+        assert_eq!(high_z.log_sfr_method.as_deref(), Some(catalog));
+        assert_eq!(ned_z.z_catalog.as_deref(), Some(NED));
+        assert_eq!(
+            ned_z.log_sfr_method.as_deref(),
+            Some(catalog),
+            "a spectrum on the center counts when the redshift came from NED"
+        );
+        for summary in [flagged, unfitted, off] {
+            assert_eq!(summary.log_mstar_method.as_deref(), Some("bell2003_gr"));
+            assert_eq!(summary.log_sfr_method.as_deref(), Some("NED:SFR_W4"));
+        }
         Ok(())
     }
 

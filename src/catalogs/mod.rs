@@ -67,6 +67,8 @@ pub enum Reader {
     DesiDr1,
     /// DESI DR1 dwarf galaxies, converted from a staged FITS table.
     DesiDr1Dwarfs,
+    /// DESI DR1 CIGALE SED fits, converted from slices of the published FITS table.
+    DesiDr1Cigale,
     /// CatWISE2020, converted from the published IPAC tables.
     CatWise2020,
     /// Gaia DR3, read straight from the published gzipped CSV.
@@ -209,6 +211,18 @@ pub const CATALOGS: &[CatalogDef] = &[
                       is not published: stage the FITS file by hand, see docs/catalogs.md.",
         reader: Reader::DesiDr1Dwarfs,
         source: Source::Staged,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "desi-dr1-cigale",
+        collection: "DESI_DR1_CIGALE",
+        title: "DESI DR1 CIGALE stellar masses and SFRs",
+        description: "Stellar masses, SFRs and rest-frame colors from CIGALE SED fits to \
+                      17 million DESI DR1 spectra at their redshifts (v1.2 VAC), keyed by \
+                      TARGETID; failed fits are left out. One FITS table, fetched in slices \
+                      of rows.",
+        reader: Reader::DesiDr1Cigale,
+        source: Source::Fetched,
         aliases: &[],
     },
     CatalogDef {
@@ -1044,6 +1058,9 @@ async fn ingest_file(
         Reader::DesiDr1 => Ok(arrow::ingest_parquet::<types::DesiDr1>(inserter, path).await?),
         Reader::DesiDr1Dwarfs => {
             Ok(arrow::ingest_parquet::<types::DesiDr1Dwarf>(inserter, path).await?)
+        }
+        Reader::DesiDr1Cigale => {
+            Ok(arrow::ingest_parquet::<types::DesiDr1Cigale>(inserter, path).await?)
         }
         Reader::CatWise2020 => {
             Ok(arrow::ingest_parquet::<types::CatWise2020>(inserter, path).await?)

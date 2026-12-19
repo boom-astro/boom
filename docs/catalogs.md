@@ -151,6 +151,7 @@ still resolves to the same catalog definition.
 | `milliquas` | `milliquas_v8` | parquet, from FITS | 1 | Quasars and candidates with redshifts and radio/X-ray associations. |
 | `desi-dr1` | `DESI_DR1` | parquet, from FITS | 1 | Spectroscopic redshifts from the iron zcatalog, filtered to the primary spectrum per science target. |
 | `desi-dr1-dwarfs` | `DESI_DR1_dwarfs` | parquet, from FITS, **staged** | 1 | Dwarf galaxies from DESI DR1 with stellar masses, distances and half-light radii, one row per galaxy. The DESIRT compilation, which is not published: stage `desi_dr1_dwarf_catalog.fits` at `<catalog data path>/staged/desi-dr1-dwarfs/`. Not the public DR1 dwarf value-added catalog. |
+| `desi-dr1-cigale` | `DESI_DR1_CIGALE` | parquet, from slices of one FITS table | 35 slices of 500,000 rows | Stellar masses, SFRs and rest-frame colors from CIGALE SED fits to 17.1 million DESI DR1 galaxy and QSO spectra ([Siudek et al. 2024](https://arxiv.org/abs/2409.19066)), keyed by `TARGETID`. See below. |
 | `catwise2020` | `CatWISE2020` | parquet, from IPAC tables | ~700 files | Mid-infrared W1/W2 photometry and proper motions. |
 | `gaia-dr3` | `Gaia_DR3` | gzipped CSV | ~3400 files | Astrometry, parallaxes, proper motions and G/BP/RP photometry for 1.8 billion sources. |
 | `gaia-dr4` | `Gaia_DR4` | parquet | 2,813 files | Astrometry, G/BP/RP photometry, variability flags and DSC quasar/galaxy/star probabilities for 2.0 billion sources, from ESA's bulk download. Each chunk reads only the stored columns, about a quarter of the file, through the bucket's S3 API. Positions are at epoch J2017.5, DR3's at J2016.0. |
@@ -247,6 +248,35 @@ the host's center
 file. In a sample of 20,000 rows, 9 galaxies had two. The lookup is on when
 `host_galaxy.stellar_mass_catalog` names the collection; each production
 `overrides.yaml` sets it to `null` until the catalog is ingested there.
+
+### DESI DR1 CIGALE
+
+The DESI DR1 [physical properties VAC](https://data.desi.lbl.gov/doc/releases/dr1/vac/cigale/),
+v1.2: CIGALE fits with an AGN component to Legacy Survey g, r, z and WISE
+W1-W4 photometry at each spectrum's Redrock redshift, on a Chabrier IMF. It is
+one 7.3 GB FITS table, fetched in slices of rows the way REGALADE is; the DESI
+server refuses concurrent requests, and the ingest makes one at a time.
+
+`_id` is the `TARGETID`, the same id as `DESI_DR1`, so an alert's DESI match
+and its fit join on `_id`. Rows whose fit failed (`LOGM` 0 or -99, about 9%
+of the file and more above z = 0.5) are dropped. Stored, under the published
+names in lower case: `ra`, `dec`, `z`, `spectype`, `chi2`, `logm` and
+`logm_err` (log10 solar masses), `logsfr` and `logsfr_err` (log10 solar masses
+per year, over 10 Myr), `agnfrac`, the rest-frame colors `uv` and `vj`, and
+the quality flags `flag_masspdf`, `flag_sfrpdf` (best fit over
+likelihood-weighted value; DESI calls 0.2 to 5 clean), `flagoptical` and
+`flaginfrared`.
+
+It is in the alert crossmatch alongside `DESI_DR1`, with the same 30 kpc
+projected radius. Host association takes the fit of the best host's DESI
+spectrum (the one its redshift came from, or a galaxy spectrum within 1" of
+its center) as its `log_mstar` and `log_sfr`, ahead of the Legacy relations
+and the catalog masses. Each value is used only when its flag is in the clean
+range, and is moved onto FrankenBlast's scale by its median offset on the 147
+supernova hosts with a fit: +0.16 dex for mass and -0.38 dex for SFR (the
+star-forming hosts' offset). The lookup is on when `host_galaxy.desi_sed_catalog`
+names the collection; each production `overrides.yaml` sets it, and the
+crossmatch entries, to `null` until the catalog is ingested there.
 
 ### Euclid DR1
 
