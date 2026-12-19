@@ -141,6 +141,9 @@ pub struct HostGalaxyConfig {
     pub stellar_mass_catalog: Option<String>,
     /// Largest offset between a stellar-mass row and the galaxy center, arcsec.
     pub stellar_mass_match_arcsec: f64,
+    /// SED fits keyed by DESI `TARGETID`, whose mass and SFR come first for a host
+    /// with a DESI spectrum.
+    pub desi_sed_catalog: Option<String>,
     pub p_unobserved: f64,
     pub require_host_over_none: bool,
     pub surveys: HashMap<Survey, SurveyHostConfig>,
@@ -179,6 +182,7 @@ impl Default for HostGalaxyConfig {
             duplicate_max_dz: 0.005,
             stellar_mass_catalog: None,
             stellar_mass_match_arcsec: 2.0,
+            desi_sed_catalog: None,
             p_unobserved: prior::p_unobserved(),
             require_host_over_none: false,
             surveys: HashMap::new(),

@@ -412,6 +412,8 @@ host_galaxy:
   ps1_catalog: PS1_DR2 # host photometry fallback, queried at the host's position
   photometry_match_arcsec: 2.0
   stellar_mass_catalog: REGALADE_v2 # logM of the best host when its Legacy photometry gives none
+  # CIGALE fits keyed by DESI TARGETID; a host with a DESI spectrum takes its mass and SFR first.
+  desi_sed_catalog: DESI_DR1_CIGALE
   # Deep-field catalogs, best first. Within deep_field_match_arcsec of a galaxy's
   # centre their photo-z replaces a missing or Legacy/PS1/NED photo-z (a
   # spectroscopic redshift is kept); half the interval becomes z_err. Those with
@@ -867,6 +869,30 @@ crossmatch:
         dwarf_maskbit: 1
         mstar_maskbit: 1
         in_sga_2020: 1
+    DESI_DR1_CIGALE:
+      radius: 30.0 # 30 arcseconds
+      use_distance: true
+      distance_key: "z"
+      distance_max: 30.0
+      distance_max_near: 300.0
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        z: 1
+        spectype: 1
+        chi2: 1
+        logm: 1
+        logm_err: 1
+        logsfr: 1
+        logsfr_err: 1
+        agnfrac: 1
+        uv: 1
+        vj: 1
+        flag_masspdf: 1
+        flag_sfrpdf: 1
+        flagoptical: 1
+        flaginfrared: 1
     PS1_DR2:
       radius: 2.0
       use_distance: false
@@ -1546,6 +1572,30 @@ crossmatch:
         dwarf_maskbit: 1
         mstar_maskbit: 1
         in_sga_2020: 1
+    DESI_DR1_CIGALE:
+      radius: 30.0 # 30 arcseconds
+      use_distance: true
+      distance_key: "z"
+      distance_max: 30.0
+      distance_max_near: 300.0
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        z: 1
+        spectype: 1
+        chi2: 1
+        logm: 1
+        logm_err: 1
+        logsfr: 1
+        logsfr_err: 1
+        agnfrac: 1
+        uv: 1
+        vj: 1
+        flag_masspdf: 1
+        flag_sfrpdf: 1
+        flagoptical: 1
+        flaginfrared: 1
     PS1_DR2:
       radius: 2.0
       use_distance: false
@@ -2122,6 +2172,30 @@ crossmatch:
         dwarf_maskbit: 1
         mstar_maskbit: 1
         in_sga_2020: 1
+    DESI_DR1_CIGALE:
+      radius: 30.0 # 30 arcseconds
+      use_distance: true
+      distance_key: "z"
+      distance_max: 30.0
+      distance_max_near: 300.0
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        z: 1
+        spectype: 1
+        chi2: 1
+        logm: 1
+        logm_err: 1
+        logsfr: 1
+        logsfr_err: 1
+        agnfrac: 1
+        uv: 1
+        vj: 1
+        flag_masspdf: 1
+        flag_sfrpdf: 1
+        flagoptical: 1
+        flaginfrared: 1
     PS1_DR2:
       radius: 2.0
       use_distance: false
@@ -2696,6 +2770,30 @@ crossmatch:
         dwarf_maskbit: 1
         mstar_maskbit: 1
         in_sga_2020: 1
+    DESI_DR1_CIGALE:
+      radius: 30.0 # 30 arcseconds
+      use_distance: true
+      distance_key: "z"
+      distance_max: 30.0
+      distance_max_near: 300.0
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        z: 1
+        spectype: 1
+        chi2: 1
+        logm: 1
+        logm_err: 1
+        logsfr: 1
+        logsfr_err: 1
+        agnfrac: 1
+        uv: 1
+        vj: 1
+        flag_masspdf: 1
+        flag_sfrpdf: 1
+        flagoptical: 1
+        flaginfrared: 1
     PS1_DR2:
       radius: 2.0
       use_distance: false
@@ -3257,6 +3355,30 @@ crossmatch:
         dwarf_maskbit: 1
         mstar_maskbit: 1
         in_sga_2020: 1
+    DESI_DR1_CIGALE:
+      radius: 30.0 # 30 arcseconds
+      use_distance: true
+      distance_key: "z"
+      distance_max: 30.0
+      distance_max_near: 300.0
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        z: 1
+        spectype: 1
+        chi2: 1
+        logm: 1
+        logm_err: 1
+        logsfr: 1
+        logsfr_err: 1
+        agnfrac: 1
+        uv: 1
+        vj: 1
+        flag_masspdf: 1
+        flag_sfrpdf: 1
+        flagoptical: 1
+        flaginfrared: 1
     PS1_DR2:
       radius: 2.0
       use_distance: false
@@ -3847,6 +3969,30 @@ crossmatch:
         dwarf_maskbit: 1
         mstar_maskbit: 1
         in_sga_2020: 1
+    DESI_DR1_CIGALE:
+      radius: 30.0 # 30 arcseconds
+      use_distance: true
+      distance_key: "z"
+      distance_max: 30.0
+      distance_max_near: 300.0
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        z: 1
+        spectype: 1
+        chi2: 1
+        logm: 1
+        logm_err: 1
+        logsfr: 1
+        logsfr_err: 1
+        agnfrac: 1
+        uv: 1
+        vj: 1
+        flag_masspdf: 1
+        flag_sfrpdf: 1
+        flagoptical: 1
+        flaginfrared: 1
     PS1_DR2:
       radius: 3.0
       use_distance: false

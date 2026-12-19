@@ -829,6 +829,100 @@ impl super::arrow::FromRecordBatch for DesiDr1Dwarf {
 impl HasCoordinates for DesiDr1Dwarf {}
 
 // ---------------------------------------------------------------------------
+// DESI DR1 CIGALE -- parquet, converted from slices of the published FITS table
+// ---------------------------------------------------------------------------
+
+/// One CIGALE SED fit from the DESI DR1 "cigale" VAC (Siudek et al. 2024), at
+/// the spectrum's Redrock redshift. `_id` is the `TARGETID`, as in `DESI_DR1`.
+/// boompy drops failed fits, so every row has a mass.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DesiDr1Cigale {
+    #[serde(rename(serialize = "_id"))]
+    pub targetid: i64,
+    pub ra: f64,
+    pub dec: f64,
+    pub z: f64,
+    pub spectype: String,
+    /// Reduced chi-squared of the fit.
+    pub chi2: Option<f64>,
+    /// log10 stellar mass in solar masses, Chabrier IMF.
+    pub logm: f64,
+    pub logm_err: Option<f64>,
+    /// log10 SFR over the last 10 Myr, solar masses per year.
+    pub logsfr: Option<f64>,
+    pub logsfr_err: Option<f64>,
+    /// Fraction of the infrared luminosity from the AGN component.
+    pub agnfrac: Option<f64>,
+    /// Rest-frame U-V and V-J, AB.
+    pub uv: Option<f64>,
+    pub vj: Option<f64>,
+    /// Best-fit over likelihood-weighted mass and SFR; DESI calls 0.2 to 5 clean.
+    pub flag_masspdf: Option<f64>,
+    pub flag_sfrpdf: Option<f64>,
+    /// Bands with S/N >= 10 of g, r, z, and with S/N >= 3 of W1-W4.
+    pub flagoptical: Option<i64>,
+    pub flaginfrared: Option<i64>,
+}
+
+impl super::arrow::FromRecordBatch for DesiDr1Cigale {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column, string_column};
+
+        let targetid = i64_column(batch, "TARGETID")?;
+        let ra = f64_column(batch, "RA")?;
+        let dec = f64_column(batch, "DEC")?;
+        let z = f64_column(batch, "Z")?;
+        let spectype = string_column(batch, "SPECTYPE")?;
+        let chi2 = f64_column(batch, "CHI2")?;
+        let logm = f64_column(batch, "LOGM")?;
+        let logm_err = f64_column(batch, "LOGM_ERR")?;
+        let logsfr = f64_column(batch, "LOGSFR")?;
+        let logsfr_err = f64_column(batch, "LOGSFR_ERR")?;
+        let agnfrac = f64_column(batch, "AGNFRAC")?;
+        let uv = f64_column(batch, "UV")?;
+        let vj = f64_column(batch, "VJ")?;
+        let flag_masspdf = f64_column(batch, "FLAG_MASSPDF")?;
+        let flag_sfrpdf = f64_column(batch, "FLAG_SFRPDF")?;
+        let flagoptical = i64_column(batch, "FLAGOPTICAL")?;
+        let flaginfrared = i64_column(batch, "FLAGINFRARED")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(targetid), Some(ra), Some(dec), Some(z), Some(logm)) =
+                (targetid[i], ra[i], dec[i], z[i], logm[i])
+            else {
+                continue;
+            };
+            rows.push(DesiDr1Cigale {
+                targetid,
+                ra,
+                dec,
+                z,
+                spectype: spectype[i].clone().unwrap_or_default(),
+                chi2: chi2[i],
+                logm,
+                logm_err: logm_err[i],
+                logsfr: logsfr[i],
+                logsfr_err: logsfr_err[i],
+                agnfrac: agnfrac[i],
+                uv: uv[i],
+                vj: vj[i],
+                flag_masspdf: flag_masspdf[i],
+                flag_sfrpdf: flag_sfrpdf[i],
+                flagoptical: flagoptical[i],
+                flaginfrared: flaginfrared[i],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for DesiDr1Cigale {}
+
+// ---------------------------------------------------------------------------
 // CatWISE2020 -- parquet, converted from the published .tbl tables by boompy
 // ---------------------------------------------------------------------------
 
@@ -3628,6 +3722,66 @@ mod tests {
             "these record types do not serialize an _id, so a resumed ingest \
              would duplicate every row: {missing:?}"
         );
+    }
+
+    #[test]
+    fn desi_cigale_reads_the_column_types_the_fits_conversion_writes() {
+        use ::arrow::array::{ArrayRef, Float64Array, Int64Array, RecordBatch, StringArray};
+        use ::arrow::datatypes::{DataType, Field, Schema};
+        use std::sync::Arc;
+
+        use crate::catalogs::arrow::FromRecordBatch;
+
+        let mut fields = vec![
+            Field::new("TARGETID", DataType::Int64, false),
+            Field::new("SPECTYPE", DataType::Utf8, false),
+            Field::new("FLAGOPTICAL", DataType::Int64, false),
+            Field::new("FLAGINFRARED", DataType::Int64, false),
+        ];
+        let mut columns: Vec<ArrayRef> = vec![
+            Arc::new(Int64Array::from(vec![39627357526427438, 39627397439430768])),
+            Arc::new(StringArray::from(vec!["GALAXY ", "QSO"])),
+            Arc::new(Int64Array::from(vec![3, 3])),
+            Arc::new(Int64Array::from(vec![4, 2])),
+        ];
+        let doubles = [
+            ("RA", 51.21),
+            ("DEC", -18.07),
+            ("Z", 0.7565),
+            ("CHI2", 2.26),
+            ("LOGM", 10.79),
+            ("LOGM_ERR", 0.28),
+            ("LOGSFR", 1.82),
+            ("LOGSFR_ERR", 2.09),
+            ("AGNFRAC", 0.18),
+            ("UV", 0.36),
+            ("VJ", 1.11),
+            ("FLAG_MASSPDF", 1.08),
+            ("FLAG_SFRPDF", 2.63),
+        ];
+        for (name, value) in doubles {
+            fields.push(Field::new(name, DataType::Float64, true));
+            // FITS has no null, so a value the fit did not produce arrives as NaN.
+            let second = if name == "LOGM" || name == "AGNFRAC" {
+                f64::NAN
+            } else {
+                value
+            };
+            columns.push(Arc::new(Float64Array::from(vec![value, second])));
+        }
+        let batch =
+            RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).expect("valid batch");
+
+        let rows = DesiDr1Cigale::from_batch(&batch).expect("every column is present");
+        assert_eq!(rows.len(), 1, "a row without a mass is not stored");
+        let doc = mongodb::bson::to_document(&rows[0]).expect("serializes");
+        assert_eq!(doc.get_i64("_id").unwrap(), 39627357526427438);
+        assert_eq!(doc.get_str("spectype").unwrap(), "GALAXY");
+        assert_eq!(doc.get_f64("logm").unwrap(), 10.79);
+        assert_eq!(doc.get_f64("logsfr").unwrap(), 1.82);
+        assert_eq!(doc.get_f64("flag_masspdf").unwrap(), 1.08);
+        assert_eq!(doc.get_i64("flaginfrared").unwrap(), 4);
+        assert!(!doc.contains_key("targetid") && !doc.contains_key("LOGM"));
     }
 
     #[test]

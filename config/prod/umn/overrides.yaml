@@ -25,6 +25,7 @@ linker:
 
 host_galaxy:
   ps1_fallback: {}
+  desi_sed_catalog: null # until DESI_DR1_CIGALE is ingested here
 
 workers:
   ztf:
@@ -57,6 +58,7 @@ gcn:
 crossmatch:
   ztf:
     eRASS1_Main: null
+    DESI_DR1_CIGALE: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
@@ -65,6 +67,7 @@ crossmatch:
     COSMOS2020_Classic: null
   lsst:
     eRASS1_Main: null
+    DESI_DR1_CIGALE: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
@@ -73,6 +76,7 @@ crossmatch:
     COSMOS2020_Classic: null
   decam:
     eRASS1_Main: null
+    DESI_DR1_CIGALE: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
@@ -81,6 +85,7 @@ crossmatch:
     COSMOS2020_Classic: null
   winter:
     eRASS1_Main: null
+    DESI_DR1_CIGALE: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
@@ -89,6 +94,7 @@ crossmatch:
     COSMOS2020_Classic: null
   askap:
     eRASS1_Main: null
+    DESI_DR1_CIGALE: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
@@ -97,6 +103,7 @@ crossmatch:
     COSMOS2020_Classic: null
   roman:
     eRASS1_Main: null
+    DESI_DR1_CIGALE: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
