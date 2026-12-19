@@ -56,6 +56,11 @@ Well before the break (`tau ≪ 1`) the flux rises as `tau**alpha1`; well after 
 (`tau ≫ 1`) it declines as `tau**alpha2`. `D` sets how gradual the turnover is:
 small `D` is a sharp corner, `D` near 1 a broad, rounded peak.
 
+Evaluate the bracket in log space, as
+[Reconstructing the model curve](#reconstructing-the-model-curve) does: for a
+sharp break `tau**(1/D)` overflows soon after the break (from `tau ≈ 2` at
+`logd = −3`), though the flux itself is finite.
+
 The time dependence is the same in every band and the spectrum is a single
 power law, so **the model is achromatic**: the color is fixed by `beta` for the
 whole light curve. A transient whose color evolves is fitted with a compromise
@@ -144,7 +149,8 @@ the peak.
 
 The time before which the model flux is zero. **Unlike `villar_fit.t_0`, this is
 an absolute JD, not a phase.** It is bounded to lie at or before the first point
-the fit saw, and no more than two light-curve spans before it.
+the fit saw, no more than two light-curve spans before it, and after the last
+deep enough non-detection (see [Parameter bounds](#parameter-bounds)).
 
 ### `*_err` — restart spread
 
@@ -174,10 +180,15 @@ the fit ran.
 | `beta` | −5 – 5 |
 | `logd` | −3 – 0 |
 | `tb` (days) | `max(0.01·span, 0.01)` – `min(max(10·span, 500), 10000)` |
-| `t0` (JD) | `t_first − 2·span` – `t_first` |
+| `t0` (JD) | `max(t_first − 2·span, t_nd)` – `t_first` |
 
 `span` is the time between the first and last point the fit saw, and `t_first`
-the first point's JD. `loga` is searched over ±10 in peak-normalized flux and
+the first point's JD. `t_nd` is the JD of the latest alert non-detection
+(`prv_nondetections`, any band) before `t_first`. It applies only when its
+limiting magnitude is fainter than the first point's magnitude; a shallower
+limit does not rule out the source being there already, and an earlier, deeper
+non-detection is not used in its place. Without `t_nd` the lower bound is
+`t_first − 2·span`. `loga` is searched over ±10 in peak-normalized flux and
 converted to µJy afterwards. A parameter sitting on a bound means the fit wanted
 to go further and could not.
 
@@ -193,8 +204,8 @@ The fit sees the alert's own ZTF photometry only:
 3. Drops negative-difference detections. `magpsf` is the magnitude of the
    absolute flux, so without this a source fading below its reference would
    read as brightening.
-4. Keeps one point per band and epoch, preferring the alert's own measurement
-   to forced photometry of the same exposure.
+4. Keeps one point per band and epoch: of two measurements of the same
+   exposure, the one with the smaller error, and the alert's own on a tie.
 5. Converts magnitudes to µJy with zeropoint 23.9.
 6. Requires **at least 7 points across at least 2 bands**, spanning a nonzero
    time, or the fit is skipped.
@@ -278,19 +289,21 @@ WAVELENGTH = {"g": 4770.0, "r": 6231.0, "i": 7625.0}
 
 
 def sbpl_flux(jd, sbpl_fit, band="r"):
-    """Model flux in uJy for one ZTF band at the given JDs."""
+    """Model flux in uJy for one ZTF band at the given JDs (NaN if unfitted)."""
     nu_scaled = C_ANGSTROM_PER_S / WAVELENGTH[band] / 1e15
     tau = (np.asarray(jd, float) - sbpl_fit["t0"]) / sbpl_fit["tb"]
     d = 10.0 ** sbpl_fit["logd"]
     a1, a2 = sbpl_fit["alpha1"], sbpl_fit["alpha2"]
-    with np.errstate(invalid="ignore", divide="ignore"):
-        flux = (
-            10.0 ** sbpl_fit["loga"]
-            * nu_scaled ** sbpl_fit["beta"]
-            * tau**a1
-            * (0.5 * (1.0 + tau ** (1.0 / d))) ** ((a2 - a1) * d)
-        )
-    return np.where(tau > 0, flux, 0.0)
+    ln_tau = np.log(np.where(tau > 0, tau, 1.0))
+    with np.errstate(invalid="ignore"):  # an unfitted alert's NaN fields
+        ln_bracket = np.logaddexp(0.0, ln_tau / d) - np.log(2.0)
+    ln_flux = (
+        sbpl_fit["loga"] * np.log(10.0)
+        + sbpl_fit["beta"] * np.log(nu_scaled)
+        + a1 * ln_tau
+        + (a2 - a1) * d * ln_bracket
+    )
+    return np.where(tau <= 0, 0.0, np.exp(ln_flux))
 
 
 def peak_jd(sbpl_fit):
@@ -321,8 +334,9 @@ Worth knowing before you build science on these numbers.
 
 **The rise is often unconstrained.** Without data on the early rise, `t0`,
 `tb` and `alpha1` trade off against each other; `alpha1` at 10 and a large
-`t0_err` are the symptoms. The decline (`alpha2`) and the color (`beta`) are
-much better determined.
+`t0_err` are the symptoms. A deep non-detection keeps `t0` after it, which
+narrows the trade-off without removing it. The decline (`alpha2`) and the color
+(`beta`) are much better determined.
 
 **A fit is not guaranteed to be the best one.** The optimizer runs three
 restarts of 30 particles for 200 iterations each. In tests on synthetic

@@ -5836,7 +5836,7 @@ dependencies = [
 [[package]]
 name = "sbpl-pso"
 version = "0.1.0"
-source = "git+https://github.com/frenbox/sbpl-pso?rev=d57f89c0045d87d889dab707c6557dc08bd37585#d57f89c0045d87d889dab707c6557dc08bd37585"
+source = "git+https://github.com/frenbox/sbpl-pso?rev=2883950340d74e3d159849f3d1ae789dab88f4cf#2883950340d74e3d159849f3d1ae789dab88f4cf"
 dependencies = [
  "argmin",
  "argmin-math",

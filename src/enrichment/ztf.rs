@@ -986,10 +986,24 @@ fn sbpl_photometry(
                 .filter_map(|p| p.to_photometry_mag(Some(3.0))),
         )
         .collect();
-    // The sort is stable, so alert photometry stays ahead of forced photometry
-    // of the same epoch and is the copy deduplication keeps.
+    // Of two copies of one exposure, deduplication keeps the smaller-error one;
+    // the sort is stable, so the alert's own wins a tie.
     prepare_photometry(&mut lightcurve);
     lightcurve
+}
+
+/// The SBPL fit's earliest onset: the JD of the latest alert non-detection
+/// before the light curve's first point, if its limit is fainter than that
+/// point. A shallower limit does not rule out the source being there already.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+fn sbpl_t0_min(prv_nondetections: &[ZtfPhotometry], lightcurve: &[PhotometryMag]) -> Option<f64> {
+    let first = lightcurve.first()?;
+    prv_nondetections
+        .iter()
+        .filter(|p| p.jd < first.time)
+        .max_by(|a, b| a.jd.total_cmp(&b.jd))
+        .filter(|p| p.diffmaglim > first.mag as f64)
+        .map(|p| p.jd)
 }
 
 /// Group photometry into sbpl-pso's per-band flux map (µJy, zeropoint 23.9),
@@ -1258,8 +1272,9 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         let mut fit_inputs: Vec<Vec<PhotometryMag>> = Vec::with_capacity(alerts.len());
         #[cfg(feature = "gpu")]
         let mut villar_inputs: Vec<(i64, Vec<PhotometryMag>)> = Vec::new();
+        // (candid, light curve, t0_min)
         #[cfg(feature = "gpu")]
-        let mut sbpl_inputs: Vec<(i64, Vec<PhotometryMag>)> = Vec::new();
+        let mut sbpl_inputs: Vec<(i64, Vec<PhotometryMag>, Option<f64>)> = Vec::new();
         for alert in alerts {
             let candid = alert.candid;
             let cutouts = candid_to_cutouts
@@ -1279,14 +1294,13 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
             #[cfg(feature = "gpu")]
             if self.fits.is_some() {
                 villar_inputs.push((candid, fit_lightcurve.clone()));
-                sbpl_inputs.push((
-                    candid,
-                    sbpl_photometry(
-                        &alert.prv_candidates,
-                        &alert.fp_hists,
-                        alert.candidate.candidate.jd,
-                    ),
-                ));
+                let lightcurve = sbpl_photometry(
+                    &alert.prv_candidates,
+                    &alert.fp_hists,
+                    alert.candidate.candidate.jd,
+                );
+                let t0_min = sbpl_t0_min(&alert.prv_nondetections, &lightcurve);
+                sbpl_inputs.push((candid, lightcurve, t0_min));
             }
             fit_inputs.push(fit_lightcurve);
 
@@ -1549,14 +1563,20 @@ impl ZtfEnrichmentWorker {
     fn sbpl_fit_updates(
         &self,
         sbpl_ctx: &sbpl_gpu::GpuContext,
-        inputs: &[(i64, Vec<PhotometryMag>)],
+        inputs: &[(i64, Vec<PhotometryMag>, Option<f64>)],
     ) -> Vec<WriteModel> {
+        // Bounds are fixed per source in prepare_source; batch_fit reads only
+        // the effort and seed.
         let config = sbpl_pso_config();
 
         let mut sbpl_updates: Vec<WriteModel> = Vec::new();
         let mut fittable: Vec<(i64, sbpl_gpu::SourceData)> = Vec::new();
-        for (candid, lc) in inputs {
-            match sbpl_pso::prepare_source(&to_sbpl_bands(lc), &config) {
+        for (candid, lc, t0_min) in inputs {
+            let source_config = sbpl_pso::PsoConfig {
+                t0_min: *t0_min,
+                ..config.clone()
+            };
+            match sbpl_pso::prepare_source(&to_sbpl_bands(lc), &source_config) {
                 sbpl_pso::Preparation::Ready(prepared) => fittable.push((
                     *candid,
                     sbpl_gpu::SourceData {
@@ -2912,6 +2932,40 @@ mod tests {
         let lightcurve = sbpl_photometry(&prv, &fp, 20.0);
         assert_eq!(times(&lightcurve), [10.0, 11.0]);
         assert_eq!(lightcurve[1].mag, 18.9, "the alert's own copy is kept");
+    }
+
+    fn ztf_limit(jd: f64, diffmaglim: f64) -> ZtfPhotometry {
+        ZtfPhotometry {
+            magpsf: None,
+            sigmapsf: None,
+            diffmaglim,
+            flux: None,
+            snr_psf: None,
+            ..ztf_point(jd, Band::R, 0.0, 0.0, 0.0)
+        }
+    }
+
+    #[test]
+    fn test_sbpl_t0_min_is_the_last_limit_before_the_first_point() {
+        let prv = [ztf_point(10.0, Band::G, 19.0, 1.0, 20.0)];
+        let lightcurve = sbpl_photometry(&prv, &[], 20.0);
+        let limits = [
+            ztf_limit(8.0, 20.5),
+            ztf_limit(5.0, 20.5),
+            ztf_limit(12.0, 20.5),
+        ];
+        assert_eq!(sbpl_t0_min(&limits, &lightcurve), Some(8.0));
+    }
+
+    #[test]
+    fn test_sbpl_t0_min_needs_a_limit_fainter_than_the_first_point() {
+        let prv = [ztf_point(10.0, Band::G, 19.0, 1.0, 20.0)];
+        let lightcurve = sbpl_photometry(&prv, &[], 20.0);
+        let shallow_last = [ztf_limit(5.0, 21.0), ztf_limit(8.0, 18.5)];
+        assert_eq!(sbpl_t0_min(&shallow_last, &lightcurve), None);
+        assert_eq!(sbpl_t0_min(&[ztf_limit(8.0, 19.0)], &lightcurve), None);
+        assert_eq!(sbpl_t0_min(&[ztf_limit(10.0, 21.0)], &lightcurve), None);
+        assert_eq!(sbpl_t0_min(&shallow_last[..1], &[]), None);
     }
 
     #[cfg(feature = "gpu")]
