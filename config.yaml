@@ -412,7 +412,7 @@ host_galaxy:
   ps1_catalog: PS1_DR2 # host photometry fallback, queried at the host's position
   photometry_match_arcsec: 2.0
   stellar_mass_catalog: REGALADE_v2 # logM of the best host when its Legacy photometry gives none
-  # CIGALE fits keyed by DESI TARGETID; a host with a DESI spectrum takes its mass and SFR first.
+  # CIGALE fits keyed by DESI TARGETID; a host with a DESI spectrum takes its SFR first, and its mass first from z = 0.5.
   desi_sed_catalog: DESI_DR1_CIGALE
   # Deep-field catalogs, best first. Within deep_field_match_arcsec of a galaxy's
   # centre their photo-z replaces a missing or Legacy/PS1/NED photo-z (a
