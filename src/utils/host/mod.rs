@@ -40,6 +40,7 @@ mod prior;
 mod properties;
 mod ps1;
 mod rband;
+mod redshift;
 mod sersic;
 mod types;
 
@@ -51,6 +52,7 @@ pub use dlr::{compute_dlr, DlrResult};
 pub use ellipse::Ellipse;
 pub use error::HostError;
 pub use photometry::{attach_photometry, HostPhotometry};
+pub use redshift::{redshift_likelihood, RedshiftTermConfig, SourceWidths};
 pub use types::{GalaxyCandidate, HostCandidate, Transient};
 
 /// Run host association for one alert from its cross-match results.
