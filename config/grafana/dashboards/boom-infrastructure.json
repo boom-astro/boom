@@ -314,8 +314,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (name) (rate(container_cpu_cfs_throttled_seconds_total{name!=\"\"}[5m])) / clamp_min(sum by (name) (rate(container_cpu_cfs_periods_total{name!=\"\"}[5m])), 1)",
-          "legendFormat": "{{ name }}"
+          "expr": "sum by (container_name) (label_replace(rate(container_cpu_cfs_throttled_seconds_total{id=~\".*[0-9a-f]{64}.*\"}[5m]), \"container_full_id\", \"$1\", \"id\", \".*?([0-9a-f]{64}).*\") * on (container_full_id) group_left(container_name) docker_container_identity_info) / clamp_min(sum by (container_name) (label_replace(rate(container_cpu_cfs_periods_total{id=~\".*[0-9a-f]{64}.*\"}[5m]), \"container_full_id\", \"$1\", \"id\", \".*?([0-9a-f]{64}).*\") * on (container_full_id) group_left(container_name) docker_container_identity_info), 1)",
+          "legendFormat": "{{ container_name }}"
         }
       ]
     },
@@ -337,8 +337,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (name) (changes(container_start_time_seconds{name!=\"\"}[1h]))",
-          "legendFormat": "{{ name }}"
+          "expr": "sum by (container_name) (label_replace(changes(container_start_time_seconds{id=~\".*[0-9a-f]{64}.*\"}[1h]), \"container_full_id\", \"$1\", \"id\", \".*?([0-9a-f]{64}).*\") * on (container_full_id) group_left(container_name) docker_container_identity_info)",
+          "legendFormat": "{{ container_name }}"
         }
       ]
     },
