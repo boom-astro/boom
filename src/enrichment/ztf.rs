@@ -1027,14 +1027,27 @@ fn to_sbpl_bands(lightcurve: &[PhotometryMag]) -> HashMap<String, sbpl_pso::Band
     bands
 }
 
-/// Peak-shaped SBPL fits: rising before the break (`alpha1 >= 0`) and declining
-/// after it (`alpha2 <= 0`), which puts the break at the light-curve peak. The
-/// other bounds and the search effort are sbpl-pso's defaults.
+/// SBPL fits that decline after the break (`alpha2 <= 0`) and, before it,
+/// either rise to a peak (`alpha1 > 0`) or already decline (`alpha1 < 0`), as a
+/// GRB afterglow does before its jet break.
 #[cfg(feature = "gpu")]
 fn sbpl_pso_config() -> sbpl_pso::PsoConfig {
     sbpl_pso::PsoConfig {
-        alpha1_min: 0.0,
+        // Afterglow closure relations put the pre-break decline at -0.75 to -2
+        // for electron index p = 2-3, and shallower with energy injection.
+        // alpha1_min: 0.0,
+        alpha1_min: -3.0,
+        alpha1_max: 10.0,
+        alpha2_min: -10.0,
         alpha2_max: 0.0,
+        // The rising and declining shapes are separate basins. On replayed
+        // alerts of AT 2026fgk from +10 d, 63-83% of seeds reached the best fit
+        // at 10 restarts (one alert 10%); 20 reached 83-100% but took 5.7x the
+        // GPU time of the 3-restart peak fit on a 750-alert batch.
+        // n_restarts: 20,
+        // n_restarts: 10,
+        // n_restarts: 20,
+        n_restarts: 10,
         ..Default::default()
     }
 }
@@ -3016,9 +3029,19 @@ mod tests {
         assert_eq!(fitted.get_f64("sbpl_fit.alpha1").unwrap(), 1.5);
     }
 
-    /// The peak-shaped bounds reach the fit. Checked with sbpl-pso's CPU path,
-    /// which shares preparation and bounds with the GPU one. How closely the
-    /// fit converges is sbpl-pso's to test, not boom's.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn test_sbpl_config_allows_a_rise_or_a_decline_before_the_break() {
+        let config = sbpl_pso_config();
+        assert_eq!((config.alpha1_min, config.alpha1_max), (-3.0, 10.0));
+        assert_eq!((config.alpha2_min, config.alpha2_max), (-10.0, 0.0));
+        assert_eq!(config.n_restarts, 10);
+        assert_eq!(config.t0_min, None, "set per alert");
+    }
+
+    /// A peaked light curve comes out rising, then declining. Checked with
+    /// sbpl-pso's CPU path, which shares preparation and bounds with the GPU
+    /// one. How closely the fit converges is sbpl-pso's to test, not boom's.
     #[cfg(feature = "gpu")]
     #[test]
     fn test_sbpl_fit_is_peak_shaped() {
@@ -3040,12 +3063,54 @@ mod tests {
         let result = sbpl_pso::fit_sbpl(&to_sbpl_bands(&lightcurve), &sbpl_pso_config())
             .expect("non-empty band map");
         let (alpha1, alpha2) = (result.alpha1.unwrap(), result.alpha2.unwrap());
-        assert!(alpha1 >= 0.0, "rising before the break, got {alpha1}");
+        assert!(alpha1 > 0.0, "rising before the break, got {alpha1}");
         assert!(alpha2 <= 0.0, "declining after the break, got {alpha2}");
         assert!(result.reduced_chi2.is_some_and(f64::is_finite));
         assert!(
             result.t0.unwrap() <= t0 + 2.0,
             "onset at or before the first point"
         );
+    }
+
+    /// A decline that steepens at a break, from an onset just after a deep
+    /// non-detection, as a GRB afterglow's does at its jet break. CPU path, as
+    /// above.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn test_sbpl_fit_recovers_a_broken_power_law_decline() {
+        let (t0, alpha1, alpha2, beta, logd, loga, tb) =
+            (2_460_000.0, -0.5, -1.5, -0.7, -1.0, 1.8, 8.0);
+        let mut prv = Vec::new();
+        for (band, name, offset) in [(Band::G, "g", 0.1), (Band::R, "r", 0.0)] {
+            let nu_scaled = sbpl_pso::band_frequency_hz(name).unwrap() / 1e15;
+            for day in [1.5, 3.0, 5.0, 8.0, 11.0, 16.0] {
+                let t = t0 + day + offset;
+                let flux =
+                    sbpl_pso::sbpl_model(t, nu_scaled, alpha1, alpha2, beta, logd, loga, tb, t0);
+                prv.push(ztf_point(
+                    t,
+                    band.clone(),
+                    23.9 - 2.5 * flux.log10(),
+                    1.0,
+                    20.0,
+                ));
+            }
+        }
+        let lightcurve = sbpl_photometry(&prv, &[], t0 + 20.0);
+        let t0_min = sbpl_t0_min(&[ztf_limit(t0 - 0.5, 21.0)], &lightcurve);
+        assert_eq!(t0_min, Some(t0 - 0.5));
+
+        let config = sbpl_pso::PsoConfig {
+            t0_min,
+            ..sbpl_pso_config()
+        };
+        let result =
+            sbpl_pso::fit_sbpl(&to_sbpl_bands(&lightcurve), &config).expect("non-empty band map");
+        let close = |got: Option<f64>, want: f64, tol: f64| (got.unwrap() - want).abs() < tol;
+        assert!(close(result.alpha1, alpha1, 0.05), "{result:?}");
+        assert!(close(result.alpha2, alpha2, 0.1), "{result:?}");
+        let break_day = result.t0.unwrap() + result.tb.unwrap() - t0;
+        assert!((break_day - tb).abs() < 0.5, "break at {break_day} d");
+        assert!(result.reduced_chi2.unwrap() < 1e-3, "{result:?}");
     }
 }
