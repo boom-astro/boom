@@ -277,6 +277,9 @@ volume paths, and the specific env keys injected into containers) belong here.
 | `BOOM_API_RATE_LIMIT_BURST` | No | Traefik rate limit; defaults to `200`. |
 | `BOOM_API_RATE_LIMIT_PERIOD` | No | Traefik rate limit; defaults to `1s`. |
 | `BOOM_REGALADE_URL` | No | A copy of `regalade_v2.fits` for the REGALADE ingest to fetch instead of the Google Drive original. It must be the same file. |
+| `ASSISTANT_LLM_URL` | No | OpenAI-compatible base URL, ending in `/v1`, for the web app's Ask Babamul assistant. Setting it is what turns the assistant on: the workflow then adds the `assistant` compose profile. |
+| `ASSISTANT_LLM_MODEL` | No | Model the assistant requests from `ASSISTANT_LLM_URL`. |
+| `ASSISTANT_CONCURRENCY` | No | Model calls in flight at once, shared by everyone asking; defaults to `4`. |
 
 **Secrets** (`secrets.*`):
 
@@ -297,6 +300,7 @@ volume paths, and the specific env keys injected into containers) belong here.
 | `PROMETHEUS_HASHED_PASSWORD` | Yes | bcrypt hash for Prometheus basic auth (store the raw hash; do **not** `$$`-escape it as you would in a `.env`). |
 | `GRAFANA_ADMIN_PASSWORD` | Yes | Grafana admin password. |
 | `SLACK_WEBHOOK_URL` | No | Grafana alerting webhook; blank uses a placeholder (alerts still fire, POSTs 404). |
+| `ASSISTANT_LLM_API_KEY` | No | Key for `ASSISTANT_LLM_URL`. It stays on the server; the browser never sees it. |
 
 ### Production config layout
 
