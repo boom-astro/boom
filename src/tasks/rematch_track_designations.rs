@@ -1,5 +1,5 @@
 use super::context::TaskContext;
-use super::hold_tracks_to_precision::{surveys_of, take_lock};
+use super::hold_tracks_to_precision::{surveys_of, take_lock, ON_KNOWN_ORBIT_ARCSEC};
 use super::ledger::{MutationTarget, Operation};
 use super::TaskError;
 use crate::utils::discovery::{designations, load_positions, WELL_KNOWN_UNCERTAINTY};
@@ -35,6 +35,9 @@ pub struct RematchTrackDesignationsParams {
     /// this Unix time. The scheduler sets it after each refresh of MPC_orbits.
     #[serde(default)]
     pub orbits_changed_since: Option<f64>,
+    /// Names to give back to these unnamed tracks, by id, when a detection lies on the well-known orbit.
+    #[serde(default)]
+    pub names: HashMap<String, String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -186,6 +189,7 @@ async fn match_epoch(
     db: &Database,
     ids: &[String],
     catalog: &[OrbitEntry],
+    names: &HashMap<String, String>,
     dry_run: bool,
     pass: &mut Pass,
 ) -> Result<Vec<(StoredTrack, Option<String>)>, TaskError> {
@@ -197,7 +201,12 @@ async fn match_epoch(
         .iter()
         .zip(&matched)
         .filter(|(_, now)| now.is_none())
-        .filter_map(|(track, _)| track.designation.as_deref())
+        .filter_map(|(track, _)| {
+            track
+                .designation
+                .as_deref()
+                .or_else(|| names.get(&track.id).map(String::as_str))
+        })
         .collect();
     let well_known: HashMap<&str, &OrbitalElements> = catalog
         .iter()
@@ -210,22 +219,35 @@ async fn match_epoch(
     let mut changes = Vec::new();
     for ((track, now), group) in checked.iter().zip(matched).zip(&groups) {
         let stored = track.designation.as_deref();
-        let ruled_out = now.is_none()
-            && stored
-                .and_then(|d| well_known.get(d))
-                .and_then(|elements| {
-                    let members: Vec<&Detection> = group
-                        .iter()
-                        .filter_map(|id| by_id.get(id).copied())
-                        .collect();
-                    let separations: Vec<f64> =
-                        nbody_separations(&members, elements, &identify.site)?
-                            .into_iter()
-                            .flatten()
-                            .collect();
-                    median(&separations)
-                })
+        let given = stored
+            .is_none()
+            .then(|| names.get(&track.id).map(String::as_str))
+            .flatten();
+        let separations: Option<Vec<f64>> = stored
+            .or(given)
+            .filter(|_| now.is_none())
+            .and_then(|d| well_known.get(d))
+            .and_then(|elements| {
+                let members: Vec<&Detection> = group
+                    .iter()
+                    .filter_map(|id| by_id.get(id).copied())
+                    .collect();
+                Some(
+                    nbody_separations(&members, elements, &identify.site)?
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                )
+            });
+        let on_orbit = separations
+            .as_deref()
+            .is_some_and(|separations| separations.iter().any(|&s| s <= ON_KNOWN_ORBIT_ARCSEC));
+        let ruled_out = !on_orbit
+            && separations
+                .as_deref()
+                .and_then(median)
                 .is_some_and(|offset| offset > rule.max_offset_arcsec);
+        let now = now.or_else(|| given.filter(|_| on_orbit).map(str::to_string));
         let Some(to) = new_designation(stored, now.as_deref(), ruled_out) else {
             pass.counts(&track.member_keys()).unchanged += 1;
             continue;
@@ -328,6 +350,9 @@ pub async fn run(
     let mut filter = doc! {};
     if let Some(ids) = &params.track_ids {
         filter.insert("_id", doc! { "$in": ids });
+    } else if !params.names.is_empty() {
+        let ids: Vec<&str> = params.names.keys().map(String::as_str).collect();
+        filter.insert("_id", doc! { "$in": ids });
     }
     if params.orbits_changed_since.is_some() {
         filter.insert("designation", Bson::Null);
@@ -405,7 +430,16 @@ pub async fn run(
             Vec::new()
         } else {
             let catalog = orbits_at(db, &base, epoch).await?;
-            match_epoch(ctx, db, &ids, &catalog, params.dry_run, &mut pass).await?
+            match_epoch(
+                ctx,
+                db,
+                &ids,
+                &catalog,
+                &params.names,
+                params.dry_run,
+                &mut pass,
+            )
+            .await?
         };
         if !params.dry_run && !changes.is_empty() {
             let lock = take_lock(ctx, db).await?;

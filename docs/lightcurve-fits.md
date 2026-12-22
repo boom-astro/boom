@@ -11,8 +11,9 @@ The fits use the light curve the Villar fit uses (the alert's ZTF detections
 and forced photometry up to its epoch, without negative-flux detections or
 LSST points). The Arnett and temperature fits keep the points from 50 days
 before to 100 days after its brightest point; the kilonova fit keeps the points
-from the object's first alert on. Alerts enriched before a fit was added lack
-its key.
+from the object's first alert on. Known asteroids and comets
+(`properties.rock`) are not fitted, and their fields are `null`. Alerts
+enriched before a fit was added lack its key.
 
 ## `arnett_fit`
 

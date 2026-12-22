@@ -29,7 +29,7 @@ pub const TASK_TYPE: &str = "hold_tracks_to_precision";
 
 const MAX_BATCH_SIZE: usize = 1_000;
 const LOCK_RETRY: Duration = Duration::from_secs(30);
-const ON_KNOWN_ORBIT_ARCSEC: f64 = 5.0;
+pub const ON_KNOWN_ORBIT_ARCSEC: f64 = 5.0;
 const MIN_BRIDGED_GAP_DAYS: f64 = 7.0;
 
 fn default_batch_size() -> usize {

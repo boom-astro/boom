@@ -509,10 +509,12 @@ pub const TASKS: &[TaskSpec] = &[
         description: "Match every stored track to the current catalog the way the linker \
                       matches a new one, and update its designation: name the tracks the \
                       catalog now matches, rename those it matches to another object, and \
-                      clear a name the offset limit on well-known orbits now rejects. A name \
-                      the catalog no longer finds at all is kept. Writes hold the tracks \
-                      lock. Run with dry_run first. The scheduler queues a run after each \
-                      refresh of MPC_orbits, for the unnamed tracks near a changed orbit.",
+                      clear a name the offset limit on well-known orbits now rejects, unless \
+                      some detection lies on that orbit. A name the catalog no longer finds \
+                      at all is kept. names gives back names to unnamed tracks, under the \
+                      same test. Writes hold the tracks lock. Run with dry_run first. \
+                      The scheduler queues a run after each refresh of MPC_orbits, for the \
+                      unnamed tracks near a changed orbit.",
         idempotent: true,
         destructive: true,
         params_schema: || schema_of::<rematch_track_designations::RematchTrackDesignationsParams>(),
