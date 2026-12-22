@@ -38,13 +38,14 @@ pub fn gp_config() -> GpConfig {
 /// The observations `rust_gp::load_csv_with` would make of these points, so a
 /// fit here reproduces one made offline from the same photometry.
 ///
-/// Of the image-quality cuts only the depth cut applies: boom's photometry does
-/// not carry `rb`, `fwhm` or `nbad`. One point is kept per exposure, the first
+/// Of the image-quality cuts only the depth cut can apply, and only when
+/// `stein_cuts` is set: boom's photometry does not carry `rb`, `fwhm` or
+/// `nbad`. One point is kept per exposure, the first
 /// given. Non-detections are kept only before the first or after the last
 /// detection, as `0 ± f_lim/5`.
 pub fn observations(points: impl IntoIterator<Item = GpPoint>, config: &GpConfig) -> Vec<Obs> {
     let min_depth = config
-        .quality_cuts
+        .stein_cuts
         .map_or(f64::NEG_INFINITY, |cuts| cuts.min_depth);
     let mut detections = Vec::new();
     let mut limits = Vec::new();
@@ -285,17 +286,17 @@ mod tests {
     }
 
     #[test]
-    fn detections_take_the_depth_cut_and_the_error_floor() {
+    fn detections_take_the_error_floor_but_no_depth_cut() {
         let config = gp_config();
         let shallow = GpPoint {
             diffmaglim: 18.5,
             ..detection(1.0, 18.0, Band::R)
         };
         let obs = observations([shallow, detection(2.0, 18.0, Band::R)], &config);
-        assert_eq!(obs.len(), 1);
-        assert_eq!(obs[0].time, 2.0);
+        assert_eq!(obs.iter().map(|o| o.time).collect::<Vec<_>>(), [1.0, 2.0]);
         // 0.05 mag reported, raised to the 0.1 mag floor.
-        assert_eq!(obs[0].flux_err, mag_to_flux(18.0, config.mag_err_floor).1);
+        let floored = mag_to_flux(18.0, config.mag_err_floor).1;
+        assert!(obs.iter().all(|o| o.flux_err == floored));
     }
 
     // A magnitude without an error is neither a detection nor a limit.
