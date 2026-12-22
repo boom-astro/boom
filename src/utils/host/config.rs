@@ -223,6 +223,7 @@ impl HostGalaxyConfig {
             use_absmag: false,
             p_unobserved: self.p_unobserved,
             require_host_over_none: self.require_host_over_none,
+            ..AssociationConfig::default()
         }
     }
 }

@@ -2,7 +2,7 @@
 
 use futures::stream::{self, StreamExt, TryStreamExt};
 use mongodb::bson::{doc, Bson, Document};
-use tracing::instrument;
+use tracing::{error, instrument};
 
 use crate::filter::{run_filter, FilterError, LoadedFilter};
 use crate::utils::o11y::logging::{log_error, WARN};
@@ -217,14 +217,26 @@ pub(crate) async fn run_filters(
     let results: Vec<(usize, Vec<Document>)> = stream::iter(alone)
         .map(|i| async move {
             let filter = filters[i];
-            run_filter(
+            let result = run_filter(
                 candids,
                 &filter.id,
                 filter.pipeline.clone(),
                 alert_collection,
             )
-            .await
-            .map(|documents| (i, documents))
+            .await;
+            match result {
+                Err(FilterError::Mongodb(error))
+                    if matches!(*error.kind, mongodb::error::ErrorKind::Command(_)) =>
+                {
+                    error!(
+                        filter_id = %filter.id,
+                        %error,
+                        "the database refused this filter's query; skipping it for this batch"
+                    );
+                    Ok((i, Vec::new()))
+                }
+                result => result.map(|documents| (i, documents)),
+            }
         })
         .buffer_unordered(CONCURRENT_FILTER_QUERIES)
         .try_collect()

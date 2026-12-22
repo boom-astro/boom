@@ -59,7 +59,6 @@ crossmatch:
     4FGL_DR4: null
     Gaia_DR3: null
     COSMOS_Web_DR1: null
-    COSMOS2020_Classic: null
   lsst:
     eRASS1_Main: null
     DESI_DR1_CIGALE: null
@@ -68,7 +67,6 @@ crossmatch:
     4FGL_DR4: null
     Gaia_DR3: null
     COSMOS_Web_DR1: null
-    COSMOS2020_Classic: null
   decam:
     eRASS1_Main: null
     DESI_DR1_CIGALE: null
@@ -77,7 +75,6 @@ crossmatch:
     4FGL_DR4: null
     Gaia_DR3: null
     COSMOS_Web_DR1: null
-    COSMOS2020_Classic: null
   winter:
     eRASS1_Main: null
     DESI_DR1_CIGALE: null
@@ -86,7 +83,6 @@ crossmatch:
     4FGL_DR4: null
     Gaia_DR3: null
     COSMOS_Web_DR1: null
-    COSMOS2020_Classic: null
   askap:
     eRASS1_Main: null
     DESI_DR1_CIGALE: null
@@ -95,7 +91,6 @@ crossmatch:
     4FGL_DR4: null
     Gaia_DR3: null
     COSMOS_Web_DR1: null
-    COSMOS2020_Classic: null
   roman:
     eRASS1_Main: null
     DESI_DR1_CIGALE: null
@@ -104,4 +99,3 @@ crossmatch:
     4FGL_DR4: null
     Gaia_DR3: null
     COSMOS_Web_DR1: null
-    COSMOS2020_Classic: null

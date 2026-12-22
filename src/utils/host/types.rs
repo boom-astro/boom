@@ -8,11 +8,30 @@ pub struct Transient {
     pub ra: f64,
     /// Declination, degrees.
     pub dec: f64,
+    /// Redshift of the transient, when known (for example from its classification).
+    #[serde(default)]
+    pub redshift: Option<f64>,
+    /// Uncertainty on `redshift`.
+    #[serde(default)]
+    pub redshift_err: Option<f64>,
 }
 
 impl Transient {
     pub fn new(ra: f64, dec: f64) -> Self {
-        Self { ra, dec }
+        Self {
+            ra,
+            dec,
+            redshift: None,
+            redshift_err: None,
+        }
+    }
+
+    /// The same transient with a known redshift, which the redshift term of the
+    /// posterior compares with each candidate's.
+    pub fn with_redshift(mut self, redshift: f64, redshift_err: Option<f64>) -> Self {
+        self.redshift = Some(redshift);
+        self.redshift_err = redshift_err;
+        self
     }
 }
 
@@ -69,4 +88,11 @@ pub struct HostCandidate {
     pub posterior: f64,
     pub posterior_offset: f64,
     pub posterior_absmag: f64,
+    /// Redshift-agreement factor: 1.0 when the term is off or either redshift is missing.
+    #[serde(default = "unit_factor")]
+    pub posterior_redshift: f64,
+}
+
+fn unit_factor() -> f64 {
+    1.0
 }
