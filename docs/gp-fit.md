@@ -14,8 +14,7 @@ The alert's own ZTF photometry up to its epoch: detections, forced photometry
 and non-detections. A matched LSST object's photometry is left out.
 
 - A detection below the reference (negative flux) is dropped.
-- A detection on an image shallower than 19 mag is dropped, and magnitude
-  errors are raised to at least 0.1 mag.
+- Magnitude errors are raised to at least 0.1 mag.
 - One point is kept per exposure, the alert photometry over the forced one.
 - Non-detections are kept only before the first and after the last detection,
   as a flux of 0 with the 5σ limit as its error.

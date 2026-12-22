@@ -88,12 +88,12 @@ pub const DERIVATIONS: &[(&str, u32)] = &[
     ("detection_history", 2),
     ("variability", 1),
     // hosted, best_host. Also bump when the DLR scoring parameters change: hosts are rewritten in place.
-    ("host_association", 12),
+    ("host_association", 13),
     // applecider_fusion, applecider_outputs and fusion_embedding.
     ("applecider_postprocess", 2),
     // arnett_fit and thermal_fit.
     ("lightcurve_fits", 3),
-    ("gp_fit", 2),
+    ("gp_fit", 3),
 ];
 
 /// Only GPU builds compute `villar_fit` and `sbpl_fit`; bump one when its PSO fit or `PsoConfig` changes.
