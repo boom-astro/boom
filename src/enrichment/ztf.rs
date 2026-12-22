@@ -19,7 +19,7 @@ use crate::utils::db::mongify;
 use crate::utils::enums::{ProgramId, Survey};
 use crate::utils::gp_fit::{self, GpPoint};
 use crate::utils::host::{HostGalaxyAssociation, HostSummary};
-use crate::utils::lightcurve_fits;
+use crate::utils::lightcurve_fits::{self, FitInput};
 use crate::utils::lightcurves::{
     analyze_photometry, is_stationary, prepare_photometry, signed_snr, summarise_detections,
     ActivityMetrics, AllBandsProperties, Band, DetectionHistory, EpisodeHistory, Morphology,
@@ -292,6 +292,23 @@ pub fn ztf_nondetections<'a>(
                 .filter(|p| p.magpsf.is_none() && p.flux.is_some()),
         )
         .map(|p| (p.jd, p.diffmaglim as f32, Survey::Ztf, &p.band))
+}
+
+/// What the CPU light-curve fits take from an alert, given its positive detections.
+pub fn ztf_fit_input(alert: &ZtfAlertForEnrichment, detections: Vec<PhotometryMag>) -> FitInput {
+    let epoch = alert.candidate.candidate.jd;
+    FitInput {
+        epoch,
+        detections,
+        first_alert: ztf_detections(&alert.prv_candidates)
+            .map(|(jd, ..)| jd)
+            .filter(|jd| *jd <= epoch)
+            .min_by(f64::total_cmp),
+        limits: ztf_nondetections(&alert.prv_nondetections, &alert.fp_hists)
+            .filter(|(jd, ..)| *jd <= epoch)
+            .map(|(jd, limit, ..)| (jd, limit))
+            .collect(),
+    }
 }
 
 pub fn create_ztf_alert_pipeline(include_classifications: bool) -> Vec<Document> {
@@ -1302,7 +1319,7 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         let gp_config = gp_fit::gp_config();
         // One per work item, in the same order.
         let mut gp_inputs: Vec<(i64, Vec<rust_gp::Obs>)> = Vec::with_capacity(alerts.len());
-        let mut fit_inputs: Vec<Vec<PhotometryMag>> = Vec::with_capacity(alerts.len());
+        let mut fit_inputs: Vec<FitInput> = Vec::with_capacity(alerts.len());
         #[cfg(feature = "gpu")]
         let mut villar_inputs: Vec<(i64, Vec<PhotometryMag>)> = Vec::new();
         // (candid, light curve, t0_min)
@@ -1346,7 +1363,7 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
                 let t0_min = sbpl_t0_min(&alert.prv_nondetections, &lightcurve);
                 sbpl_inputs.push((candid, lightcurve, t0_min));
             }
-            fit_inputs.push(fit_lightcurve);
+            fit_inputs.push(ztf_fit_input(&alert, fit_lightcurve));
 
             let observations = if fit {
                 gp_observations(&alert, &gp_config)
@@ -1432,6 +1449,7 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
             if let Some(Some(fit)) = fits.next() {
                 set_doc.insert("arnett_fit", mongify(&fit.arnett));
                 set_doc.insert("thermal_fit", mongify(&fit.thermal));
+                set_doc.insert("kilonova_fit", fit.kilonova.as_ref().map(mongify));
             }
 
             updates.push(WriteModel::UpdateOne(

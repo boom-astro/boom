@@ -91,8 +91,8 @@ pub const DERIVATIONS: &[(&str, u32)] = &[
     ("host_association", 13),
     // applecider_fusion, applecider_outputs and fusion_embedding.
     ("applecider_postprocess", 2),
-    // arnett_fit and thermal_fit.
-    ("lightcurve_fits", 3),
+    // arnett_fit, thermal_fit and kilonova_fit.
+    ("lightcurve_fits", 4),
     ("gp_fit", 3),
 ];
 
