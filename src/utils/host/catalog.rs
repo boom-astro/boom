@@ -321,12 +321,18 @@ pub(super) fn merge_duplicate_listings(
     config: &HostGalaxyConfig,
 ) -> Vec<GalaxyCandidate> {
     let mut largest_first: Vec<usize> = (0..galaxies.len()).collect();
-    // Listings of exactly the same size are ordered by position, so which one is kept
-    // does not depend on the order the catalogs returned them in.
+    // Among listings of exactly the same size, one with a spectroscopic redshift goes
+    // first and then they are ordered by position, so which one is kept does not
+    // depend on the order the catalogs returned them in.
     largest_first.sort_by(|&i, &j| {
         let (a, b) = (&galaxies[i], &galaxies[j]);
         b.a_arcsec
             .total_cmp(&a.a_arcsec)
+            .then_with(|| {
+                spectroscopic_redshift(b)
+                    .is_some()
+                    .cmp(&spectroscopic_redshift(a).is_some())
+            })
             .then_with(|| a.ra.total_cmp(&b.ra))
             .then_with(|| a.dec.total_cmp(&b.dec))
     });
@@ -1568,10 +1574,9 @@ mod duplicate_tests {
     #[test]
     fn aliases_of_one_ned_galaxy_become_one_candidate_with_the_spectroscopic_redshift() {
         // The alias is beyond spectrum_match_arcsec, so only the merge can carry its redshift.
-        let galaxies = collect_ned(vec![
-            ned("UGC 05867", 0.0, Some((0.0401, "PHOT"))),
-            ned("SDSS J104504.40+000617.2", 3.0, Some((0.0393, "SPEC"))),
-        ]);
+        let mut alias = ned("SDSS J104504.40+000617.2", 3.0, Some((0.0393, "SPEC")));
+        alias.insert("Diam", 100.0_f64);
+        let galaxies = collect_ned(vec![ned("UGC 05867", 0.0, Some((0.0401, "PHOT"))), alias]);
         assert_eq!(names(&galaxies), ["UGC 05867"]);
         let host = &galaxies[0];
         assert_eq!(host.redshift, Some(0.0393));
@@ -1613,6 +1618,25 @@ mod duplicate_tests {
         let backward = collect_ned(vec![ned("B", 3.0, None), ned("A", 0.0, None)]);
         assert_eq!(names(&forward).len(), 1);
         assert_eq!(names(&forward), names(&backward));
+    }
+
+    #[test]
+    fn among_equal_sizes_the_listing_with_a_spectroscopic_redshift_is_kept() {
+        // "photometric" is first by position, so only its redshift type ranks it second.
+        let rows = || {
+            [
+                ned("photometric", 0.0, Some((0.0401, "PHOT"))),
+                ned("spectroscopic", 3.0, Some((0.0393, "SPEC"))),
+            ]
+        };
+        let [phot, spec] = rows();
+        let forward = collect_ned(vec![phot, spec]);
+        let [phot, spec] = rows();
+        let backward = collect_ned(vec![spec, phot]);
+        for galaxies in [forward, backward] {
+            assert_eq!(names(&galaxies), ["spectroscopic"]);
+            assert_eq!(galaxies[0].redshift, Some(0.0393));
+        }
     }
 
     #[test]
