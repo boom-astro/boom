@@ -473,7 +473,8 @@ linker:
   lsst_min_reliability: 0.5
   surveys: [ztf, lsst, decam, winter] # linked together, any of ztf, lsst, decam, winter
   itf: true # also link the MPC's Isolated Tracklet File, from mpc_obs_sbn
-  css: false # also link the tracklets CSS never reported, from its PDS archive
+  css: true # also link the tracklets CSS never reported, from its PDS archive
+  css_server: null # user@host:port of CSS's own server, which has a night weeks before the archive
   link: true # link tracklets across nights
   thor: true # recover objects seen once a night
   # Store known objects under their MPC designation, as recoveries rather

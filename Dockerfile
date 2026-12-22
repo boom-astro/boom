@@ -103,7 +103,8 @@ ARG SCALA_VERSION=2.13
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-    ca-certificates curl bash libsasl2-2 default-jre-headless libcfitsio10t64 && \
+    ca-certificates curl bash libsasl2-2 default-jre-headless libcfitsio10t64 \
+    openssh-client rsync && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # boompy fetches archival catalogs -- see boompy/README.md. uv manages both the
