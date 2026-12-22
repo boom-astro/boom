@@ -477,6 +477,17 @@ fn outburst_for(
     Outburst::from_history(&history, test, candidate.jd, curve)
 }
 
+fn is_rock(candidate: &Candidate, orbits: &HashMap<String, OrbitalElements>) -> bool {
+    // IPAC predicts no magnitude for comets.
+    let known_comet = candidate
+        .ssnamenr
+        .as_deref()
+        .is_some_and(|name| orbits.contains_key(name) && is_comet_designation(name));
+    (0.0..12.0).contains(&candidate.ssdistnr.unwrap_or(f32::INFINITY))
+        && (candidate.ssmagnr.unwrap_or(f32::INFINITY) >= 0.0 || known_comet)
+        && !is_interloper(candidate)
+}
+
 fn is_interloper(candidate: &Candidate) -> bool {
     candidate.ssdistnr.is_some_and(|separation| {
         is_static_interloper(
@@ -1048,7 +1059,6 @@ fn sbpl_pso_config() -> sbpl_pso::PsoConfig {
     sbpl_pso::PsoConfig {
         // Afterglow closure relations put the pre-break decline at -0.75 to -2
         // for electron index p = 2-3, and shallower with energy injection.
-        // alpha1_min: 0.0,
         alpha1_min: -3.0,
         alpha1_max: 10.0,
         alpha2_min: -10.0,
@@ -1057,9 +1067,6 @@ fn sbpl_pso_config() -> sbpl_pso::PsoConfig {
         // alerts of AT 2026fgk from +10 d, 63-83% of seeds reached the best fit
         // at 10 restarts (one alert 10%); 20 reached 83-100% but took 5.7x the
         // GPU time of the 3-restart peak fit on a 750-alert batch.
-        // n_restarts: 20,
-        // n_restarts: 10,
-        // n_restarts: 20,
         n_restarts: 10,
         ..Default::default()
     }
@@ -1731,20 +1738,28 @@ impl EnrichmentWorker for ZtfSubsetWorker {
             return Ok(vec![]);
         }
 
+        let orbits = ZtfEnrichmentWorker::fetch_orbits(&self.mpc_orbits, &alerts).await;
+
         let gp_task = self.gp_fit.then(|| {
             let gp_config = gp_fit::gp_config();
             let inputs: Vec<(i64, Vec<rust_gp::Obs>)> = alerts
                 .iter()
-                .map(|alert| (alert.candid, gp_observations(alert, &gp_config)))
+                .map(|alert| {
+                    let observations = if is_rock(&alert.candidate.candidate, &orbits) {
+                        Vec::new()
+                    } else {
+                        gp_observations(alert, &gp_config)
+                    };
+                    (alert.candid, observations)
+                })
                 .collect();
             tokio::task::spawn_blocking(move || gp_fit::fit_many(&inputs, &gp_config))
         });
 
-        let (orbits, sso_history, baselines) = if self.properties.is_empty() {
+        let (sso_history, baselines) = if self.properties.is_empty() {
             Default::default()
         } else {
             tokio::join!(
-                ZtfEnrichmentWorker::fetch_orbits(&self.mpc_orbits, &alerts),
                 ZtfEnrichmentWorker::fetch_sso_history(&self.alert_collection, &alerts),
                 ZtfEnrichmentWorker::fetch_baselines(&self.sso_baselines, &alerts),
             )
@@ -2023,8 +2038,6 @@ impl ZtfEnrichmentWorker {
     > {
         let candidate = &alert.candidate.candidate;
         let programid = candidate.programid;
-        let ssdistnr = candidate.ssdistnr.unwrap_or(f32::INFINITY);
-        let ssmagnr = candidate.ssmagnr.unwrap_or(f32::INFINITY);
 
         let activity = ActivityMetrics::from_magnitudes(Some(candidate.magpsf), candidate.magap);
 
@@ -2033,16 +2046,6 @@ impl ZtfEnrichmentWorker {
             .ssnamenr
             .as_deref()
             .and_then(|name| orbits.get(name));
-
-        // IPAC predicts no magnitude for comets.
-        let known_comet = elements.is_some()
-            && candidate
-                .ssnamenr
-                .as_deref()
-                .is_some_and(is_comet_designation);
-        let is_rock = (0.0..12.0).contains(&ssdistnr)
-            && (ssmagnr >= 0.0 || known_comet)
-            && !is_interloper(candidate);
 
         let sso = ZtfSsoAssociation::from_ipac(
             candidate.ssnamenr.clone(),
@@ -2230,7 +2233,7 @@ impl ZtfEnrichmentWorker {
 
         Ok((
             ZtfAlertProperties {
-                rock: is_rock,
+                rock: is_rock(candidate, orbits),
                 star: is_star,
                 near_brightstar: is_near_brightstar,
                 hosted,
