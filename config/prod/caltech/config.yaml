@@ -1010,7 +1010,20 @@ crossmatch:
         r_half_arcsec: 1
         mag_vis: 1
     COSMOS_Web_DR1: null
-    COSMOS2020_Classic: null
+    COSMOS2020_Classic:
+      radius: 4.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        lp_zpdf: 1
+        lp_zpdf_l68: 1
+        lp_zpdf_u68: 1
+        lp_mass_med: 1
+        lp_sfr_med: 1
+        hsc_i_mag_auto: 1
+        r_half_arcsec: 1
     NED_ObjectDir:
       radius: 3.0
       use_distance: false
@@ -1510,7 +1523,20 @@ crossmatch:
         r_half_arcsec: 1
         mag_vis: 1
     COSMOS_Web_DR1: null
-    COSMOS2020_Classic: null
+    COSMOS2020_Classic:
+      radius: 4.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        lp_zpdf: 1
+        lp_zpdf_l68: 1
+        lp_zpdf_u68: 1
+        lp_mass_med: 1
+        lp_sfr_med: 1
+        hsc_i_mag_auto: 1
+        r_half_arcsec: 1
     NED_ObjectDir:
       radius: 3.0
       use_distance: false
@@ -1907,7 +1933,20 @@ crossmatch:
         r_half_arcsec: 1
         mag_vis: 1
     COSMOS_Web_DR1: null
-    COSMOS2020_Classic: null
+    COSMOS2020_Classic:
+      radius: 4.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        lp_zpdf: 1
+        lp_zpdf_l68: 1
+        lp_zpdf_u68: 1
+        lp_mass_med: 1
+        lp_sfr_med: 1
+        hsc_i_mag_auto: 1
+        r_half_arcsec: 1
     NED_ObjectDir:
       radius: 3.0
       use_distance: false
@@ -2297,7 +2336,20 @@ crossmatch:
         r_half_arcsec: 1
         mag_vis: 1
     COSMOS_Web_DR1: null
-    COSMOS2020_Classic: null
+    COSMOS2020_Classic:
+      radius: 4.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        lp_zpdf: 1
+        lp_zpdf_l68: 1
+        lp_zpdf_u68: 1
+        lp_mass_med: 1
+        lp_sfr_med: 1
+        hsc_i_mag_auto: 1
+        r_half_arcsec: 1
     NED_ObjectDir:
       radius: 3.0
       use_distance: false
@@ -2684,7 +2736,20 @@ crossmatch:
         r_half_arcsec: 1
         mag_vis: 1
     COSMOS_Web_DR1: null
-    COSMOS2020_Classic: null
+    COSMOS2020_Classic:
+      radius: 4.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        lp_zpdf: 1
+        lp_zpdf_l68: 1
+        lp_zpdf_u68: 1
+        lp_mass_med: 1
+        lp_sfr_med: 1
+        hsc_i_mag_auto: 1
+        r_half_arcsec: 1
     NED_ObjectDir:
       radius: 3.0
       use_distance: false
@@ -3095,7 +3160,20 @@ crossmatch:
         r_half_arcsec: 1
         mag_vis: 1
     COSMOS_Web_DR1: null
-    COSMOS2020_Classic: null
+    COSMOS2020_Classic:
+      radius: 4.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        lp_zpdf: 1
+        lp_zpdf_l68: 1
+        lp_zpdf_u68: 1
+        lp_mass_med: 1
+        lp_sfr_med: 1
+        hsc_i_mag_auto: 1
+        r_half_arcsec: 1
     NED_ObjectDir:
       radius: 3.0
       use_distance: false
