@@ -93,7 +93,7 @@ pub const DERIVATIONS: &[(&str, u32)] = &[
     ("applecider_postprocess", 2),
     // arnett_fit and thermal_fit.
     ("lightcurve_fits", 2),
-    ("gp_fit", 1),
+    ("gp_fit", 2),
 ];
 
 /// Only GPU builds compute `villar_fit` and `sbpl_fit`; bump one when its PSO fit or `PsoConfig` changes.
