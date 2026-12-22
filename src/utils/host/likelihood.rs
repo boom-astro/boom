@@ -10,15 +10,9 @@ pub const OFFSET_ALPHA: f64 = 0.25;
 /// Default scale of the offset likelihood, in units of the directional light radius.
 pub const OFFSET_SCALE: f64 = 1.0;
 
-/// Gamma(a = 0.75) density of the fractional offset: x^(-0.25) exp(-x) / Γ(0.75).
-pub fn offset_likelihood(fractional_offset: f64) -> f64 {
-    offset_likelihood_with(fractional_offset, OFFSET_ALPHA, OFFSET_SCALE)
-}
-
 /// Gamma density of the fractional offset with shape `1 - alpha` and the given
 /// scale: x^(-alpha) exp(-x / scale) / (Γ(1 - alpha) scale^(1 - alpha)).
-/// `alpha = 0.25`, `scale = 1.0` is `offset_likelihood`. `alpha` must be below 1
-/// and `scale` positive; anything else gives 0.
+/// `alpha` must be below 1 and `scale` positive; anything else gives 0.
 pub fn offset_likelihood_with(fractional_offset: f64, alpha: f64, scale: f64) -> f64 {
     let shape = 1.0 - alpha;
     if !fractional_offset.is_finite()
@@ -89,14 +83,17 @@ mod tests {
 
     #[test]
     fn test_offset_likelihood_zero() {
-        assert_close!(offset_likelihood(0.0), OFFSET_LIKELIHOOD_AT_ZERO);
+        assert_close!(
+            offset_likelihood_with(0.0, OFFSET_ALPHA, OFFSET_SCALE),
+            OFFSET_LIKELIHOOD_AT_ZERO
+        );
     }
 
     #[test]
     fn test_offset_likelihood_decreasing() {
-        let l1 = offset_likelihood(0.1);
-        let l2 = offset_likelihood(1.0);
-        let l3 = offset_likelihood(5.0);
+        let l1 = offset_likelihood_with(0.1, OFFSET_ALPHA, OFFSET_SCALE);
+        let l2 = offset_likelihood_with(1.0, OFFSET_ALPHA, OFFSET_SCALE);
+        let l3 = offset_likelihood_with(5.0, OFFSET_ALPHA, OFFSET_SCALE);
         assert!(l1 > l2);
         assert!(l2 > l3);
     }
@@ -104,7 +101,11 @@ mod tests {
     #[test]
     fn test_offset_likelihood_at_one() {
         let expected = (-1.0_f64).exp() / GAMMA_0_75;
-        assert_close!(offset_likelihood(1.0), expected, epsilon = 1e-10);
+        assert_close!(
+            offset_likelihood_with(1.0, OFFSET_ALPHA, OFFSET_SCALE),
+            expected,
+            epsilon = 1e-10
+        );
     }
 
     #[test]
@@ -119,16 +120,6 @@ mod tests {
             0.5 * std::f64::consts::PI.sqrt(),
             epsilon = 1e-12
         );
-    }
-
-    #[test]
-    fn test_offset_likelihood_with_defaults_is_the_default() {
-        for x in [0.0, 0.01, 0.3, 1.0, 4.0, 9.9] {
-            assert_eq!(
-                offset_likelihood_with(x, OFFSET_ALPHA, OFFSET_SCALE),
-                offset_likelihood(x)
-            );
-        }
     }
 
     #[test]
@@ -169,8 +160,17 @@ mod tests {
 
     #[test]
     fn test_offset_likelihood_rejects_bad_input() {
-        assert_close!(offset_likelihood(-1.0), 0.0);
-        assert_close!(offset_likelihood(f64::NAN), 0.0);
-        assert_close!(offset_likelihood(f64::INFINITY), 0.0);
+        assert_close!(
+            offset_likelihood_with(-1.0, OFFSET_ALPHA, OFFSET_SCALE),
+            0.0
+        );
+        assert_close!(
+            offset_likelihood_with(f64::NAN, OFFSET_ALPHA, OFFSET_SCALE),
+            0.0
+        );
+        assert_close!(
+            offset_likelihood_with(f64::INFINITY, OFFSET_ALPHA, OFFSET_SCALE),
+            0.0
+        );
     }
 }
