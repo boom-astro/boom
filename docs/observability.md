@@ -171,6 +171,8 @@ Alert rules, contact points, and notification policies are provisioned from
 | `cpu-throttling` | >25% of CFS periods throttled for 15m |
 | `otel-collector-dropped-metrics` | OTel exporter is failing to send metric points |
 | `valkey-queue-backed-up` | Any worker queue >50k entries for 30m *and* flat or growing for 15m (slow drain is fine) |
+| `mpc-replication-stopped` | A Debezium connector stopped reading from the SBN database (fewer than 45 heartbeats in 30m, about 60 expected) |
+| `mpc-replication-consumer-stuck` | An `sbn-mongo*` consumer has not caught up with its Kafka topic for 1h |
 | `api-down` | The API container is stopped, or running but failing its Docker healthcheck |
 | `observability-blind` | Prometheus cannot scrape `docker-metadata-exporter`, so `api-down` cannot fire |
 
