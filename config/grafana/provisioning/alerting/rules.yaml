@@ -66,7 +66,10 @@ groups:
             model:
               refId: A
               expr: |
-                sum by (name) (changes(container_start_time_seconds{name!=""}[1h])) > 3
+                sum by (container_name) (
+                  label_replace(changes(container_start_time_seconds{id=~".*[0-9a-f]{64}.*"}[1h]), "container_full_id", "$1", "id", ".*?([0-9a-f]{64}).*")
+                    * on (container_full_id) group_left(container_name) docker_container_identity_info
+                ) > 3
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -97,7 +100,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: 'Container {{ $labels.name }} restarted >3 times in the last hour'
+          summary: 'Container {{ $labels.container_name }} restarted >3 times in the last hour'
           description: 'The container start_time has rolled over more than 3 times in the past hour, indicating crash-loop behavior.'
 
       - uid: cpu-throttling
@@ -112,8 +115,14 @@ groups:
             model:
               refId: A
               expr: |
-                sum by (name) (rate(container_cpu_cfs_throttled_seconds_total{name!=""}[5m]))
-                  / clamp_min(sum by (name) (rate(container_cpu_cfs_periods_total{name!=""}[5m])), 1)
+                sum by (container_name) (
+                  label_replace(rate(container_cpu_cfs_throttled_seconds_total{id=~".*[0-9a-f]{64}.*"}[5m]), "container_full_id", "$1", "id", ".*?([0-9a-f]{64}).*")
+                    * on (container_full_id) group_left(container_name) docker_container_identity_info
+                )
+                  / clamp_min(sum by (container_name) (
+                    label_replace(rate(container_cpu_cfs_periods_total{id=~".*[0-9a-f]{64}.*"}[5m]), "container_full_id", "$1", "id", ".*?([0-9a-f]{64}).*")
+                      * on (container_full_id) group_left(container_name) docker_container_identity_info
+                  ), 1)
                   > 0.25
               instant: true
               intervalMs: 1000
@@ -145,7 +154,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: '{{ $labels.name }} CPU-throttled >25% of CFS periods'
+          summary: '{{ $labels.container_name }} CPU-throttled >25% of CFS periods'
           description: 'The container is being throttled against its CPU quota; consider raising the cpu limit or rebalancing the workload.'
 
       - uid: otel-collector-dropped-metrics
@@ -160,7 +169,7 @@ groups:
             model:
               refId: A
               expr: |
-                sum(rate(otelcol_exporter_send_failed_metric_points_total[5m])) > 0
+                sum(rate(otelcol_exporter_send_failed_metric_points[5m])) > 0
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
