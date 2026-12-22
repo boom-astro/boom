@@ -6,18 +6,19 @@ explains what the fitted parameters mean, what units they are in, and how to use
 them — whether you are writing a BOOM filter, querying the alert database, or
 reconstructing the model curve yourself.
 
-The SBPL is the standard phenomenological model for power-law transients such
-as GRB afterglows: a rising power law that turns over smoothly into a declining
-one. BOOM fits it jointly across ZTF *g*, *r* and *i* with a GPU particle-swarm
-optimizer followed by L-BFGS refinement
-([`sbpl-pso`](https://github.com/frenbox/sbpl-pso)), constrained to a single
-peak.
+The SBPL is the standard phenomenological model for power-law transients: one
+power law in time that turns over smoothly into another at a break. BOOM fits
+it jointly across ZTF *g*, *r* and *i* with a GPU particle-swarm optimizer
+followed by L-BFGS refinement ([`sbpl-pso`](https://github.com/frenbox/sbpl-pso)).
+The fit always declines after the break; before it, the light curve can rise to
+a single peak, as a supernova's does, or already decline, as a GRB afterglow's
+does before its jet break. See [Shapes](#shapes).
 
 ## Quick reference
 
 | Field | Meaning | Unit |
 | --- | --- | --- |
-| `sbpl_fit.alpha1` | Power-law index before the break (rise) | dimensionless, ≥ 0 |
+| `sbpl_fit.alpha1` | Power-law index before the break: > 0 rising, < 0 declining | dimensionless |
 | `sbpl_fit.alpha2` | Power-law index after the break (decline) | dimensionless, ≤ 0 |
 | `sbpl_fit.beta` | Spectral index, F<sub>ν</sub> ∝ ν<sup>β</sup> | dimensionless |
 | `sbpl_fit.logd` | log₁₀ of the break smoothness `D` | dimensionless |
@@ -52,9 +53,14 @@ F(t, ν) = 10**loga * (ν / 1e15 Hz)**beta * tau**alpha1
 F(t, ν) = 0                                                          for t <= t0
 ```
 
-Well before the break (`tau ≪ 1`) the flux rises as `tau**alpha1`; well after it
-(`tau ≫ 1`) it declines as `tau**alpha2`. `D` sets how gradual the turnover is:
-small `D` is a sharp corner, `D` near 1 a broad, rounded peak.
+Well before the break (`tau ≪ 1`) the flux goes as `tau**alpha1`; well after it
+(`tau ≫ 1`) as `tau**alpha2`. `D` sets how gradual the turnover is: small `D`
+is a sharp corner, `D` near 1 a transition spread over a decade or more in time.
+
+Evaluate the bracket in log space, as
+[Reconstructing the model curve](#reconstructing-the-model-curve) does: for a
+sharp break `tau**(1/D)` overflows soon after the break (from `tau ≈ 2` at
+`logd = −3`), though the flux itself is finite.
 
 The time dependence is the same in every band and the spectrum is a single
 power law, so **the model is achromatic**: the color is fixed by `beta` for the
@@ -79,33 +85,47 @@ Each band is represented by one effective wavelength, `ν = c / λ`:
 | *r* | 6231 |
 | *i* | 7625 |
 
-### Peak shape
+### Shapes
 
-BOOM constrains the fit to `alpha1 >= 0` and `alpha2 <= 0`: the light curve
-rises, peaks once, and declines. With both indices nonzero the peak falls at
+`alpha2 <= 0`, so the fit always declines after the break. Before the break,
+the sign of `alpha1` sets the shape.
+
+**Rise to a peak (`alpha1 > 0`).** The light curve rises, peaks once, and
+declines, as a supernova's does. With `alpha2 < 0` the peak falls at
 
 ```
 t_peak = t0 + tb * (alpha1 / -alpha2) ** D
 ```
 
 which is not in general `t0 + tb`. `alpha2 = 0` means no decline has been seen
-yet, and `alpha1 = 0` means no rise has been seen, which is typical of an object
-first detected after peak.
+yet.
+
+**Broken decline (`alpha1 < 0`).** The flux declines throughout, and the break
+is where the slope changes. For a GRB afterglow it is the jet break, after which
+the decline steepens (`alpha2 < alpha1`). Afterglow closure relations put the
+pre-break index at −0.75 to −2 for an electron index `p` of 2–3, and shallower
+with energy injection, so `alpha1` is searched down to −3; after a jet break
+the index is about `−p`. An object first detected after its peak, such as a
+supernova on its decline, can also come out with `alpha1 < 0`.
+
+`alpha1` near 0 means a flat light curve before the break.
 
 ## Parameters in detail
 
 ### `alpha1`, `alpha2` — temporal indices
 
-Logarithmic slopes of the rise and the decline, in `F ∝ (t - t0)**alpha`,
-bounded to `0 ≤ alpha1 ≤ 10` and `-10 ≤ alpha2 ≤ 0`. Because they are measured
-from `t0` rather than from peak, compare them only between fits whose `t0` is
-constrained.
+Logarithmic slopes before and after the break, in `F ∝ (t - t0)**alpha`,
+bounded to `-3 ≤ alpha1 ≤ 10` and `-10 ≤ alpha2 ≤ 0`. Because they are measured
+from `t0` rather than from the peak or the break, compare them only between fits
+whose `t0` is constrained.
 
 `alpha1` is the least constrained parameter. It is measured from `t0`, and
-unless the rise is well sampled nothing in the data pins `t0` down, so a steeper
-rise from a later onset fits as well as a gentle one from an earlier onset.
-**`alpha1` sitting at its bound of 10 is common**, and means "the rise is not
-constrained", not "the rise is steep".
+unless the early light curve is well sampled nothing in the data pins `t0`
+down, so a steeper index from a later onset fits as well as a shallower one from
+an earlier onset. **`alpha1` sitting at its bound of 10 is common**, and means
+"the rise is not constrained", not "the rise is steep". Likewise `alpha2` at −10
+on a broken decline usually means the break is at or after the last point, so
+nothing measures the slope after it.
 
 ### `beta` — spectral index
 
@@ -137,18 +157,19 @@ F_band(t0 + tb) = 10**loga * (ν_band / 1e15 Hz)**beta
 ### `tb` — break timescale (days)
 
 The scale of `tau`, measured from `t0`, **not** an epoch. Add it to `t0` to get
-the break epoch, and see [Peak shape](#peak-shape) for how the break relates to
-the peak.
+the break epoch, and see [Shapes](#shapes) for how the break relates to the
+peak.
 
 ### `t0` — onset (JD)
 
 The time before which the model flux is zero. **Unlike `villar_fit.t_0`, this is
 an absolute JD, not a phase.** It is bounded to lie at or before the first point
-the fit saw, and no more than two light-curve spans before it.
+the fit saw, no more than two light-curve spans before it, and after the last
+deep enough non-detection (see [Parameter bounds](#parameter-bounds)).
 
 ### `*_err` — restart spread
 
-The standard deviation of each parameter across the optimizer's three
+The standard deviation of each parameter across the optimizer's ten
 independent restarts. It measures whether the optimizer lands in the same place
 each time, **not** a statistical uncertainty: zero means every restart agreed,
 and a large spread in `t0`, `tb` or `alpha1` is the degeneracy described above.
@@ -169,15 +190,20 @@ the fit ran.
 
 | Parameter | Range |
 | --- | --- |
-| `alpha1` | 0 – 10 |
+| `alpha1` | −3 – 10 |
 | `alpha2` | −10 – 0 |
 | `beta` | −5 – 5 |
 | `logd` | −3 – 0 |
 | `tb` (days) | `max(0.01·span, 0.01)` – `min(max(10·span, 500), 10000)` |
-| `t0` (JD) | `t_first − 2·span` – `t_first` |
+| `t0` (JD) | `max(t_first − 2·span, t_nd)` – `t_first` |
 
 `span` is the time between the first and last point the fit saw, and `t_first`
-the first point's JD. `loga` is searched over ±10 in peak-normalized flux and
+the first point's JD. `t_nd` is the JD of the latest alert non-detection
+(`prv_nondetections`, any band) before `t_first`. It applies only when its
+limiting magnitude is fainter than the first point's magnitude; a shallower
+limit does not rule out the source being there already, and an earlier, deeper
+non-detection is not used in its place. Without `t_nd` the lower bound is
+`t_first − 2·span`. `loga` is searched over ±10 in peak-normalized flux and
 converted to µJy afterwards. A parameter sitting on a bound means the fit wanted
 to go further and could not.
 
@@ -193,11 +219,12 @@ The fit sees the alert's own ZTF photometry only:
 3. Drops negative-difference detections. `magpsf` is the magnitude of the
    absolute flux, so without this a source fading below its reference would
    read as brightening.
-4. Keeps one point per band and epoch, preferring the alert's own measurement
-   to forced photometry of the same exposure.
+4. Keeps one point per band and epoch: of two measurements of the same
+   exposure, the one with the smaller error, and the alert's own on a tie.
 5. Converts magnitudes to µJy with zeropoint 23.9.
 6. Requires **at least 7 points across at least 2 bands**, spanning a nonzero
-   time, or the fit is skipped.
+   time of at most 30 days, forced photometry included, or the fit is skipped.
+   Optical afterglows fade below ZTF's limit within weeks.
 7. Normalizes fluxes by the brightest point for fitting; `loga` is converted
    back to physical units afterwards.
 
@@ -210,6 +237,9 @@ produced, so consumers always see one schema. This happens when:
   common case by far: most alerts are early or sparse.
 - It has no usable *g*, *r* or *i* photometry at all (`n_obs` and `n_bands` are
   then 0).
+- Its light curve spans more than 30 days (`n_obs` and `n_bands` are then 0).
+- It is a known asteroid or comet (`properties.rock`), which is not fitted
+  (`n_obs` and `n_bands` are then 0).
 - GPU batch fitting fails for the whole batch.
 
 `sbpl_fit` is written **only when BOOM runs with GPU enrichment enabled** (built
@@ -234,15 +264,30 @@ db.ZTF_alerts.find({
 })
 ```
 
-Fast decliners, with the rise actually constrained:
+Fast decliners after a peak, with the rise actually constrained:
 
 ```js
 db.ZTF_alerts.find({
   "sbpl_fit.reduced_chi2": { $lt: 3 },
   "sbpl_fit.alpha2":       { $lt: -3 },
-  "sbpl_fit.alpha1":       { $lt: 9.9 }
+  "sbpl_fit.alpha1":       { $gt: 0, $lt: 9.9 }
 })
 ```
+
+Broken power-law declines, such as afterglows: declining before the break,
+steeper after it, and `alpha2` off its bound.
+
+```js
+db.ZTF_alerts.find({
+  "sbpl_fit.reduced_chi2": { $lt: 3 },
+  "sbpl_fit.alpha1":       { $lt: 0 },
+  "sbpl_fit.alpha2":       { $gt: -9.9 },
+  $expr: { $lt: ["$sbpl_fit.alpha2", "$sbpl_fit.alpha1"] }
+})
+```
+
+Supernovae first detected after peak can match this too; see
+[Caveats](#caveats).
 
 Blue transients (`g − r < −0.2`, so `beta > 0.7`):
 
@@ -278,19 +323,21 @@ WAVELENGTH = {"g": 4770.0, "r": 6231.0, "i": 7625.0}
 
 
 def sbpl_flux(jd, sbpl_fit, band="r"):
-    """Model flux in uJy for one ZTF band at the given JDs."""
+    """Model flux in uJy for one ZTF band at the given JDs (NaN if unfitted)."""
     nu_scaled = C_ANGSTROM_PER_S / WAVELENGTH[band] / 1e15
     tau = (np.asarray(jd, float) - sbpl_fit["t0"]) / sbpl_fit["tb"]
     d = 10.0 ** sbpl_fit["logd"]
     a1, a2 = sbpl_fit["alpha1"], sbpl_fit["alpha2"]
-    with np.errstate(invalid="ignore", divide="ignore"):
-        flux = (
-            10.0 ** sbpl_fit["loga"]
-            * nu_scaled ** sbpl_fit["beta"]
-            * tau**a1
-            * (0.5 * (1.0 + tau ** (1.0 / d))) ** ((a2 - a1) * d)
-        )
-    return np.where(tau > 0, flux, 0.0)
+    ln_tau = np.log(np.where(tau > 0, tau, 1.0))
+    with np.errstate(invalid="ignore"):  # an unfitted alert's NaN fields
+        ln_bracket = np.logaddexp(0.0, ln_tau / d) - np.log(2.0)
+    ln_flux = (
+        sbpl_fit["loga"] * np.log(10.0)
+        + sbpl_fit["beta"] * np.log(nu_scaled)
+        + a1 * ln_tau
+        + (a2 - a1) * d * ln_bracket
+    )
+    return np.where(tau <= 0, 0.0, np.exp(ln_flux))
 
 
 def peak_jd(sbpl_fit):
@@ -313,22 +360,32 @@ flux to magnitudes with `23.9 - 2.5 * log10(F)`.
 | Break epoch (JD) | `t0 + tb` | Where `loga` is defined |
 | Color | `-0.29 * beta` | *g − r*, constant in this model |
 | Break flux in a band | `10**loga * (ν_band / 1e15)**beta` | µJy |
-| Rise constrained? | `alpha1 < 10` and small `t0_err` | See [`alpha1`](#alpha1-alpha2-temporal-indices) |
+| Rise constrained? | `0 < alpha1 < 10` and small `t0_err` | See [`alpha1`](#alpha1-alpha2-temporal-indices) |
 
 ## Caveats
 
 Worth knowing before you build science on these numbers.
 
-**The rise is often unconstrained.** Without data on the early rise, `t0`,
-`tb` and `alpha1` trade off against each other; `alpha1` at 10 and a large
-`t0_err` are the symptoms. The decline (`alpha2`) and the color (`beta`) are
-much better determined.
+**The early light curve is often unconstrained.** Without data near the onset,
+`t0`, `tb` and `alpha1` trade off against each other; `alpha1` at 10 and a
+large `t0_err` are the symptoms. A deep non-detection keeps `t0` after it, which
+narrows the trade-off without removing it. The decline (`alpha2`) and the color
+(`beta`) are much better determined.
 
-**A fit is not guaranteed to be the best one.** The optimizer runs three
-restarts of 30 particles for 200 iterations each. In tests on synthetic
-ZTF-like peaked light curves, about one fit in six ended with a chi-squared
-noticeably worse than a far longer search found. Compare `reduced_chi2` across
-fits rather than trusting any single one absolutely.
+**A fit is not guaranteed to be the best one.** The optimizer runs ten
+restarts of 30 particles for 200 iterations each; rising and declining shapes
+before the break are separate minima, and a restart can settle in the wrong
+one. Compare `reduced_chi2` across fits rather than trusting any single one
+absolutely.
+
+**The broken-decline shape has been checked on one real afterglow.** On
+replayed alerts of AT 2026fgk (GRB 260310A) from +12 d after the trigger, the
+best fit gives `alpha1 = −0.51`, `alpha2` of −1.22 to −1.55 and a break 8.2–8.7
+d after the trigger; Hinds et al. (2026, arXiv:2606.05146) measure −0.52,
+−1.45 and 7.7 d. Some alerts still land in a worse minimum, typically with
+`alpha2` at −10 and the break after the last point. Before relying on
+`alpha1 < 0` in a filter, check it on more afterglows, and on supernovae, which
+can also come out declining before the break when first detected after peak.
 
 **Achromatic by construction.** One spectral index for the whole light curve.
 Supernovae redden as they evolve; their `beta` is an average.

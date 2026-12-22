@@ -46,6 +46,7 @@ Every key is always written, so a missing `gp_fit` means the alert was enriched
 before the fit existed. The whole document is null when the light curve was not
 fitted:
 
+- a known asteroid or comet (`properties.rock`), which is not fitted;
 - fewer than 5 detections;
 - detections spanning 500 days or more, which are persistent variables rather
   than transients;

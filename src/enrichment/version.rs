@@ -92,13 +92,13 @@ pub const DERIVATIONS: &[(&str, u32)] = &[
     // applecider_fusion, applecider_outputs and fusion_embedding.
     ("applecider_postprocess", 2),
     // arnett_fit and thermal_fit.
-    ("lightcurve_fits", 2),
-    ("gp_fit", 2),
+    ("lightcurve_fits", 3),
+    ("gp_fit", 3),
 ];
 
 /// Only GPU builds compute `villar_fit` and `sbpl_fit`; bump one when its PSO fit or `PsoConfig` changes.
 #[cfg(feature = "gpu")]
-pub const GPU_DERIVATIONS: &[(&str, u32)] = &[("villar_fit", 2), ("sbpl_fit", 1)];
+pub const GPU_DERIVATIONS: &[(&str, u32)] = &[("villar_fit", 3), ("sbpl_fit", 2)];
 #[cfg(not(feature = "gpu"))]
 pub const GPU_DERIVATIONS: &[(&str, u32)] = &[];
 

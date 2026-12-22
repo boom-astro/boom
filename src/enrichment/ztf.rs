@@ -477,6 +477,17 @@ fn outburst_for(
     Outburst::from_history(&history, test, candidate.jd, curve)
 }
 
+fn is_rock(candidate: &Candidate, orbits: &HashMap<String, OrbitalElements>) -> bool {
+    // IPAC predicts no magnitude for comets.
+    let known_comet = candidate
+        .ssnamenr
+        .as_deref()
+        .is_some_and(|name| orbits.contains_key(name) && is_comet_designation(name));
+    (0.0..12.0).contains(&candidate.ssdistnr.unwrap_or(f32::INFINITY))
+        && (candidate.ssmagnr.unwrap_or(f32::INFINITY) >= 0.0 || known_comet)
+        && !is_interloper(candidate)
+}
+
 fn is_interloper(candidate: &Candidate) -> bool {
     candidate.ssdistnr.is_some_and(|separation| {
         is_static_interloper(
@@ -986,10 +997,37 @@ fn sbpl_photometry(
                 .filter_map(|p| p.to_photometry_mag(Some(3.0))),
         )
         .collect();
-    // The sort is stable, so alert photometry stays ahead of forced photometry
-    // of the same epoch and is the copy deduplication keeps.
+    // Of two copies of one exposure, deduplication keeps the smaller-error one;
+    // the sort is stable, so the alert's own wins a tie.
     prepare_photometry(&mut lightcurve);
     lightcurve
+}
+
+/// The SBPL fit's earliest onset: the JD of the latest alert non-detection
+/// before the light curve's first point, if its limit is fainter than that
+/// point. A shallower limit does not rule out the source being there already.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+fn sbpl_t0_min(prv_nondetections: &[ZtfPhotometry], lightcurve: &[PhotometryMag]) -> Option<f64> {
+    let first = lightcurve.first()?;
+    prv_nondetections
+        .iter()
+        .filter(|p| p.jd < first.time)
+        .max_by(|a, b| a.jd.total_cmp(&b.jd))
+        .filter(|p| p.diffmaglim > first.mag as f64)
+        .map(|p| p.jd)
+}
+
+/// Longest light curve the SBPL fit takes, days. ZTF loses optical afterglows
+/// within a few weeks, so a longer history belongs to another kind of source.
+const SBPL_MAX_SPAN_DAYS: f64 = 30.0;
+
+/// Whether a light curve sorted by time is short enough for the SBPL fit.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+fn sbpl_within_span(lightcurve: &[PhotometryMag]) -> bool {
+    match (lightcurve.first(), lightcurve.last()) {
+        (Some(first), Some(last)) => last.time - first.time <= SBPL_MAX_SPAN_DAYS,
+        _ => true,
+    }
 }
 
 /// Group photometry into sbpl-pso's per-band flux map (µJy, zeropoint 23.9),
@@ -1013,14 +1051,23 @@ fn to_sbpl_bands(lightcurve: &[PhotometryMag]) -> HashMap<String, sbpl_pso::Band
     bands
 }
 
-/// Peak-shaped SBPL fits: rising before the break (`alpha1 >= 0`) and declining
-/// after it (`alpha2 <= 0`), which puts the break at the light-curve peak. The
-/// other bounds and the search effort are sbpl-pso's defaults.
+/// SBPL fits that decline after the break (`alpha2 <= 0`) and, before it,
+/// either rise to a peak (`alpha1 > 0`) or already decline (`alpha1 < 0`), as a
+/// GRB afterglow does before its jet break.
 #[cfg(feature = "gpu")]
 fn sbpl_pso_config() -> sbpl_pso::PsoConfig {
     sbpl_pso::PsoConfig {
-        alpha1_min: 0.0,
+        // Afterglow closure relations put the pre-break decline at -0.75 to -2
+        // for electron index p = 2-3, and shallower with energy injection.
+        alpha1_min: -3.0,
+        alpha1_max: 10.0,
+        alpha2_min: -10.0,
         alpha2_max: 0.0,
+        // The rising and declining shapes are separate basins. On replayed
+        // alerts of AT 2026fgk from +10 d, 63-83% of seeds reached the best fit
+        // at 10 restarts (one alert 10%); 20 reached 83-100% but took 5.7x the
+        // GPU time of the 3-restart peak fit on a 750-alert batch.
+        n_restarts: 10,
         ..Default::default()
     }
 }
@@ -1258,8 +1305,9 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
         let mut fit_inputs: Vec<Vec<PhotometryMag>> = Vec::with_capacity(alerts.len());
         #[cfg(feature = "gpu")]
         let mut villar_inputs: Vec<(i64, Vec<PhotometryMag>)> = Vec::new();
+        // (candid, light curve, t0_min)
         #[cfg(feature = "gpu")]
-        let mut sbpl_inputs: Vec<(i64, Vec<PhotometryMag>)> = Vec::new();
+        let mut sbpl_inputs: Vec<(i64, Vec<PhotometryMag>, Option<f64>)> = Vec::new();
         for alert in alerts {
             let candid = alert.candid;
             let cutouts = candid_to_cutouts
@@ -1276,21 +1324,36 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
                     }
                     Err(e) => return Err(e),
                 };
+            // Known solar-system objects are passed with no photometry, so each fit
+            // still writes its unfitted fields; the fits apply their own minimum-data cuts.
+            let fit = !properties.rock;
+            let fit_lightcurve = if fit { fit_lightcurve } else { Vec::new() };
             #[cfg(feature = "gpu")]
             if self.fits.is_some() {
                 villar_inputs.push((candid, fit_lightcurve.clone()));
-                sbpl_inputs.push((
-                    candid,
+                let mut lightcurve = if fit {
                     sbpl_photometry(
                         &alert.prv_candidates,
                         &alert.fp_hists,
                         alert.candidate.candidate.jd,
-                    ),
-                ));
+                    )
+                } else {
+                    Vec::new()
+                };
+                if !sbpl_within_span(&lightcurve) {
+                    lightcurve.clear();
+                }
+                let t0_min = sbpl_t0_min(&alert.prv_nondetections, &lightcurve);
+                sbpl_inputs.push((candid, lightcurve, t0_min));
             }
             fit_inputs.push(fit_lightcurve);
 
-            gp_inputs.push((candid, gp_observations(&alert, &gp_config)));
+            let observations = if fit {
+                gp_observations(&alert, &gp_config)
+            } else {
+                Vec::new()
+            };
+            gp_inputs.push((candid, observations));
             work_items.push(AlertWork {
                 candid,
                 programid,
@@ -1549,14 +1612,20 @@ impl ZtfEnrichmentWorker {
     fn sbpl_fit_updates(
         &self,
         sbpl_ctx: &sbpl_gpu::GpuContext,
-        inputs: &[(i64, Vec<PhotometryMag>)],
+        inputs: &[(i64, Vec<PhotometryMag>, Option<f64>)],
     ) -> Vec<WriteModel> {
+        // Bounds are fixed per source in prepare_source; batch_fit reads only
+        // the effort and seed.
         let config = sbpl_pso_config();
 
         let mut sbpl_updates: Vec<WriteModel> = Vec::new();
         let mut fittable: Vec<(i64, sbpl_gpu::SourceData)> = Vec::new();
-        for (candid, lc) in inputs {
-            match sbpl_pso::prepare_source(&to_sbpl_bands(lc), &config) {
+        for (candid, lc, t0_min) in inputs {
+            let source_config = sbpl_pso::PsoConfig {
+                t0_min: *t0_min,
+                ..config.clone()
+            };
+            match sbpl_pso::prepare_source(&to_sbpl_bands(lc), &source_config) {
                 sbpl_pso::Preparation::Ready(prepared) => fittable.push((
                     *candid,
                     sbpl_gpu::SourceData {
@@ -1669,20 +1738,28 @@ impl EnrichmentWorker for ZtfSubsetWorker {
             return Ok(vec![]);
         }
 
+        let orbits = ZtfEnrichmentWorker::fetch_orbits(&self.mpc_orbits, &alerts).await;
+
         let gp_task = self.gp_fit.then(|| {
             let gp_config = gp_fit::gp_config();
             let inputs: Vec<(i64, Vec<rust_gp::Obs>)> = alerts
                 .iter()
-                .map(|alert| (alert.candid, gp_observations(alert, &gp_config)))
+                .map(|alert| {
+                    let observations = if is_rock(&alert.candidate.candidate, &orbits) {
+                        Vec::new()
+                    } else {
+                        gp_observations(alert, &gp_config)
+                    };
+                    (alert.candid, observations)
+                })
                 .collect();
             tokio::task::spawn_blocking(move || gp_fit::fit_many(&inputs, &gp_config))
         });
 
-        let (orbits, sso_history, baselines) = if self.properties.is_empty() {
+        let (sso_history, baselines) = if self.properties.is_empty() {
             Default::default()
         } else {
             tokio::join!(
-                ZtfEnrichmentWorker::fetch_orbits(&self.mpc_orbits, &alerts),
                 ZtfEnrichmentWorker::fetch_sso_history(&self.alert_collection, &alerts),
                 ZtfEnrichmentWorker::fetch_baselines(&self.sso_baselines, &alerts),
             )
@@ -1961,8 +2038,6 @@ impl ZtfEnrichmentWorker {
     > {
         let candidate = &alert.candidate.candidate;
         let programid = candidate.programid;
-        let ssdistnr = candidate.ssdistnr.unwrap_or(f32::INFINITY);
-        let ssmagnr = candidate.ssmagnr.unwrap_or(f32::INFINITY);
 
         let activity = ActivityMetrics::from_magnitudes(Some(candidate.magpsf), candidate.magap);
 
@@ -1971,16 +2046,6 @@ impl ZtfEnrichmentWorker {
             .ssnamenr
             .as_deref()
             .and_then(|name| orbits.get(name));
-
-        // IPAC predicts no magnitude for comets.
-        let known_comet = elements.is_some()
-            && candidate
-                .ssnamenr
-                .as_deref()
-                .is_some_and(is_comet_designation);
-        let is_rock = (0.0..12.0).contains(&ssdistnr)
-            && (ssmagnr >= 0.0 || known_comet)
-            && !is_interloper(candidate);
 
         let sso = ZtfSsoAssociation::from_ipac(
             candidate.ssnamenr.clone(),
@@ -2168,7 +2233,7 @@ impl ZtfEnrichmentWorker {
 
         Ok((
             ZtfAlertProperties {
-                rock: is_rock,
+                rock: is_rock(candidate, orbits),
                 star: is_star,
                 near_brightstar: is_near_brightstar,
                 hosted,
@@ -2914,7 +2979,55 @@ mod tests {
         assert_eq!(lightcurve[1].mag, 18.9, "the alert's own copy is kept");
     }
 
-    #[cfg(feature = "gpu")]
+    fn ztf_limit(jd: f64, diffmaglim: f64) -> ZtfPhotometry {
+        ZtfPhotometry {
+            magpsf: None,
+            sigmapsf: None,
+            diffmaglim,
+            flux: None,
+            snr_psf: None,
+            ..ztf_point(jd, Band::R, 0.0, 0.0, 0.0)
+        }
+    }
+
+    #[test]
+    fn test_sbpl_t0_min_is_the_last_limit_before_the_first_point() {
+        let prv = [ztf_point(10.0, Band::G, 19.0, 1.0, 20.0)];
+        let lightcurve = sbpl_photometry(&prv, &[], 20.0);
+        let limits = [
+            ztf_limit(8.0, 20.5),
+            ztf_limit(5.0, 20.5),
+            ztf_limit(12.0, 20.5),
+        ];
+        assert_eq!(sbpl_t0_min(&limits, &lightcurve), Some(8.0));
+    }
+
+    #[test]
+    fn test_sbpl_t0_min_needs_a_limit_fainter_than_the_first_point() {
+        let prv = [ztf_point(10.0, Band::G, 19.0, 1.0, 20.0)];
+        let lightcurve = sbpl_photometry(&prv, &[], 20.0);
+        let shallow_last = [ztf_limit(5.0, 21.0), ztf_limit(8.0, 18.5)];
+        assert_eq!(sbpl_t0_min(&shallow_last, &lightcurve), None);
+        assert_eq!(sbpl_t0_min(&[ztf_limit(8.0, 19.0)], &lightcurve), None);
+        assert_eq!(sbpl_t0_min(&[ztf_limit(10.0, 21.0)], &lightcurve), None);
+        assert_eq!(sbpl_t0_min(&shallow_last[..1], &[]), None);
+    }
+
+    #[test]
+    fn test_sbpl_within_span_takes_at_most_30_days() {
+        let start = 2461000.5;
+        let spanning = |days: f64| {
+            [
+                mag_point(start, Band::G, 19.0),
+                mag_point(start + days, Band::R, 19.5),
+            ]
+        };
+        assert!(sbpl_within_span(&[]));
+        assert!(sbpl_within_span(&[mag_point(start, Band::G, 19.0)]));
+        assert!(sbpl_within_span(&spanning(30.0)));
+        assert!(!sbpl_within_span(&spanning(30.1)));
+    }
+
     fn mag_point(time: f64, band: Band, mag: f32) -> PhotometryMag {
         PhotometryMag {
             time,
@@ -2962,9 +3075,19 @@ mod tests {
         assert_eq!(fitted.get_f64("sbpl_fit.alpha1").unwrap(), 1.5);
     }
 
-    /// The peak-shaped bounds reach the fit. Checked with sbpl-pso's CPU path,
-    /// which shares preparation and bounds with the GPU one. How closely the
-    /// fit converges is sbpl-pso's to test, not boom's.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn test_sbpl_config_allows_a_rise_or_a_decline_before_the_break() {
+        let config = sbpl_pso_config();
+        assert_eq!((config.alpha1_min, config.alpha1_max), (-3.0, 10.0));
+        assert_eq!((config.alpha2_min, config.alpha2_max), (-10.0, 0.0));
+        assert_eq!(config.n_restarts, 10);
+        assert_eq!(config.t0_min, None, "set per alert");
+    }
+
+    /// A peaked light curve comes out rising, then declining. Checked with
+    /// sbpl-pso's CPU path, which shares preparation and bounds with the GPU
+    /// one. How closely the fit converges is sbpl-pso's to test, not boom's.
     #[cfg(feature = "gpu")]
     #[test]
     fn test_sbpl_fit_is_peak_shaped() {
@@ -2986,12 +3109,54 @@ mod tests {
         let result = sbpl_pso::fit_sbpl(&to_sbpl_bands(&lightcurve), &sbpl_pso_config())
             .expect("non-empty band map");
         let (alpha1, alpha2) = (result.alpha1.unwrap(), result.alpha2.unwrap());
-        assert!(alpha1 >= 0.0, "rising before the break, got {alpha1}");
+        assert!(alpha1 > 0.0, "rising before the break, got {alpha1}");
         assert!(alpha2 <= 0.0, "declining after the break, got {alpha2}");
         assert!(result.reduced_chi2.is_some_and(f64::is_finite));
         assert!(
             result.t0.unwrap() <= t0 + 2.0,
             "onset at or before the first point"
         );
+    }
+
+    /// A decline that steepens at a break, from an onset just after a deep
+    /// non-detection, as a GRB afterglow's does at its jet break. CPU path, as
+    /// above.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn test_sbpl_fit_recovers_a_broken_power_law_decline() {
+        let (t0, alpha1, alpha2, beta, logd, loga, tb) =
+            (2_460_000.0, -0.5, -1.5, -0.7, -1.0, 1.8, 8.0);
+        let mut prv = Vec::new();
+        for (band, name, offset) in [(Band::G, "g", 0.1), (Band::R, "r", 0.0)] {
+            let nu_scaled = sbpl_pso::band_frequency_hz(name).unwrap() / 1e15;
+            for day in [1.5, 3.0, 5.0, 8.0, 11.0, 16.0] {
+                let t = t0 + day + offset;
+                let flux =
+                    sbpl_pso::sbpl_model(t, nu_scaled, alpha1, alpha2, beta, logd, loga, tb, t0);
+                prv.push(ztf_point(
+                    t,
+                    band.clone(),
+                    23.9 - 2.5 * flux.log10(),
+                    1.0,
+                    20.0,
+                ));
+            }
+        }
+        let lightcurve = sbpl_photometry(&prv, &[], t0 + 20.0);
+        let t0_min = sbpl_t0_min(&[ztf_limit(t0 - 0.5, 21.0)], &lightcurve);
+        assert_eq!(t0_min, Some(t0 - 0.5));
+
+        let config = sbpl_pso::PsoConfig {
+            t0_min,
+            ..sbpl_pso_config()
+        };
+        let result =
+            sbpl_pso::fit_sbpl(&to_sbpl_bands(&lightcurve), &config).expect("non-empty band map");
+        let close = |got: Option<f64>, want: f64, tol: f64| (got.unwrap() - want).abs() < tol;
+        assert!(close(result.alpha1, alpha1, 0.05), "{result:?}");
+        assert!(close(result.alpha2, alpha2, 0.1), "{result:?}");
+        let break_day = result.t0.unwrap() + result.tb.unwrap() - t0;
+        assert!((break_day - tb).abs() < 0.5, "break at {break_day} d");
+        assert!(result.reduced_chi2.unwrap() < 1e-3, "{result:?}");
     }
 }
