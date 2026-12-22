@@ -10,7 +10,9 @@ filters can use them.
 Both fits use the light curve the Villar fit uses (the alert's ZTF detections
 and forced photometry up to its epoch, without negative-flux detections or
 LSST points), restricted to the points from 50 days before to 100 days after
-its brightest point. Alerts enriched before these fits were added have neither key.
+its brightest point. Known asteroids and comets (`properties.rock`) are not
+fitted, and their fields are `null`. Alerts enriched before these fits were
+added have neither key.
 
 ## `arnett_fit`
 

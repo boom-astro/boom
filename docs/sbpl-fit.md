@@ -223,7 +223,8 @@ The fit sees the alert's own ZTF photometry only:
    exposure, the one with the smaller error, and the alert's own on a tie.
 5. Converts magnitudes to µJy with zeropoint 23.9.
 6. Requires **at least 7 points across at least 2 bands**, spanning a nonzero
-   time, or the fit is skipped.
+   time of at most 30 days, forced photometry included, or the fit is skipped.
+   Optical afterglows fade below ZTF's limit within weeks.
 7. Normalizes fluxes by the brightest point for fitting; `loga` is converted
    back to physical units afterwards.
 
@@ -236,6 +237,9 @@ produced, so consumers always see one schema. This happens when:
   common case by far: most alerts are early or sparse.
 - It has no usable *g*, *r* or *i* photometry at all (`n_obs` and `n_bands` are
   then 0).
+- Its light curve spans more than 30 days (`n_obs` and `n_bands` are then 0).
+- It is a known asteroid or comet (`properties.rock`), which is not fitted
+  (`n_obs` and `n_bands` are then 0).
 - GPU batch fitting fails for the whole batch.
 
 `sbpl_fit` is written **only when BOOM runs with GPU enrichment enabled** (built

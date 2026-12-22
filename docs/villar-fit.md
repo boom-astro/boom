@@ -286,6 +286,8 @@ produced, so consumers always see one schema. This happens when:
   the common case by far: most alerts are early, single-band, or sparse.
 - There is no *r*-band data at all.
 - Peak flux is non-positive.
+- The alert is a known asteroid or comet (`properties.rock`), which is not
+  fitted.
 - GPU batch fitting fails for the whole batch.
 
 `villar_fit` is written **only when BOOM runs with GPU enrichment enabled**

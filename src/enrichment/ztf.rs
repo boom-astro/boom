@@ -1006,6 +1006,19 @@ fn sbpl_t0_min(prv_nondetections: &[ZtfPhotometry], lightcurve: &[PhotometryMag]
         .map(|p| p.jd)
 }
 
+/// Longest light curve the SBPL fit takes, days. ZTF loses optical afterglows
+/// within a few weeks, so a longer history belongs to another kind of source.
+const SBPL_MAX_SPAN_DAYS: f64 = 30.0;
+
+/// Whether a light curve sorted by time is short enough for the SBPL fit.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+fn sbpl_within_span(lightcurve: &[PhotometryMag]) -> bool {
+    match (lightcurve.first(), lightcurve.last()) {
+        (Some(first), Some(last)) => last.time - first.time <= SBPL_MAX_SPAN_DAYS,
+        _ => true,
+    }
+}
+
 /// Group photometry into sbpl-pso's per-band flux map (µJy, zeropoint 23.9),
 /// keyed by the band names sbpl-pso looks effective frequencies up by.
 #[cfg(feature = "gpu")]
@@ -1304,20 +1317,36 @@ impl EnrichmentWorker for ZtfEnrichmentWorker {
                     }
                     Err(e) => return Err(e),
                 };
+            // Known solar-system objects are passed with no photometry, so each fit
+            // still writes its unfitted fields; the fits apply their own minimum-data cuts.
+            let fit = !properties.rock;
+            let fit_lightcurve = if fit { fit_lightcurve } else { Vec::new() };
             #[cfg(feature = "gpu")]
             if self.fits.is_some() {
                 villar_inputs.push((candid, fit_lightcurve.clone()));
-                let lightcurve = sbpl_photometry(
-                    &alert.prv_candidates,
-                    &alert.fp_hists,
-                    alert.candidate.candidate.jd,
-                );
+                let mut lightcurve = if fit {
+                    sbpl_photometry(
+                        &alert.prv_candidates,
+                        &alert.fp_hists,
+                        alert.candidate.candidate.jd,
+                    )
+                } else {
+                    Vec::new()
+                };
+                if !sbpl_within_span(&lightcurve) {
+                    lightcurve.clear();
+                }
                 let t0_min = sbpl_t0_min(&alert.prv_nondetections, &lightcurve);
                 sbpl_inputs.push((candid, lightcurve, t0_min));
             }
             fit_inputs.push(fit_lightcurve);
 
-            gp_inputs.push((candid, gp_observations(&alert, &gp_config)));
+            let observations = if fit {
+                gp_observations(&alert, &gp_config)
+            } else {
+                Vec::new()
+            };
+            gp_inputs.push((candid, observations));
             work_items.push(AlertWork {
                 candid,
                 programid,
@@ -2981,7 +3010,21 @@ mod tests {
         assert_eq!(sbpl_t0_min(&shallow_last[..1], &[]), None);
     }
 
-    #[cfg(feature = "gpu")]
+    #[test]
+    fn test_sbpl_within_span_takes_at_most_30_days() {
+        let start = 2461000.5;
+        let spanning = |days: f64| {
+            [
+                mag_point(start, Band::G, 19.0),
+                mag_point(start + days, Band::R, 19.5),
+            ]
+        };
+        assert!(sbpl_within_span(&[]));
+        assert!(sbpl_within_span(&[mag_point(start, Band::G, 19.0)]));
+        assert!(sbpl_within_span(&spanning(30.0)));
+        assert!(!sbpl_within_span(&spanning(30.1)));
+    }
+
     fn mag_point(time: f64, band: Band, mag: f32) -> PhotometryMag {
         PhotometryMag {
             time,
