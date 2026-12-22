@@ -321,7 +321,21 @@ pub(super) fn merge_duplicate_listings(
     config: &HostGalaxyConfig,
 ) -> Vec<GalaxyCandidate> {
     let mut largest_first: Vec<usize> = (0..galaxies.len()).collect();
-    largest_first.sort_by(|&i, &j| galaxies[j].a_arcsec.total_cmp(&galaxies[i].a_arcsec));
+    // Among listings of exactly the same size, one with a spectroscopic redshift goes
+    // first and then they are ordered by position, so which one is kept does not
+    // depend on the order the catalogs returned them in.
+    largest_first.sort_by(|&i, &j| {
+        let (a, b) = (&galaxies[i], &galaxies[j]);
+        b.a_arcsec
+            .total_cmp(&a.a_arcsec)
+            .then_with(|| {
+                spectroscopic_redshift(b)
+                    .is_some()
+                    .cmp(&spectroscopic_redshift(a).is_some())
+            })
+            .then_with(|| a.ra.total_cmp(&b.ra))
+            .then_with(|| a.dec.total_cmp(&b.dec))
+    });
     let mut slots: Vec<Option<GalaxyCandidate>> = galaxies.into_iter().map(Some).collect();
     let mut kept: Vec<(usize, Ellipse)> = Vec::new();
     for i in largest_first {
@@ -1560,10 +1574,9 @@ mod duplicate_tests {
     #[test]
     fn aliases_of_one_ned_galaxy_become_one_candidate_with_the_spectroscopic_redshift() {
         // The alias is beyond spectrum_match_arcsec, so only the merge can carry its redshift.
-        let galaxies = collect_ned(vec![
-            ned("UGC 05867", 0.0, Some((0.0401, "PHOT"))),
-            ned("SDSS J104504.40+000617.2", 3.0, Some((0.0393, "SPEC"))),
-        ]);
+        let mut alias = ned("SDSS J104504.40+000617.2", 3.0, Some((0.0393, "SPEC")));
+        alias.insert("Diam", 100.0_f64);
+        let galaxies = collect_ned(vec![ned("UGC 05867", 0.0, Some((0.0401, "PHOT"))), alias]);
         assert_eq!(names(&galaxies), ["UGC 05867"]);
         let host = &galaxies[0];
         assert_eq!(host.redshift, Some(0.0393));
@@ -1596,6 +1609,62 @@ mod duplicate_tests {
         // 45 arcsec along a 60 arcsec major axis is d_DLR 0.75.
         let galaxies = collect_ned(vec![ned("NED01", 0.0, None), ned("NED02", 45.0, None)]);
         assert_eq!(names(&galaxies), ["NED01", "NED02"]);
+    }
+
+    #[test]
+    fn equal_sized_duplicates_keep_the_same_listing_whatever_the_input_order() {
+        // Both listings have the same Diam, so only the tie-break decides which one stays.
+        let forward = collect_ned(vec![ned("A", 0.0, None), ned("B", 3.0, None)]);
+        let backward = collect_ned(vec![ned("B", 3.0, None), ned("A", 0.0, None)]);
+        assert_eq!(names(&forward).len(), 1);
+        assert_eq!(names(&forward), names(&backward));
+    }
+
+    #[test]
+    fn among_equal_sizes_the_listing_with_a_spectroscopic_redshift_is_kept() {
+        // "photometric" is first by position, so only its redshift type ranks it second.
+        let rows = || {
+            [
+                ned("photometric", 0.0, Some((0.0401, "PHOT"))),
+                ned("spectroscopic", 3.0, Some((0.0393, "SPEC"))),
+            ]
+        };
+        let [phot, spec] = rows();
+        let forward = collect_ned(vec![phot, spec]);
+        let [phot, spec] = rows();
+        let backward = collect_ned(vec![spec, phot]);
+        for galaxies in [forward, backward] {
+            assert_eq!(names(&galaxies), ["spectroscopic"]);
+            assert_eq!(galaxies[0].redshift, Some(0.0393));
+        }
+    }
+
+    #[test]
+    fn a_tie_between_three_listings_is_resolved_the_same_way_in_every_order() {
+        let rows = || {
+            vec![
+                ned("A", 0.0, Some((0.0401, "PHOT"))),
+                ned("B", 2.0, Some((0.0393, "SPEC"))),
+                ned("C", 4.0, None),
+            ]
+        };
+        let expected = collect_ned(rows());
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let base = rows();
+            let galaxies = collect_ned(order.iter().map(|&i| base[i].clone()).collect());
+            assert_eq!(names(&galaxies), names(&expected), "order {order:?}");
+            assert_eq!(
+                galaxies[0].redshift, expected[0].redshift,
+                "order {order:?}"
+            );
+        }
     }
 
     #[test]
