@@ -412,7 +412,13 @@ async fn empty_unlinked(
         .collect();
     let filter = doc! { "$or": with_aliases };
     let empty = rebuilt(survey, &Document::new(), &[]);
-    let estimated = collection.estimated_document_count().await.unwrap_or(0);
+    let estimated = collection
+        .estimated_document_count()
+        .await
+        .map_err(failed)?;
+    if estimated == 0 {
+        return Ok(0);
+    }
     let cuts = index_cuts(&collection, scan_shards, "_id", estimated)
         .await
         .map_err(failed)?;
