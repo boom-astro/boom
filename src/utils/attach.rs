@@ -178,6 +178,7 @@ impl Pool {
             let mut near: Vec<(f64, Detection)> = dets[lo..hi]
                 .iter()
                 .filter(|d| !self.taken.contains(&d.id) && !covered.contains(&seen_at(d)))
+                .filter(|d| angular_separation_deg(ra, dec, d.ra, d.dec) <= reach)
                 .filter_map(|d| target.predicts(d, site).map(|sep| (sep, *d)))
                 .collect();
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
