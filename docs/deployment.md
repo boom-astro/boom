@@ -268,6 +268,10 @@ volume paths, and the specific env keys injected into containers) belong here.
 | `BOOM_KAFKA__CONSUMER__DECAM__SECURITY_PROTOCOL` | No | `SASL_SSL` for the DESIRT broker. |
 | `BOOM_KAFKA__CONSUMER__DECAM__USERNAME` | No | DECam SASL username. |
 | `BOOM_KAFKA__CONSUMER__DECAM__SSL_CA_FILE` | No | Host path of the CA certificate that signs the DECam broker's certificate. It is mounted read-only into the DECam consumer. The certificate stays on the host, never in the repo. |
+| `BOOM_KAFKA__CONSUMER__ROMAN__SERVER` | No | Roman (RAPID) Kafka bootstrap server. Setting it adds the `roman` compose profile, which starts the Roman consumer. |
+| `BOOM_KAFKA__CONSUMER__ROMAN__GROUP_ID` | No | Roman consumer group ID. The broker only accepts group IDs that start with the account name and a dash, and each deployment needs its own. |
+| `BOOM_KAFKA__CONSUMER__ROMAN__USERNAME` | No | Roman SASL username. |
+| `BOOM_ROMAN_TOPIC` | No | RAPID topic to read; defaults to `rapid.public.rally`. |
 | `KAFKA_EXTERNAL_HOST` | No | Public Kafka hostname for the EXTERNAL listener; defaults to `localhost`. |
 | `PROMETHEUS_USER` | Yes | Basic-auth user for the Prometheus endpoint. |
 | `GRAFANA_ADMIN_USER` | No | Grafana admin user; defaults to `admin`. |
@@ -296,6 +300,7 @@ volume paths, and the specific env keys injected into containers) belong here.
 | `BOOM_KAFKA__CONSUMER__LSST__PASSWORD` | Yes | LSST SASL password. |
 | `BOOM_KAFKA__CONSUMER__ZTF__PASSWORD` | No | ZTF SASL password. Required when `BOOM_KAFKA__CONSUMER__ZTF__SECURITY_PROTOCOL` is a `SASL_*` one. |
 | `BOOM_KAFKA__CONSUMER__DECAM__PASSWORD` | No | DECam SASL password. Required when `BOOM_KAFKA__CONSUMER__DECAM__SERVER` is set. |
+| `BOOM_KAFKA__CONSUMER__ROMAN__PASSWORD` | No | Roman SASL password. Required when `BOOM_KAFKA__CONSUMER__ROMAN__SERVER` is set. |
 | `PROMETHEUS_HASHED_PASSWORD` | Yes | bcrypt hash for Prometheus basic auth (store the raw hash; do **not** `$$`-escape it as you would in a `.env`). |
 | `GRAFANA_ADMIN_PASSWORD` | Yes | Grafana admin password. |
 | `SLACK_WEBHOOK_URL` | No | Grafana alerting webhook; blank uses a placeholder (alerts still fire, POSTs 404). |

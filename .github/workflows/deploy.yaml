@@ -122,6 +122,11 @@ jobs:
       BOOM_KAFKA__CONSUMER__DECAM__USERNAME: ${{ vars.BOOM_KAFKA__CONSUMER__DECAM__USERNAME }}
       BOOM_KAFKA__CONSUMER__DECAM__PASSWORD: ${{ secrets.BOOM_KAFKA__CONSUMER__DECAM__PASSWORD }}
       BOOM_KAFKA__CONSUMER__DECAM__SSL_CA_FILE: ${{ vars.BOOM_KAFKA__CONSUMER__DECAM__SSL_CA_FILE }}
+      BOOM_KAFKA__CONSUMER__ROMAN__SERVER: ${{ vars.BOOM_KAFKA__CONSUMER__ROMAN__SERVER }}
+      BOOM_KAFKA__CONSUMER__ROMAN__GROUP_ID: ${{ vars.BOOM_KAFKA__CONSUMER__ROMAN__GROUP_ID }}
+      BOOM_KAFKA__CONSUMER__ROMAN__USERNAME: ${{ vars.BOOM_KAFKA__CONSUMER__ROMAN__USERNAME }}
+      BOOM_KAFKA__CONSUMER__ROMAN__PASSWORD: ${{ secrets.BOOM_KAFKA__CONSUMER__ROMAN__PASSWORD }}
+      BOOM_ROMAN_TOPIC: ${{ vars.BOOM_ROMAN_TOPIC }}
       KAFKA_EXTERNAL_HOST: ${{ vars.KAFKA_EXTERNAL_HOST }}
       SMTP_SERVER: ${{ vars.SMTP_SERVER }}
       SMTP_FROM_ADDRESS: ${{ vars.SMTP_FROM_ADDRESS }}
@@ -228,15 +233,26 @@ jobs:
           else
             echo "args=" >> "$GITHUB_OUTPUT"
           fi
+      - name: Select Roman compose profile
+        id: roman_profile
+        run: |
+          if [ -n "${BOOM_KAFKA__CONSUMER__ROMAN__SERVER}" ]; then
+            echo "Adding the roman profile (BOOM_KAFKA__CONSUMER__ROMAN__SERVER is set)"
+            echo "args=--profile roman" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+          fi
       - run: >
           docker compose --profile prod
           ${{ steps.decam_profile.outputs.args }}
+          ${{ steps.roman_profile.outputs.args }}
           -f docker-compose.yaml
           ${{ steps.gpu_compose.outputs.args }}
           build
       - run: >
           docker compose --profile prod
           ${{ steps.decam_profile.outputs.args }}
+          ${{ steps.roman_profile.outputs.args }}
           -f docker-compose.yaml
           -f docker-compose.cutouts-mongo.yaml
           ${{ steps.gpu_compose.outputs.args }} up -d

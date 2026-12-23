@@ -632,6 +632,42 @@ services:
     command:
       - /app/kafka_consumer
       - decam
+  consumer-roman:
+    image: ${BOOM_IMAGE:-ghcr.io/boom-astro/boom:latest}
+    pull_policy: ${BOOM_PULL_POLICY:-build}
+    hostname: consumer-roman
+    restart: always
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      BOOM_DATABASE__PASSWORD: ${BOOM_DATABASE__PASSWORD:?BOOM_DATABASE__PASSWORD must be set}
+      BOOM_CUTOUTS_STORAGE__PASSWORD: ${BOOM_DATABASE__PASSWORD:?BOOM_DATABASE__PASSWORD must be set}
+      BOOM_API__AUTH__SECRET_KEY: ${BOOM_API__AUTH__SECRET_KEY:?BOOM_API__AUTH__SECRET_KEY must be set}
+      BOOM_API__AUTH__ADMIN_PASSWORD: ${BOOM_API__AUTH__ADMIN_PASSWORD:?BOOM_API__AUTH__ADMIN_PASSWORD must be set}
+      BOOM_KAFKA__CONSUMER__ROMAN__SERVER: ${BOOM_KAFKA__CONSUMER__ROMAN__SERVER:-}
+      BOOM_KAFKA__CONSUMER__ROMAN__GROUP_ID: ${BOOM_KAFKA__CONSUMER__ROMAN__GROUP_ID:-}
+      BOOM_KAFKA__CONSUMER__ROMAN__SECURITY_PROTOCOL: ${BOOM_KAFKA__CONSUMER__ROMAN__SECURITY_PROTOCOL:-SASL_SSL}
+      BOOM_KAFKA__CONSUMER__ROMAN__USERNAME: ${BOOM_KAFKA__CONSUMER__ROMAN__USERNAME:-}
+      BOOM_KAFKA__CONSUMER__ROMAN__PASSWORD: ${BOOM_KAFKA__CONSUMER__ROMAN__PASSWORD:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+      BOOM_DATABASE__HOST: mongo
+      BOOM_DATABASE__USERNAME: ${BOOM_DATABASE__USERNAME:-mongoadmin}
+      BOOM_CUTOUTS_STORAGE__USERNAME: ${BOOM_DATABASE__USERNAME:-mongoadmin}
+      BOOM_CUTOUTS_STORAGE__TYPE: mongo
+      BOOM_CUTOUTS_STORAGE__HOST: mongo
+      BOOM_REDIS__HOST: valkey
+    networks:
+      - boom
+    profiles:
+      - roman
+    volumes:
+      - ${BOOM_CONFIG_PATH:-./config.yaml}:/app/config.yaml
+    command:
+      - /app/kafka_consumer
+      - roman
+      - --topics-override
+      - ${BOOM_ROMAN_TOPIC:-rapid.public.rally}
   # Runs queued tasks: catalog ingests, data migrations and reprocessing jobs.
   # Separate from the api service on purpose: these run for hours and are
   # memory-hungry, and an API restart or deploy must not kill one. A run
