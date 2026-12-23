@@ -192,7 +192,7 @@ const OBLIQUITY_DEG: f64 = 23.439_281;
 /// Constant since the leap second of 2017 January 1.
 pub const TT_MINUS_UTC_DAYS: f64 = 69.184 / 86_400.0;
 /// Earth's equatorial radius, au. The unit the MPC tabulates sites in.
-const EARTH_RADIUS_AU: f64 = 4.263_521e-5;
+pub const EARTH_RADIUS_AU: f64 = 4.263_521e-5;
 
 /// An observing site, in the parallax constants the MPC publishes for it.
 #[derive(Debug, Clone, Copy, PartialEq)]
