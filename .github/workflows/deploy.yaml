@@ -70,6 +70,8 @@ jobs:
       BOOM_TNS__BOT_NAME: ${{ secrets.BOOM_TNS__BOT_NAME }}
       BOOM_TNS__API_KEY: ${{ secrets.BOOM_TNS__API_KEY }}
       BOOM_REGALADE_URL: ${{ vars.BOOM_REGALADE_URL }}
+      BOOM_LINKER__CSS_SERVER: ${{ vars.BOOM_LINKER__CSS_SERVER }}
+      BOOM_CSS_SSH_KEY: ${{ vars.BOOM_CSS_SSH_KEY }}
       # Unset, compose builds every image from this checkout. See docs/deployment.md.
       BOOM_IMAGE: ${{ vars.BOOM_IMAGE }}
       BOOM_PULL_POLICY: ${{ vars.BOOM_PULL_POLICY }}

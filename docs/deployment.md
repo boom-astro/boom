@@ -277,6 +277,8 @@ volume paths, and the specific env keys injected into containers) belong here.
 | `BOOM_API_RATE_LIMIT_BURST` | No | Traefik rate limit; defaults to `200`. |
 | `BOOM_API_RATE_LIMIT_PERIOD` | No | Traefik rate limit; defaults to `1s`. |
 | `BOOM_REGALADE_URL` | No | A copy of `regalade_v2.fits` for the REGALADE ingest to fetch instead of the Google Drive original. It must be the same file. |
+| `BOOM_LINKER__CSS_SERVER` | No | The Catalina Sky Survey's own server, as `user@host:port`, where the linker reads its tracklets the next morning. Unset, it reads the public archive, which is 4 days to 2 weeks behind. |
+| `BOOM_CSS_SSH_KEY` | No | Host path of the SSH key that server accepts. It is mounted read-only into the linker. |
 
 **Secrets** (`secrets.*`):
 

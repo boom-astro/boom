@@ -1491,6 +1491,8 @@ pub struct LinkerConfig {
     /// Also link the tracklets CSS never reported, from its PDS archive.
     #[serde(default)]
     pub css: bool,
+    #[serde(default)]
+    pub css_server: Option<String>,
     /// Link tracklets across nights.
     #[serde(default = "default_linker_pass")]
     pub link: bool,
@@ -1641,6 +1643,7 @@ impl Default for LinkerConfig {
             surveys: default_linker_surveys(),
             itf: false,
             css: false,
+            css_server: None,
             link: default_linker_pass(),
             thor: default_linker_pass(),
             match_known: default_linker_pass(),

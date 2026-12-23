@@ -299,7 +299,7 @@ async fn run_night(db: &mongodb::Database, cfg: &LinkerConfig, night: i64, stop:
     }
     let (mut css_detections, mut css_tracklets) = (Vec::new(), Vec::new());
     if cfg.css {
-        match load_unreported(first, night).await {
+        match load_unreported(first, night, cfg.css_server.as_deref()).await {
             Ok((found, tracklets)) => {
                 info!(
                     detections = found.len(),
