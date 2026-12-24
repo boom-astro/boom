@@ -668,14 +668,13 @@ async fn replicated_numbers(
     Ok(numbers)
 }
 
-async fn replicated_into_staging(
+type ReplicatedEntries = HashMap<String, (i64, MpcorbEntry, bool)>;
+
+async fn replicated_entries(
     db: &mongodb::Database,
-    staging: Option<&mongodb::Collection<Document>>,
-    batch_size: usize,
-    now: f64,
-) -> Result<RefreshReport, RefreshError> {
-    tracing::info!("reading MPC orbits from {}", REPLICATED_ORBITS_COLLECTION);
-    let numbers = replicated_numbers(db).await?;
+    filter: Document,
+    numbers: &HashMap<String, String>,
+) -> Result<(ReplicatedEntries, RefreshReport), mongodb::error::Error> {
     let projection = doc! {
         "unpacked_primary_provisional_designation": 1,
         "h": 1, "g": 1, "u_param": 1, "fitting_datetime": 1,
@@ -690,7 +689,7 @@ async fn replicated_into_staging(
     };
     let mut cursor = db
         .collection::<Document>(REPLICATED_ORBITS_COLLECTION)
-        .find(doc! {})
+        .find(filter)
         .projection(projection)
         .await?;
 
@@ -702,10 +701,10 @@ async fn replicated_into_staging(
         rejected_samples: Vec::new(),
         source: REPLICATED_ORBITS_COLLECTION.to_string(),
     };
-    let mut entries: HashMap<String, (i64, MpcorbEntry, bool)> = HashMap::new();
+    let mut entries = ReplicatedEntries::new();
     while let Some(row) = cursor.try_next().await? {
         report.lines += 1;
-        let Some((entry, comet)) = replicated_entry(&row, &numbers) else {
+        let Some((entry, comet)) = replicated_entry(&row, numbers) else {
             report.skipped += 1;
             continue;
         };
@@ -724,6 +723,18 @@ async fn replicated_into_staging(
         }
         entries.insert(entry.designation.clone(), (fitted, entry, comet));
     }
+    Ok((entries, report))
+}
+
+async fn replicated_into_staging(
+    db: &mongodb::Database,
+    staging: Option<&mongodb::Collection<Document>>,
+    batch_size: usize,
+    now: f64,
+) -> Result<RefreshReport, RefreshError> {
+    tracing::info!("reading MPC orbits from {}", REPLICATED_ORBITS_COLLECTION);
+    let numbers = replicated_numbers(db).await?;
+    let (entries, mut report) = replicated_entries(db, doc! {}, &numbers).await?;
 
     report.comets = entries.values().filter(|(.., comet)| *comet).count() as u64;
     report.parsed = entries.len() as u64 - report.comets;
@@ -753,6 +764,84 @@ async fn replicated_into_staging(
         }
     }
     Ok(report)
+}
+
+/// Rows reach the replicated table some time after the update they are dated from.
+const REPLICATION_MAX_DELAY_SECS: f64 = 3600.0;
+
+pub async fn update_from_replicated(
+    db: &mongodb::Database,
+    since: Option<f64>,
+) -> Result<usize, mongodb::error::Error> {
+    use mongodb::options::{ReplaceOneModel, WriteModel};
+
+    let replicated = db.collection::<Document>(REPLICATED_ORBITS_COLLECTION);
+    if replicated.estimated_document_count().await? < MIN_PLAUSIBLE_ORBITS {
+        return Ok(0);
+    }
+    let orbits = db.collection::<Document>(ORBITS_COLLECTION);
+    let Some(refreshed_at) = orbits
+        .find_one(doc! {})
+        .await?
+        .and_then(|d| d.get_f64("updated_at").ok())
+    else {
+        return Ok(0);
+    };
+    replicated
+        .create_index(
+            mongodb::IndexModel::builder()
+                .keys(doc! { "updated_at": 1 })
+                .build(),
+        )
+        .await?;
+
+    let since = since.unwrap_or(refreshed_at) - REPLICATION_MAX_DELAY_SECS;
+    let since = mongodb::bson::DateTime::from_millis((since * 1000.0) as i64);
+    let filter = doc! { "updated_at": { "$gte": since } };
+    if replicated.find_one(filter.clone()).await?.is_none() {
+        return Ok(0);
+    }
+    let numbers = replicated_numbers(db).await?;
+    let (entries, _) = replicated_entries(db, filter, &numbers).await?;
+
+    let designations: Vec<&String> = entries.keys().collect();
+    let mut stored = HashMap::with_capacity(entries.len());
+    let mut cursor = orbits.find(doc! { "_id": { "$in": designations } }).await?;
+    while let Some(d) = cursor.try_next().await? {
+        if let Ok(designation) = d.get_str("_id") {
+            stored.insert(designation.to_string(), d);
+        }
+    }
+    let models: Vec<WriteModel> = entries
+        .iter()
+        .filter_map(|(designation, (_, entry, _))| {
+            // Stamped as the last full refresh, or this would put off the next one.
+            let replacement = to_document(entry, refreshed_at);
+            (stored.get(designation) != Some(&replacement)).then(|| {
+                WriteModel::ReplaceOne(
+                    ReplaceOneModel::builder()
+                        .namespace(orbits.namespace())
+                        .filter(doc! { "_id": designation })
+                        .replacement(replacement)
+                        .upsert(true)
+                        .build(),
+                )
+            })
+        })
+        .collect();
+    let changed = models.len();
+    if changed > 0 {
+        db.client().bulk_write(models).await?;
+        let renumbered: Vec<&String> = numbers
+            .iter()
+            .filter(|(_, number)| entries.contains_key(*number))
+            .map(|(provisional, _)| provisional)
+            .collect();
+        orbits
+            .delete_many(doc! { "_id": { "$in": renumbered } })
+            .await?;
+    }
+    Ok(changed)
 }
 
 /// Render one entry as the stored document. Kept next to the reader below so
