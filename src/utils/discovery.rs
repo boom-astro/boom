@@ -2220,6 +2220,7 @@ pub async fn attach_pass(
             .iter()
             .filter(|d| !claimed.contains(&d.id) && !in_found.contains(&d.id))
             .copied(),
+        site,
     );
     let mut order: Vec<&Target> = targets.iter().collect();
     order.sort_by(|a, b| b.members.len().cmp(&a.members.len()).then(a.id.cmp(&b.id)));

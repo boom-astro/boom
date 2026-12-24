@@ -612,7 +612,7 @@ fn off_in_sigmas(fit: &OrbitFit, obs: &Observation) -> f64 {
     })
 }
 
-fn within_sigmas(fit: &OrbitFit, observations: &[Observation]) -> bool {
+pub fn within_sigmas(fit: &OrbitFit, observations: &[Observation]) -> bool {
     observations
         .iter()
         .all(|obs| off_in_sigmas(fit, obs) <= OUTLIER_SIGMAS)

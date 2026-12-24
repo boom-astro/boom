@@ -1,11 +1,15 @@
-use crate::utils::heliolinc::{is_bound, night_magnitude_spread, Conics, State};
+use crate::utils::heliolinc::{
+    is_bound, night_magnitude_spread, propagate_position, Conics, State,
+};
 use crate::utils::linking::{angular_separation_deg, night_of, Detection};
 use crate::utils::orbit_fit::{
-    fit_within, predict_radec, predict_radec_seen_from, Observation, OrbitFit,
+    fit_within, predict_radec, predict_radec_seen_from, within_sigmas, Observation, OrbitFit,
 };
-use crate::utils::sso_geometry::{observer_position, Site};
+use crate::utils::sso_geometry::{
+    earth_position_utc, norm, observer_position, Site, EARTH_RADIUS_AU,
+};
 use crate::utils::tracks::{bridged, member_of, within_reach};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const BASE_RADIUS_ARCSEC: f64 = 60.0;
 const RADIUS_PER_DAY_ARCSEC: f64 = 20.0;
@@ -15,7 +19,10 @@ const TARGETS_FITTED_PER_TRACK: usize = 3;
 const MAX_PER_NIGHT: usize = 4;
 const MIN_ATTACHED: usize = 2;
 const PREFILTER_RADII: f64 = 3.0;
-pub const MIN_TARGET_NIGHTS: usize = 3;
+const NIGHT_SAMPLES: usize = 5;
+const MOTION_MARGIN: f64 = 1.25;
+const MIN_TARGET_NIGHTS: usize = 2;
+const CONSTRAINED_NIGHTS: usize = 3;
 
 #[derive(Debug, Clone)]
 pub struct Target {
@@ -48,18 +55,54 @@ impl Target {
         (BASE_RADIUS_ARCSEC + RADIUS_PER_DAY_ARCSEC * days).min(MAX_RADIUS_ARCSEC)
     }
 
-    fn separation_arcsec(&self, d: &Detection, site: &Site) -> Option<f64> {
-        self.separation_seen_from(d, &observer_of(d, site))
-    }
-
     fn separation_seen_from(&self, d: &Detection, observer: &[f64; 3]) -> Option<f64> {
         let (ra, dec) = predict_radec_seen_from(&self.state, self.epoch_jd, d.jd, observer)?;
         Some(angular_separation_deg(ra, dec, d.ra, d.dec) * 3600.0)
     }
 
     fn predicts(&self, d: &Detection, site: &Site) -> Option<f64> {
-        self.separation_arcsec(d, site)
+        self.predicts_seen_from(d, &observer_of(d, site))
+    }
+
+    fn predicts_seen_from(&self, d: &Detection, observer: &[f64; 3]) -> Option<f64> {
+        self.separation_seen_from(d, observer)
             .filter(|&sep| sep <= self.radius_arcsec(d.jd))
+    }
+
+    fn field(&self, night: &Night) -> Option<((f64, f64), f64)> {
+        let mut path = Vec::with_capacity(NIGHT_SAMPLES);
+        let (mut radius, mut nearest) = (0.0_f64, f64::INFINITY);
+        for (jd, earth) in &night.samples {
+            let pos = propagate_position(&self.state, self.epoch_jd, *jd)?;
+            nearest = nearest.min(norm(&std::array::from_fn(|k| pos[k] - earth[k])));
+            radius = radius.max(self.radius_arcsec(*jd) / 3600.0);
+            path.push(predict_radec_seen_from(
+                &self.state,
+                self.epoch_jd,
+                *jd,
+                earth,
+            )?);
+        }
+        let (ra, dec) = path[NIGHT_SAMPLES / 2];
+        let motion = path
+            .iter()
+            .map(|p| angular_separation_deg(ra, dec, p.0, p.1))
+            .fold(0.0, f64::max);
+        let parallax = (EARTH_RADIUS_AU / nearest).to_degrees();
+        Some(((ra, dec), radius + MOTION_MARGIN * motion + parallax))
+    }
+
+    fn observations_with(&self, extra: &[Detection], site: &Site) -> Vec<Observation> {
+        self.members
+            .iter()
+            .chain(extra)
+            .map(|d| Observation {
+                jd: d.jd,
+                ra: d.ra,
+                dec: d.dec,
+                site: d.site.unwrap_or(*site),
+            })
+            .collect()
     }
 
     fn joint_fit(
@@ -69,24 +112,13 @@ impl Target {
         gate_arcsec: f64,
         conics: Conics,
     ) -> Option<OrbitFit> {
-        let observations: Vec<Observation> = self
-            .members
-            .iter()
-            .chain(extra)
-            .map(|d| Observation {
-                jd: d.jd,
-                ra: d.ra,
-                dec: d.dec,
-                site: d.site.unwrap_or(*site),
-            })
-            .collect();
         let conics = if is_bound(&self.state) {
             Conics::Bound
         } else {
             conics
         };
         fit_within(
-            &observations,
+            &self.observations_with(extra, site),
             &self.state,
             self.epoch_jd,
             gate_arcsec,
@@ -136,49 +168,72 @@ pub fn match_track<'a>(
         })
 }
 
+struct Night {
+    samples: [(f64, [f64; 3]); NIGHT_SAMPLES],
+    detections: Vec<(Detection, [f64; 3])>,
+}
+
+impl Night {
+    fn new(mut detections: Vec<(Detection, [f64; 3])>) -> Self {
+        detections.sort_by(|a, b| a.0.dec.total_cmp(&b.0.dec));
+        let (first, last) = detections
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), (d, _)| {
+                (lo.min(d.jd), hi.max(d.jd))
+            });
+        let step = (last - first) / (NIGHT_SAMPLES - 1) as f64;
+        Night {
+            samples: std::array::from_fn(|k| {
+                let jd = first + step * k as f64;
+                (jd, earth_position_utc(jd))
+            }),
+            detections,
+        }
+    }
+}
+
 pub struct Pool {
-    nights: BTreeMap<i64, Vec<Detection>>,
+    nights: BTreeMap<i64, Night>,
     taken: HashSet<i64>,
 }
 
 impl Pool {
-    pub fn new(detections: impl IntoIterator<Item = Detection>) -> Self {
-        let mut nights: BTreeMap<i64, Vec<Detection>> = BTreeMap::new();
+    pub fn new(detections: impl IntoIterator<Item = Detection>, site: &Site) -> Self {
+        let mut observers: HashMap<(u64, Option<&str>), [f64; 3]> = HashMap::new();
+        let mut nights: BTreeMap<i64, Vec<(Detection, [f64; 3])>> = BTreeMap::new();
         for d in detections {
-            nights.entry(d.night()).or_default().push(d);
-        }
-        for dets in nights.values_mut() {
-            dets.sort_by(|a, b| a.dec.total_cmp(&b.dec));
+            let observer = *observers
+                .entry((d.jd.to_bits(), d.site.map(|s| s.mpc_code)))
+                .or_insert_with(|| observer_of(&d, site));
+            nights.entry(d.night()).or_default().push((d, observer));
         }
         Pool {
-            nights,
+            nights: nights
+                .into_iter()
+                .map(|(night, detections)| (night, Night::new(detections)))
+                .collect(),
             taken: HashSet::new(),
         }
     }
 
-    fn candidates(&self, target: &Target, site: &Site) -> Vec<Detection> {
+    fn candidates(&self, target: &Target) -> Vec<Detection> {
         let seen_at = |d: &Detection| (d.night(), d.site.map(|s| s.mpc_code));
         let covered: HashSet<(i64, Option<&str>)> = target.members.iter().map(seen_at).collect();
         let mut out = Vec::new();
-        for dets in self.nights.values() {
-            if dets.is_empty() {
-                continue;
-            }
-            let mid = dets[dets.len() / 2].jd;
-            let (Some((ra, dec)), Some((ra_later, dec_later))) = (
-                predict_radec(&target.state, target.epoch_jd, mid, site),
-                predict_radec(&target.state, target.epoch_jd, mid + 0.5, site),
-            ) else {
+        for night in self.nights.values() {
+            let Some(((ra, dec), reach)) = target.field(night) else {
                 continue;
             };
-            let reach = target.radius_arcsec(mid) / 3600.0
-                + angular_separation_deg(ra, dec, ra_later, dec_later);
-            let lo = dets.partition_point(|d| d.dec < dec - reach);
-            let hi = dets.partition_point(|d| d.dec <= dec + reach);
+            let dets = &night.detections;
+            let lo = dets.partition_point(|(d, _)| d.dec < dec - reach);
+            let hi = dets.partition_point(|(d, _)| d.dec <= dec + reach);
             let mut near: Vec<(f64, Detection)> = dets[lo..hi]
                 .iter()
-                .filter(|d| !self.taken.contains(&d.id) && !covered.contains(&seen_at(d)))
-                .filter_map(|d| target.predicts(d, site).map(|sep| (sep, *d)))
+                .filter(|(d, _)| angular_separation_deg(ra, dec, d.ra, d.dec) <= reach)
+                .filter(|(d, _)| !self.taken.contains(&d.id) && !covered.contains(&seen_at(d)))
+                .filter_map(|(d, observer)| {
+                    target.predicts_seen_from(d, observer).map(|sep| (sep, *d))
+                })
                 .collect();
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
             out.extend(near.into_iter().take(MAX_PER_NIGHT).map(|(_, d)| d));
@@ -193,12 +248,14 @@ impl Pool {
         gate_arcsec: f64,
         conics: Conics,
     ) -> Option<(Vec<Detection>, OrbitFit)> {
-        if target.nights() < MIN_TARGET_NIGHTS {
+        let nights = target.nights();
+        if nights < MIN_TARGET_NIGHTS {
             return None;
         }
+        let two_nights = nights < CONSTRAINED_NIGHTS;
         let (first, last) = target.span();
         let (first, last) = (night_of(first), night_of(last));
-        let mut candidates = self.candidates(target, site);
+        let mut candidates = self.candidates(target);
         candidates.sort_by_key(|d| {
             let night = d.night();
             (night - last).max(first - night)
@@ -207,14 +264,18 @@ impl Pool {
         let mut accepted = Vec::new();
         let mut fit = None;
         for d in candidates {
-            let own: Vec<f64> = grown
+            if two_nights && member_of(&d).is_none() {
+                continue;
+            }
+            let arc = if two_nights { target } else { &grown };
+            let own: Vec<f64> = arc
                 .members
                 .iter()
                 .filter(|m| member_of(m).is_some())
                 .map(|m| m.jd)
                 .collect();
             let near = within_reach(&own, d.jd);
-            if !near && (member_of(&d).is_none() || !bridged(&own, d.jd, None)) {
+            if !near && (two_nights || member_of(&d).is_none() || !bridged(&own, d.jd, None)) {
                 continue;
             }
             if grown.predicts(&d, site).is_none() {
@@ -223,6 +284,7 @@ impl Pool {
             let Some(f) = grown
                 .joint_fit(&[d], site, gate_arcsec, conics)
                 .filter(|f| f.rms_arcsec <= gate_arcsec)
+                .filter(|f| !two_nights || within_sigmas(f, &grown.observations_with(&[d], site)))
             else {
                 continue;
             };
@@ -423,7 +485,7 @@ mod tests {
         let target = stored(&object(291.0), &STORED_NIGHTS);
         let same = seen(&object(291.0), &LATER_NIGHTS[..1], 100);
         let neighbor = seen(&object(291.05), &LATER_NIGHTS[1..], 200);
-        let mut pool = Pool::new(same.iter().chain(&neighbor).copied());
+        let mut pool = Pool::new(same.iter().chain(&neighbor).copied(), &ZTF);
         let (attached, fit) = pool
             .attach(&target, &ZTF, 2.0, Conics::Bound)
             .expect("attaches");
@@ -437,16 +499,75 @@ mod tests {
         let el = object(291.0);
         let target = stored(&el, &STORED_NIGHTS);
         let far = seen(&el, &[STORED_NIGHTS[3] + 75.0], 100);
-        assert!(Pool::new(far)
+        assert!(Pool::new(far, &ZTF)
             .attach(&target, &ZTF, 2.0, Conics::Bound)
             .is_none());
         let mut brighter = seen(&el, &LATER_NIGHTS[..1], 200);
         for d in &mut brighter {
             d.mag = d.mag.map(|m| m - 2.0);
         }
-        assert!(Pool::new(brighter)
+        assert!(Pool::new(brighter, &ZTF)
             .attach(&target, &ZTF, 2.0, Conics::Bound)
             .is_none());
+    }
+
+    #[test]
+    fn test_a_two_night_track_only_grows_near_its_arc_and_within_precision() {
+        let el = object(291.0);
+        let target = stored(&el, &STORED_NIGHTS[1..3]);
+        let attach = |found: Vec<Detection>| {
+            Pool::new(found, &ZTF).attach(&target, &ZTF, 2.0, Conics::Bound)
+        };
+        let next = seen(&el, &STORED_NIGHTS[3..], 100);
+        let (attached, _) = attach(next.clone()).expect("attaches");
+        assert_eq!(attached.len(), next.len());
+        assert!(attach(seen(&el, &[STORED_NIGHTS[3] + 9.0], 200)).is_none());
+        let mut scattered = next;
+        scattered[0].dec += 2.0 / 3600.0;
+        scattered[1].dec -= 2.0 / 3600.0;
+        assert!(attach(scattered).is_none());
+    }
+
+    #[test]
+    fn test_no_detection_of_an_object_passing_the_earth_is_cut_early() {
+        use crate::utils::sso_geometry::RUBIN;
+        let epoch = STORED_NIGHTS[0];
+        let (before, after) = (
+            earth_position_utc(epoch - 0.5),
+            earth_position_utc(epoch + 0.5),
+        );
+        let (offset, relative) = ([0.012, 0.016, 0.004], [-0.004, -0.007, 0.001]);
+        let earth = earth_position_utc(epoch);
+        let state = State {
+            pos: std::array::from_fn(|k| earth[k] + offset[k]),
+            vel: std::array::from_fn(|k| after[k] - before[k] + relative[k]),
+        };
+        let at = |id: i64, jd: f64, site: Site| {
+            let (ra, dec) = predict_radec(&state, epoch, jd, &site).expect("predicts");
+            Detection {
+                id,
+                jd,
+                ra,
+                dec,
+                mag: None,
+                mag_err: None,
+                band: None,
+                site: Some(site),
+            }
+        };
+        let target = Target {
+            id: "BT000001".to_string(),
+            state,
+            epoch_jd: epoch,
+            members: vec![at(1, epoch, ZTF), at(2, epoch + 1.0, ZTF)],
+        };
+        let found = [
+            at(3, epoch + 1.85, RUBIN),
+            at(4, epoch + 1.95, RUBIN),
+            at(5, epoch + 2.0, ZTF),
+            at(6, epoch + 2.25, ZTF),
+        ];
+        assert_eq!(Pool::new(found, &ZTF).candidates(&target).len(), 4);
     }
 
     #[test]
@@ -473,7 +594,7 @@ mod tests {
             })
             .collect();
         let ztf = seen(&el, &[STORED_NIGHTS[1] + 0.12], 400);
-        let mut pool = Pool::new(lemmon.iter().chain(&ztf).copied());
+        let mut pool = Pool::new(lemmon.iter().chain(&ztf).copied(), &ZTF);
         let (attached, _) = pool
             .attach(&target, &ZTF, 2.0, Conics::Bound)
             .expect("attaches");
@@ -505,7 +626,7 @@ mod tests {
             })
             .collect();
         let ztf = seen(&el, &[jd + 0.06], 400);
-        let mut pool = Pool::new(lemmon.iter().chain(&ztf).copied());
+        let mut pool = Pool::new(lemmon.iter().chain(&ztf).copied(), &ZTF);
         let (attached, _) = pool
             .attach(&target, &ZTF, 2.0, Conics::Bound)
             .expect("attaches");
