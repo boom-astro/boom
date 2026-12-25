@@ -1070,6 +1070,8 @@ pub struct WorkerConfig {
     pub n_workers: usize,
     #[serde(default)]
     pub lanes: HashMap<String, usize>,
+    #[serde(default)]
+    pub object_id_prefix: Option<String>,
 }
 
 fn default_enrichment_batch_size() -> usize {
