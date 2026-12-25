@@ -3,7 +3,7 @@ use super::ledger::{MutationTarget, Operation};
 use super::TaskError;
 use crate::utils::discovery::{
     fails_two_night_rule, held_to_precision, hold_to_precision, load_positions, with_mag_spread,
-    with_ztf_images,
+    with_ztf_images, WELL_KNOWN_UNCERTAINTY,
 };
 use crate::utils::enums::Survey;
 use crate::utils::heliolinc::{night_magnitude_spread, LinkConfig, State};
@@ -320,7 +320,7 @@ async fn vet(
     }
     let mut far = beyond_arc(track, positions);
     if let (false, Some(designation)) = (far.is_empty(), plan.designation.as_deref()) {
-        if let Some(elements) = known_orbit(db, designation).await? {
+        if let Some((elements, _)) = known_orbit(db, designation).await? {
             if let Some(on) = on_known_orbit(&elements, &plan.members, positions) {
                 if 2 * on.iter().filter(|&&on| on).count() > on.len() {
                     far.retain(|m| !plan.members.iter().zip(&on).any(|(k, &on)| on && k == m));
@@ -371,8 +371,10 @@ async fn check(
     }
     let run = HashMap::new();
     if let Some(designation) = plan.designation.as_deref() {
-        if let Some(elements) = known_orbit(db, designation).await? {
-            if let Some(on) = on_known_orbit(&elements, &plan.members, positions) {
+        if let Some((elements, well_known)) = known_orbit(db, designation).await? {
+            if let Some(on) = on_known_orbit(&elements, &plan.members, positions)
+                .filter(|on| well_known || on.iter().all(|&on| on))
+            {
                 if let Some(outcome) = keep_on_known_orbit(db, &plan, &on, &run, positions).await? {
                     return Ok(outcome);
                 }
@@ -398,13 +400,17 @@ async fn check(
 async fn known_orbit(
     db: &Database,
     designation: &str,
-) -> Result<Option<OrbitalElements>, mongodb::error::Error> {
-    Ok(db
+) -> Result<Option<(OrbitalElements, bool)>, mongodb::error::Error> {
+    let orbit = db
         .collection::<Document>(ORBITS_COLLECTION)
         .find_one(doc! { "_id": designation })
-        .await?
-        .as_ref()
-        .and_then(elements_from_document))
+        .await?;
+    Ok(orbit.and_then(|doc| {
+        let well_known = doc
+            .get_i32("u")
+            .is_ok_and(|u| u <= i32::from(WELL_KNOWN_UNCERTAINTY));
+        Some((elements_from_document(&doc)?, well_known))
+    }))
 }
 
 fn on_known_orbit(
