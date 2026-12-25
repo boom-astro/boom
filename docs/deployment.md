@@ -295,6 +295,7 @@ volume paths, and the specific env keys injected into containers) belong here.
 | `BOOM_BABAMUL__OAUTH__GOOGLE__CLIENT_ID` / `..._CLIENT_SECRET` | No | Google social sign-in. A provider is enabled only when both halves are non-empty, so leaving them unset simply leaves that button off. The redirect URI registered with the provider must be `<redirect_base_url>/babamul/oauth/google/callback`, where `redirect_base_url` comes from `config/prod/<deployment>/config.yaml`. |
 | `BOOM_BABAMUL__OAUTH__GITHUB__CLIENT_ID` / `..._CLIENT_SECRET` | No | Same, for GitHub. |
 | `BOOM_BABAMUL__OAUTH__ORCID__CLIENT_ID` / `..._CLIENT_SECRET` | No | Same, for ORCID. The `orcid_sandbox` key in the deployment config picks sandbox.orcid.org over orcid.org. |
+| `BOOM_GCN__CLIENT_ID` / `..._CLIENT_SECRET` | No | [GCN Kafka client](https://gcn.nasa.gov/quickstart), with the `kafka-public-consumer` scope. Without both, the `gcn-consumer` service exits and no GCN notice is stored. |
 | `KAFKA_ADMIN_PASSWORD` | Yes | SASL admin password used by the ACL init script. |
 | `KAFKA_READONLY_PASSWORD` | Yes | SASL read-only password for external Kafka access. |
 | `BOOM_KAFKA__CONSUMER__LSST__PASSWORD` | Yes | LSST SASL password. |
