@@ -129,6 +129,7 @@ impl GcnConsumer {
             .set("bootstrap.servers", &config.server)
             .set("group.id", &config.group_id)
             .set("security.protocol", "SASL_SSL")
+            .set("ssl.ca.location", "probe")
             .set("sasl.mechanisms", "OAUTHBEARER")
             // A new group starts from what the broker still retains.
             .set("auto.offset.reset", "earliest")
