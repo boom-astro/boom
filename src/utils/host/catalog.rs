@@ -281,8 +281,8 @@ pub(super) fn legacy_rows<'a>(
 /// distances. Legacy Survey shreds large galaxies into many rows, each of which
 /// would split the posterior among fragments of one galaxy, so a Legacy row
 /// inside an accepted NED-LVS galaxy (d_DLR <= 1) is dropped, unless it has its
-/// own spectroscopic redshift, lies off that galaxy's centre and is not much
-/// fainter than its core. A DESI spectrum on
+/// own spectroscopic redshift and passes the cuts of `is_separate_galaxy`. A
+/// DESI spectrum on
 /// a galaxy's centre then replaces its missing or photometric redshift, and
 /// failing that a NED spectroscopic redshift there, even from a row with no
 /// diameter or of an excluded type, and failing that a deep-field photo-z.
@@ -693,12 +693,16 @@ const CORE_RADIUS_ARCSEC: f64 = 3.0;
 /// The faintest a second galaxy may be, as a fraction of the r-band flux of the
 /// NED-LVS galaxy's core. Fainter rows with a spectrum are mostly bright knots.
 const MIN_FLUX_RATIO: f64 = 0.1;
+/// Above this multiple of the core's flux the row is the NED-LVS galaxy itself,
+/// fitted off its catalogued centre.
+const MAX_FLUX_RATIO: f64 = 10.0;
 
 /// Whether a Legacy row inside a NED-LVS ellipse is a galaxy in its own right:
-/// it has a spectroscopic redshift from Legacy or DESI, lies off every NED-LVS
-/// centre, and is not much fainter than the core of any galaxy containing it.
-/// A core with no Legacy flux leaves nothing to compare with, so the row is
-/// dropped.
+/// it has a spectroscopic redshift from Legacy or DESI, its r-band flux is not
+/// mostly its neighbours' (`rex_max_fracflux`, as for REX rows), it lies off
+/// every NED-LVS centre, and its flux is comparable to that of the core of any
+/// galaxy containing it. A core with no Legacy flux leaves nothing to compare
+/// with, so the row is dropped.
 fn is_separate_galaxy(
     candidate: &GalaxyCandidate,
     doc: &Document,
@@ -723,7 +727,9 @@ fn is_separate_galaxy(
     let Some(flux) = opt_f64(doc, "flux_r") else {
         return false;
     };
+    let blended = opt_f64(doc, "fracflux_r").is_some_and(|f| f > config.rex_max_fracflux);
     has_spectrum
+        && !blended
         && ned_ellipses.iter().all(|(ra, dec, ellipse)| {
             if arcsec(candidate.ra, candidate.dec, *ra, *dec) <= CORE_RADIUS_ARCSEC {
                 return false;
@@ -741,7 +747,8 @@ fn is_separate_galaxy(
                 })
                 .filter_map(|row| opt_f64(row, "flux_r"))
                 .fold(0.0, f64::max);
-            core_flux > 0.0 && flux >= MIN_FLUX_RATIO * core_flux
+            core_flux > 0.0
+                && (MIN_FLUX_RATIO * core_flux..=MAX_FLUX_RATIO * core_flux).contains(&flux)
         })
 }
 
@@ -972,6 +979,12 @@ mod tests {
                 row("knot", 30.0, 2.0, Some(0.005)),
                 row("no spectrum", 40.0, 60.0, None),
                 row("companion", 20.0, 60.0, Some(0.059)),
+                row("the galaxy itself", 25.0, 1001.0, Some(0.005)),
+                {
+                    let mut blended = row("blended", 35.0, 60.0, Some(0.059));
+                    blended.insert("fracflux_r", 0.51);
+                    blended
+                },
             ],
         );
 
