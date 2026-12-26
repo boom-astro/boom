@@ -280,7 +280,9 @@ pub(super) fn legacy_rows<'a>(
 /// NED-LVS comes first, for its curated diameters and redshift-independent
 /// distances. Legacy Survey shreds large galaxies into many rows, each of which
 /// would split the posterior among fragments of one galaxy, so a Legacy row
-/// inside an accepted NED-LVS galaxy (d_DLR <= 1) is dropped. A DESI spectrum on
+/// inside an accepted NED-LVS galaxy (d_DLR <= 1) is dropped, unless it has its
+/// own spectroscopic redshift, lies off that galaxy's centre and is not much
+/// fainter than its core. A DESI spectrum on
 /// a galaxy's centre then replaces its missing or photometric redshift, and
 /// failing that a NED spectroscopic redshift there, even from a row with no
 /// diameter or of an excluded type, and failing that a deep-field photo-z.
@@ -675,12 +677,72 @@ fn shaped_galaxies(
         let is_fragment = ned_ellipses.iter().any(|(ra, dec, ellipse)| {
             compute_dlr(candidate.ra, candidate.dec, *ra, *dec, ellipse).fractional_offset <= 1.0
         });
-        if !is_fragment {
+        if !is_fragment
+            || is_separate_galaxy(&candidate, doc, ls_docs, &ned_ellipses, xmatches, config)
+        {
             galaxies.push(candidate);
         }
     }
 
     galaxies
+}
+
+/// How far from a NED-LVS galaxy's centre a Legacy row must lie to be anything
+/// but that galaxy's core.
+const CORE_RADIUS_ARCSEC: f64 = 3.0;
+/// The faintest a second galaxy may be, as a fraction of the r-band flux of the
+/// NED-LVS galaxy's core. Fainter rows with a spectrum are mostly bright knots.
+const MIN_FLUX_RATIO: f64 = 0.1;
+
+/// Whether a Legacy row inside a NED-LVS ellipse is a galaxy in its own right:
+/// it has a spectroscopic redshift from Legacy or DESI, lies off every NED-LVS
+/// centre, and is not much fainter than the core of any galaxy containing it.
+/// A core with no Legacy flux leaves nothing to compare with, so the row is
+/// dropped.
+fn is_separate_galaxy(
+    candidate: &GalaxyCandidate,
+    doc: &Document,
+    ls_docs: &[Document],
+    ned_ellipses: &[(f64, f64, Ellipse)],
+    xmatches: &std::collections::HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+) -> bool {
+    let arcsec = |ra: f64, dec: f64, to_ra: f64, to_dec: f64| {
+        great_circle_distance(ra, dec, to_ra, to_dec) * 3600.0
+    };
+    let has_spectrum = spectroscopic_redshift(candidate).is_some()
+        || xmatches.get(&config.desi_catalog).is_some_and(|spectra| {
+            nearest_galaxy_spectrum(
+                spectra,
+                candidate.ra,
+                candidate.dec,
+                config.spectrum_match_arcsec,
+            )
+            .is_some()
+        });
+    let Some(flux) = opt_f64(doc, "flux_r") else {
+        return false;
+    };
+    has_spectrum
+        && ned_ellipses.iter().all(|(ra, dec, ellipse)| {
+            if arcsec(candidate.ra, candidate.dec, *ra, *dec) <= CORE_RADIUS_ARCSEC {
+                return false;
+            }
+            if compute_dlr(candidate.ra, candidate.dec, *ra, *dec, ellipse).fractional_offset > 1.0
+            {
+                return true;
+            }
+            let core_flux = ls_docs
+                .iter()
+                .filter(|row| {
+                    opt_f64(row, "ra")
+                        .zip(opt_f64(row, "dec"))
+                        .is_some_and(|(r, d)| arcsec(r, d, *ra, *dec) <= CORE_RADIUS_ARCSEC)
+                })
+                .filter_map(|row| opt_f64(row, "flux_r"))
+                .fold(0.0, f64::max);
+            core_flux > 0.0 && flux >= MIN_FLUX_RATIO * core_flux
+        })
 }
 
 #[cfg(test)]
@@ -886,6 +948,40 @@ mod tests {
         assert_eq!(galaxies.len(), 2, "fragments should be absorbed");
         assert_eq!(galaxies[0].catalog.as_deref(), Some(NED));
         assert_eq!(galaxies[1].objname.as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn only_a_separate_galaxy_with_a_spectrum_survives_inside_a_ned_galaxy() {
+        let config = HostGalaxyConfig::default();
+        let row = |name: &str, north_arcsec: f64, flux: f64, z_spec: Option<f64>| {
+            let mut doc = ls_doc(name, 185.728_75, 15.822_3 + north_arcsec / 3600.0);
+            doc.insert("flux_r", flux);
+            if let Some(z) = z_spec {
+                doc.insert("z_spec", z);
+            }
+            doc
+        };
+
+        let mut xmatches = HashMap::new();
+        xmatches.insert(config.ned_catalog.clone(), vec![ned_doc()]);
+        xmatches.insert(
+            config.ls_dr10_catalog.clone(),
+            vec![
+                row("core", 0.0, 100.0, Some(0.005)),
+                row("off-centre core", 2.0, 100.0, Some(0.005)),
+                row("knot", 30.0, 2.0, Some(0.005)),
+                row("no spectrum", 40.0, 60.0, None),
+                row("companion", 20.0, 60.0, Some(0.059)),
+            ],
+        );
+
+        let names: Vec<_> = collect_galaxies(&xmatches, &config)
+            .into_iter()
+            .filter(|g| g.catalog.as_deref() == Some(LS_DR10))
+            .filter_map(|g| g.objname)
+            .collect();
+
+        assert_eq!(names, ["companion"]);
     }
 
     #[test]
