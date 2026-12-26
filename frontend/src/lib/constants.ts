@@ -26,7 +26,11 @@ export const SURVEY_COLORS = {
 } as const;
 export type Survey = (typeof SURVEYS)[number];
 
-// Every Babamul Kafka topic, named `babamul.{survey}.{cross-match}.{class}`.
+// These alerts are also on their category topic: leave them out of totals.
+export const GW_TOPIC = "babamul.lsst.gw";
+
+// Every Babamul Kafka topic, named `babamul.{survey}.{cross-match}.{class}`,
+// except GW_TOPIC.
 // Listed rather than generated from the parts: the combinations aren't a full
 // product — only LSST has an `unknown` class.
 export const KAFKA_TOPICS = [
@@ -44,6 +48,7 @@ export const KAFKA_TOPICS = [
   "babamul.lsst.ztf-match.hostless",
   "babamul.lsst.no-ztf-match.unknown",
   "babamul.lsst.ztf-match.unknown",
+  GW_TOPIC,
   "babamul.roman.no-lsst-match.hosted",
   "babamul.roman.lsst-match.hosted",
   "babamul.roman.no-lsst-match.hostless",
