@@ -1,7 +1,7 @@
 import type { TopicInfo } from "@/lib/api";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
-import { KAFKA_TOPICS, SURVEYS } from "@/lib/constants";
+import { GW_TOPIC, KAFKA_TOPICS, SURVEYS } from "@/lib/constants";
 
 const NO_MATCH_COLOR = "var(--chart-4)";
 const MATCH_COLOR = "var(--chart-3)";
@@ -42,6 +42,7 @@ export default function KafkaAlertCounts({ topics, loading, error, splitByMatch 
         const surveyTopics = KAFKA_TOPICS.filter((t) => t.split(".")[1] === survey);
         const groups = new Map<string, { matched: number; noMatch: number }>();
         for (const name of surveyTopics) {
+          if (name === GW_TOPIC) continue;
           const k = keyOf(name);
           const count = countByName.get(name) ?? 0;
           const prev = groups.get(k) ?? { matched: 0, noMatch: 0 };
@@ -140,6 +141,19 @@ export default function KafkaAlertCounts({ topics, loading, error, splitByMatch 
                   </div>
                 );
               })}
+              {surveyTopics.includes(GW_TOPIC) && (
+                <div className="flex items-center flex-wrap gap-3 border-t pt-3">
+                  <code className="text-xs text-muted-foreground w-64 shrink-0 truncate" title={GW_TOPIC}>
+                    {GW_TOPIC}
+                  </code>
+                  <span className="flex-1 min-w-40 text-xs text-muted-foreground">
+                    GW counterpart candidates, also counted above
+                  </span>
+                  <span className="text-xs tabular-nums w-20 text-right">
+                    {(countByName.get(GW_TOPIC) ?? 0).toLocaleString()}
+                  </span>
+                </div>
+              )}
             </CardContent>
           </Card>
         );
