@@ -318,6 +318,10 @@ pub fn collect_galaxies(
 /// spectroscopic redshifts more than `duplicate_max_dz` apart (a background
 /// galaxy seen through a foreground one). The larger listing takes the dropped
 /// one's spectroscopic redshift when it has none.
+///
+/// NED-LVS also lists galaxy pairs and triplets (`GPair`, `GTrpl`). These are
+/// considered after every other listing, so they never absorb a galaxy. Two
+/// numbered members of one system (`NED01`, `NED02`) are never merged.
 pub(super) fn merge_duplicate_listings(
     galaxies: Vec<GalaxyCandidate>,
     config: &HostGalaxyConfig,
@@ -328,8 +332,9 @@ pub(super) fn merge_duplicate_listings(
     // depend on the order the catalogs returned them in.
     largest_first.sort_by(|&i, &j| {
         let (a, b) = (&galaxies[i], &galaxies[j]);
-        b.a_arcsec
-            .total_cmp(&a.a_arcsec)
+        is_galaxy_group(a)
+            .cmp(&is_galaxy_group(b))
+            .then_with(|| b.a_arcsec.total_cmp(&a.a_arcsec))
             .then_with(|| {
                 spectroscopic_redshift(b)
                     .is_some()
@@ -347,6 +352,7 @@ pub(super) fn merge_duplicate_listings(
         let larger = kept.iter().find_map(|(k, ellipse)| {
             let other = slots[*k].as_ref()?;
             (other.catalog == galaxy.catalog
+                && !are_different_members(other, galaxy)
                 && compute_dlr(galaxy.ra, galaxy.dec, other.ra, other.dec, ellipse)
                     .fractional_offset
                     <= config.duplicate_max_dlr
@@ -368,6 +374,24 @@ pub(super) fn merge_duplicate_listings(
         }
     }
     slots.into_iter().flatten().collect()
+}
+
+fn is_galaxy_group(galaxy: &GalaxyCandidate) -> bool {
+    matches!(galaxy.objtype.as_deref(), Some("GPair" | "GTrpl"))
+}
+
+/// Whether two names are different numbered members of one system, such as
+/// `NGC 3690 NED01` and `NGC 3690 NED02`.
+fn are_different_members(a: &GalaxyCandidate, b: &GalaxyCandidate) -> bool {
+    fn member(galaxy: &GalaxyCandidate) -> Option<(&str, &str)> {
+        let (system, number) = galaxy.objname.as_deref()?.rsplit_once(" NED")?;
+        let numbered = !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit());
+        numbered.then_some((system, number))
+    }
+    matches!(
+        (member(a), member(b)),
+        (Some((system_a, a)), Some((system_b, b))) if system_a == system_b && a != b
+    )
 }
 
 fn spectroscopic_redshift(galaxy: &GalaxyCandidate) -> Option<f64> {
@@ -1775,6 +1799,42 @@ mod duplicate_tests {
                 "order {order:?}"
             );
         }
+    }
+
+    fn listing(name: &str, objtype: &str, diam_arcsec: f64, z: Option<f64>) -> Document {
+        let mut row = ned(name, 0.0, z.map(|z| (z, "SPEC")));
+        row.insert("objtype", objtype);
+        row.insert("Diam", diam_arcsec);
+        row
+    }
+
+    #[test]
+    fn a_pair_or_triplet_does_not_absorb_a_galaxy() {
+        for group in ["GPair", "GTrpl"] {
+            for diam in [60.0, 90.0] {
+                let galaxies = collect_ned(vec![
+                    listing("IC 1008", group, diam, Some(0.022)),
+                    listing("IC 1008 NED02", "G", 60.0, None),
+                ]);
+                assert_eq!(names(&galaxies), ["IC 1008 NED02"], "{group} {diam}");
+                // The galaxy takes the redshift of the pair it absorbs.
+                assert_eq!(galaxies[0].redshift, Some(0.022), "{group} {diam}");
+            }
+        }
+    }
+
+    #[test]
+    fn numbered_members_of_one_system_are_not_merged() {
+        let rows = |second: &str| {
+            vec![
+                listing("UGC 03141 NED01", "G", 60.0, None),
+                listing(second, "G", 40.0, None),
+            ]
+        };
+        assert_eq!(collect_ned(rows("UGC 03141 NED02")).len(), 2);
+        // Another name for the same galaxy is still merged, member or not.
+        assert_eq!(collect_ned(rows("UGC 03141")).len(), 1);
+        assert_eq!(collect_ned(rows("MCG +00-00-001 NED02")).len(), 1);
     }
 
     #[test]
