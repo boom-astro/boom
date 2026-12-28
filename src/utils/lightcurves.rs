@@ -145,10 +145,10 @@ where
     let mut detections = DetectionHistory::default();
     let mut positives: Vec<f64> = Vec::new();
 
-    // Forced epochs widen the activity span and are counted, but are kept out
-    // of the counts and episodes below, which filters already read.
+    // Positive forced epochs widen the activity span and are counted, but are kept
+    // out of the counts and episodes below, which filters already read.
     for (jd, snr) in forced {
-        if jd > ref_jd {
+        if jd > ref_jd || snr.is_some_and(|s| s < 0.0) {
             continue;
         }
         detections.n_forced_detections += 1;
@@ -728,13 +728,17 @@ pub struct DetectionHistory {
     pub n_pos_30d: i32,
     /// Negative detections in the 30 days ending at the alert epoch.
     pub n_neg_30d: i32,
-    /// JD the position first reached the detection threshold in any band,
-    /// forced photometry included. `jdstarthist` counts alert-level detections
-    /// only, so a position already varying below that threshold looks new.
+    /// JD the position first reached the detection threshold in any band, from
+    /// alert-level detections of either sign and positive forced epochs.
+    /// `jdstarthist` counts alert-level detections only, so a position already
+    /// varying below that threshold looks new. Older alerts also counted negative
+    /// forced epochs: check the sign in `fp_hists`.
     pub first_activity_jd: Option<f64>,
     /// JD of the latest such epoch, giving the span when paired with the first.
+    /// Older alerts also counted negative forced epochs.
     pub last_detection_jd: Option<f64>,
-    /// Forced epochs that reached the threshold, alongside `ndethist`.
+    /// Positive forced epochs that reached the threshold, alongside `ndethist`.
+    /// Older alerts also counted negative ones.
     pub n_forced_detections: i32,
     /// JD of the first positive alert-level detection.
     pub first_pos_jd: Option<f64>,
@@ -1270,7 +1274,11 @@ mod tests {
     fn test_forced_epochs_predate_the_first_alert_detection() {
         use super::summarise_detections;
         let alerts = vec![(2500.0, Some(false))];
-        let forced = vec![(2486.45, Some(6.0)), (2494.37, Some(-6.0))];
+        let forced = vec![
+            (2470.0, Some(-6.0)),
+            (2486.45, Some(6.0)),
+            (2494.37, Some(4.0)),
+        ];
         let (d, _) = summarise_detections(alerts, forced, REF, EPISODE_GAP_DAYS);
 
         assert_eq!(d.first_activity_jd, Some(2486.45));

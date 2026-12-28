@@ -85,7 +85,7 @@ pub const DERIVATIONS: &[(&str, u32)] = &[
     ("sso", 4),
     // rock, star, near_brightstar and stationary.
     ("crossmatch_flags", 4),
-    ("detection_history", 2),
+    ("detection_history", 3),
     ("variability", 1),
     // hosted, best_host. Also bump when the DLR scoring parameters change: hosts are rewritten in place.
     ("host_association", 16),
