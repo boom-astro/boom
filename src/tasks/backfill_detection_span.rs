@@ -12,7 +12,7 @@
 //!
 //! The arrays are read straight from `<survey>_alerts_aux`: `magpsf` is stored
 //! on a forced epoch only when it cleared the detection threshold, so its
-//! presence is the test, and no flux has to be reconverted here.
+//! presence is the test, with the sign from `psfFlux`.
 //!
 //! **Idempotent.** The span is recomputed from the stored arrays rather than
 //! amended, so a second run over the same alerts writes the same values.
@@ -145,7 +145,7 @@ struct CandidateJd {
 struct ObjectHistory {
     /// `(jd, is_negative)` for alert-level detections.
     detections: Vec<(f64, Option<bool>)>,
-    /// JD of each forced epoch that cleared the threshold.
+    /// JD of each positive forced epoch that cleared the threshold.
     forced: Vec<f64>,
 }
 
@@ -176,7 +176,9 @@ fn history_from_aux(aux: &Document) -> ObjectHistory {
     if let Ok(points) = aux.get_array("fp_hists") {
         for point in points.iter().filter_map(|p| p.as_document()) {
             // magpsf is written only above the threshold, so it marks a detection.
-            if f64_at(point, "magpsf").is_none() {
+            if f64_at(point, "magpsf").is_none()
+                || f64_at(point, "psfFlux").is_some_and(|f| f < 0.0)
+            {
                 continue;
             }
             if let Some(jd) = f64_at(point, "jd") {
@@ -211,7 +213,7 @@ async fn flush(
         .find(doc! { "_id": { "$in": &object_ids } })
         .projection(doc! {
             "prv_candidates.jd": 1, "prv_candidates.psfFlux": 1,
-            "fp_hists.jd": 1, "fp_hists.magpsf": 1,
+            "fp_hists.jd": 1, "fp_hists.magpsf": 1, "fp_hists.psfFlux": 1,
         })
         .batch_size(CURSOR_BATCH_SIZE)
         .await?;
@@ -410,6 +412,7 @@ mod tests {
                 doc! { "jd": 2461003.5 },
             ],
             "fp_hists": [
+                doc! { "jd": 2460980.5, "psfFlux": -700.0, "snr_psf": 3.9, "magpsf": 19.3 },
                 // Above threshold: magpsf is present.
                 doc! { "jd": 2460990.5, "psfFlux": 800.0, "snr_psf": 4.4, "magpsf": 19.2 },
                 // Below: the converter leaves magpsf off entirely.
