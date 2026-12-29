@@ -615,6 +615,69 @@ mod tests {
         assert!((900.0..905.0).contains(&off(&ZTF)), "{}", off(&ZTF));
     }
 
+    /// From Roman it is degrees from where the ground sees it that night.
+    #[test]
+    fn test_names_a_passing_object_from_roman_and_from_the_ground() {
+        use crate::utils::heliolinc::{state_to_elements, State};
+        use crate::utils::linking::{find_tracklets, TrackletConfig};
+        let jd = 2_461_330.7;
+        let earth = earth_position_utc(jd);
+        let (before, after) = (earth_position_utc(jd - 0.5), earth_position_utc(jd + 0.5));
+        let state = State {
+            pos: std::array::from_fn(|k| earth[k] + [0.06, 0.12, 0.03][k]),
+            vel: std::array::from_fn(|k| after[k] - before[k] + [0.0003, -0.0006, 0.0006][k]),
+        };
+        let mut orbits = catalogue();
+        orbits.push(OrbitEntry {
+            designation: "passing".to_string(),
+            elements: state_to_elements(&state, jd).expect("bound"),
+            uncertainty: None,
+        });
+        let detections: Vec<Detection> = [None, Some(ROMAN)]
+            .into_iter()
+            .flat_map(|site| (0..3).map(move |n| (site, n)))
+            .enumerate()
+            .map(|(id, (site, n))| {
+                let jd = jd + 0.02 * n as f64;
+                let (ra, dec) = predict_radec_from(&orbits[2].elements, jd, &site.unwrap_or(ZTF));
+                Detection {
+                    id: id as i64,
+                    jd,
+                    ra,
+                    dec,
+                    mag: Some(19.0),
+                    mag_err: Some(0.1),
+                    band: Some('r'),
+                    site,
+                }
+            })
+            .collect();
+        let (ground, roman) = (&detections[0], &detections[3]);
+        let apart = angular_separation_deg(ground.ra, ground.dec, roman.ra, roman.dec);
+        assert!(apart > 2.0, "{apart} deg");
+        let cfg = IdentifyConfig::default();
+        let found = identify(&detections, &orbits, &cfg);
+        assert_eq!(found.len(), 6);
+        assert!(found.iter().all(|m| m.designation == "passing"));
+
+        let tracklets: Vec<Tracklet> = detections
+            .chunks(3)
+            .flat_map(|dets| find_tracklets(dets, &TrackletConfig::default()))
+            .collect();
+        assert_eq!(tracklets.len(), 2);
+        let known = known_tracklets(
+            &tracklets,
+            &detections,
+            &orbits,
+            &cfg,
+            &MotionRule::default(),
+        );
+        assert!(
+            known.iter().all(|k| k.as_deref() == Some("passing")),
+            "{known:?}"
+        );
+    }
+
     fn catalogue() -> Vec<OrbitEntry> {
         vec![
             OrbitEntry {

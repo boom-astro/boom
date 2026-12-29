@@ -398,8 +398,9 @@ mod tests {
     use crate::utils::heliolinc::magnitude_term;
     use crate::utils::identify::predict_radec_from;
     use crate::utils::orbit_fit::fit_orbit;
-    use crate::utils::sso_geometry::earth_position_utc;
-    use crate::utils::sso_geometry::{heliocentric_position, OrbitalElements, ZTF};
+    use crate::utils::sso_geometry::{
+        earth_position_utc, heliocentric_position, OrbitalElements, ZTF,
+    };
 
     fn object(mean_anomaly: f64) -> OrbitalElements {
         OrbitalElements::elliptical(2460012.0, 2.44, 0.08, 7.5, 90.0, 141.0, mean_anomaly)
@@ -418,13 +419,22 @@ mod tests {
     }
 
     fn seen(el: &OrbitalElements, nights: &[f64], first_id: i64) -> Vec<Detection> {
+        seen_from(el, nights, first_id, None)
+    }
+
+    fn seen_from(
+        el: &OrbitalElements,
+        nights: &[f64],
+        first_id: i64,
+        site: Option<Site>,
+    ) -> Vec<Detection> {
         nights
             .iter()
             .enumerate()
             .flat_map(|(n, &start)| {
                 (0..2).map(move |visit| {
                     let jd = start + 0.05 * visit as f64;
-                    let (ra, dec) = predict_radec_from(el, jd, &ZTF);
+                    let (ra, dec) = predict_radec_from(el, jd, &site.unwrap_or(ZTF));
                     Detection {
                         id: first_id + (n * 2 + visit) as i64,
                         jd,
@@ -433,7 +443,7 @@ mod tests {
                         mag: Some(apparent_mag(el, jd)),
                         mag_err: Some(0.1),
                         band: Some('r'),
-                        site: None,
+                        site,
                     }
                 })
             })
@@ -496,6 +506,25 @@ mod tests {
         let ids: HashSet<i64> = attached.iter().map(|d| d.id).collect();
         assert_eq!(ids, same.iter().map(|d| d.id).collect());
         assert!(fit.rms_arcsec <= 2.0);
+    }
+
+    /// Roman and the ground see it arcminutes apart on the same night.
+    #[test]
+    fn test_what_roman_saw_joins_a_track_from_the_ground() {
+        let el = OrbitalElements::elliptical(2461320.0, 2.44, 0.08, 7.5, 90.0, 141.0, 218.0);
+        let target = stored(&el, &STORED_NIGHTS.map(|jd| jd + 1310.0));
+        let later = [2461330.70, 2461331.72];
+        let roman = seen_from(&el, &later, 100, Some(ROMAN));
+        let ground = seen(&el, &later, 200);
+        let apart =
+            angular_separation_deg(roman[0].ra, roman[0].dec, ground[0].ra, ground[0].dec) * 60.0;
+        assert!(apart > 5.0, "{apart} arcmin");
+        let mut pool = Pool::new(roman.iter().chain(&ground).copied(), &ZTF);
+        let (attached, fit) = pool
+            .attach(&target, &ZTF, 2.0, Conics::Bound)
+            .expect("attaches");
+        assert_eq!(attached.len(), roman.len() + ground.len());
+        assert!(fit.rms_arcsec < 0.5, "{}", fit.rms_arcsec);
     }
 
     #[test]

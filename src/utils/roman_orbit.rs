@@ -56,6 +56,7 @@ pub fn geocentric(jd: f64) -> Option<[f64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::sso_geometry::norm;
 
     /// The position in the header of r0108301001001001001_0001_wfi01_f146, less
     /// that of the Earth from ERFA.
@@ -71,13 +72,15 @@ mod tests {
     #[test]
     fn stays_near_the_second_lagrange_point() {
         let (first, last) = (ORBIT[0].jd, ORBIT[ORBIT.len() - 1].jd);
-        let mut jd = first + 30.0;
-        while jd < last - 1.0 {
-            if let Some(position) = geocentric(jd) {
-                let distance = position.iter().map(|v| v * v).sum::<f64>().sqrt() * AU_KM;
-                assert!((1.0e6..2.0e6).contains(&distance), "{distance} km at {jd}");
+        for rows in ORBIT.windows(2).filter(|rows| rows[0].jd > first + 30.0) {
+            let jd = (rows[0].jd + rows[1].jd) / 2.0;
+            let position = geocentric(jd);
+            if rows[1].jd - rows[0].jd > STEP_DAYS {
+                assert_eq!(position, None, "{jd} is in a gap");
+                continue;
             }
-            jd += 0.7;
+            let distance = norm(&position.unwrap()) * AU_KM;
+            assert!((1.0e6..2.0e6).contains(&distance), "{distance} km at {jd}");
         }
         assert_eq!(geocentric(first - 1.0), None);
         assert_eq!(geocentric(last + 1.0), None);
