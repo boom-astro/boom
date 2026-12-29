@@ -176,8 +176,10 @@ fn history_from_aux(aux: &Document) -> ObjectHistory {
     if let Ok(points) = aux.get_array("fp_hists") {
         for point in points.iter().filter_map(|p| p.as_document()) {
             // magpsf is written only above the threshold, so it marks a detection.
+            // A nonzero procstatus is a bad ZTF point, dropped by enrichment too.
             if f64_at(point, "magpsf").is_none()
                 || f64_at(point, "psfFlux").is_some_and(|f| f < 0.0)
+                || point.get_str("procstatus").is_ok_and(|s| s != "0")
             {
                 continue;
             }
@@ -214,6 +216,7 @@ async fn flush(
         .projection(doc! {
             "prv_candidates.jd": 1, "prv_candidates.psfFlux": 1,
             "fp_hists.jd": 1, "fp_hists.magpsf": 1, "fp_hists.psfFlux": 1,
+            "fp_hists.procstatus": 1,
         })
         .batch_size(CURSOR_BATCH_SIZE)
         .await?;
@@ -412,6 +415,7 @@ mod tests {
                 doc! { "jd": 2461003.5 },
             ],
             "fp_hists": [
+                doc! { "jd": 2460970.5, "psfFlux": 900.0, "magpsf": 19.1, "procstatus": "56" },
                 doc! { "jd": 2460980.5, "psfFlux": -700.0, "snr_psf": 3.9, "magpsf": 19.3 },
                 // Above threshold: magpsf is present.
                 doc! { "jd": 2460990.5, "psfFlux": 800.0, "snr_psf": 4.4, "magpsf": 19.2 },
