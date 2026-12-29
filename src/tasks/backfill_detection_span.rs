@@ -39,7 +39,7 @@ use mongodb::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use utoipa::ToSchema;
 
@@ -268,6 +268,7 @@ async fn run_shard(
     batch_size: usize,
     dry_run: bool,
     pb: Progress,
+    canceled: Arc<AtomicBool>,
 ) -> Result<u64, mongodb::error::Error> {
     let client = alerts.client().clone();
     let mut find_filter = filter;
@@ -290,6 +291,9 @@ async fn run_shard(
     let mut batch: Vec<AlertRow> = Vec::with_capacity(batch_size);
     let mut written = 0u64;
     while let Some(row) = cursor.try_next().await? {
+        if canceled.load(Ordering::Relaxed) {
+            break;
+        }
         batch.push(row);
         if batch.len() >= batch_size {
             written += flush(&mut batch, &aux, &client, &alert_ns, dry_run, &pb).await?;
@@ -348,10 +352,11 @@ pub async fn run(
         let aux = aux.clone();
         let alert_ns = alert_ns.clone();
         let pb = pb.clone();
+        let canceled = ctx.cancel_flag();
         let (batch_size, dry_run) = (params.batch_size, params.dry_run);
         handles.push(tokio::spawn(async move {
             run_shard(
-                alerts, aux, alert_ns, filter, cutoff_jd, batch_size, dry_run, pb,
+                alerts, aux, alert_ns, filter, cutoff_jd, batch_size, dry_run, pb, canceled,
             )
             .await
         }));
