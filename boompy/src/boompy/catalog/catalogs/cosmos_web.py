@@ -69,6 +69,15 @@ KEPT = [
     "axratio_sersic",
 ]
 
+#: The release writes 998, 999, -99 or -99.9 here for a missing value.
+MISSING_AS_SENTINEL = [
+    "zfinal",
+    "mass_med",
+    "sfr_med",
+    "mag_model_f277w",
+    "mag_model_f444w",
+]
+
 
 def staged_file() -> Path:
     root = (
@@ -144,6 +153,9 @@ def galaxies(start: int, stop: int) -> pa.Table:
             keep
         ]
     out["id"] = out["id"].astype(np.int64)
+    for name in MISSING_AS_SENTINEL:
+        values = out[name]
+        out[name] = pa.array(values, mask=(values < -90) | (values > 990))
     return pa.table(out)
 
 
