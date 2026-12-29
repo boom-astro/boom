@@ -6,6 +6,8 @@ use crate::utils::sso_geometry::TT_MINUS_UTC_DAYS;
 use std::sync::LazyLock;
 
 const AU_KM: f64 = 149_597_870.7;
+/// As in `scripts/update_roman_orbit.py`.
+const STEP_DAYS: f64 = 2.0;
 
 struct Epoch {
     jd: f64,
@@ -34,12 +36,15 @@ static ORBIT: LazyLock<Vec<Epoch>> = LazyLock::new(|| {
 });
 
 /// Equatorial position from the center of the Earth at `jd` (UTC), au.
-/// `None` outside the table.
+/// `None` outside the table and where it skips epochs.
 pub fn geocentric(jd: f64) -> Option<[f64; 3]> {
     let jd = jd + TT_MINUS_UTC_DAYS;
     let next = ORBIT.partition_point(|epoch| epoch.jd <= jd);
     let (a, b) = (ORBIT.get(next.checked_sub(1)?)?, ORBIT.get(next)?);
     let step = b.jd - a.jd;
+    if step > STEP_DAYS {
+        return None;
+    }
     let s = (jd - a.jd) / step;
     let r = 1.0 - s;
     Some(std::array::from_fn(|k| {
@@ -68,14 +73,10 @@ mod tests {
         let (first, last) = (ORBIT[0].jd, ORBIT[ORBIT.len() - 1].jd);
         let mut jd = first + 30.0;
         while jd < last - 1.0 {
-            let distance = geocentric(jd)
-                .unwrap()
-                .iter()
-                .map(|v| v * v)
-                .sum::<f64>()
-                .sqrt()
-                * AU_KM;
-            assert!((1.0e6..2.0e6).contains(&distance), "{distance} km at {jd}");
+            if let Some(position) = geocentric(jd) {
+                let distance = position.iter().map(|v| v * v).sum::<f64>().sqrt() * AU_KM;
+                assert!((1.0e6..2.0e6).contains(&distance), "{distance} km at {jd}");
+            }
             jd += 0.7;
         }
         assert_eq!(geocentric(first - 1.0), None);

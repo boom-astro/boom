@@ -6,7 +6,7 @@ use crate::utils::orbit_fit::{
     fit_within, predict_radec, predict_radec_seen_from, within_sigmas, Observation, OrbitFit,
 };
 use crate::utils::sso_geometry::{
-    earth_position_utc, norm, observer_position, Site, EARTH_RADIUS_AU,
+    norm, observer_position, viewpoint, Site, EARTH_RADIUS_AU, ROMAN,
 };
 use crate::utils::tracks::{bridged, member_of, within_reach};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -185,7 +185,7 @@ impl Night {
         Night {
             samples: std::array::from_fn(|k| {
                 let jd = first + step * k as f64;
-                (jd, earth_position_utc(jd))
+                (jd, viewpoint(jd, detections[0].0.site.as_ref()))
             }),
             detections,
         }
@@ -193,19 +193,22 @@ impl Night {
 }
 
 pub struct Pool {
-    nights: BTreeMap<i64, Night>,
+    nights: BTreeMap<(i64, bool), Night>,
     taken: HashSet<i64>,
 }
 
 impl Pool {
     pub fn new(detections: impl IntoIterator<Item = Detection>, site: &Site) -> Self {
         let mut observers: HashMap<(u64, Option<&str>), [f64; 3]> = HashMap::new();
-        let mut nights: BTreeMap<i64, Vec<(Detection, [f64; 3])>> = BTreeMap::new();
+        let mut nights: BTreeMap<(i64, bool), Vec<(Detection, [f64; 3])>> = BTreeMap::new();
         for d in detections {
             let observer = *observers
                 .entry((d.jd.to_bits(), d.site.map(|s| s.mpc_code)))
                 .or_insert_with(|| observer_of(&d, site));
-            nights.entry(d.night()).or_default().push((d, observer));
+            nights
+                .entry((d.night(), d.site == Some(ROMAN)))
+                .or_default()
+                .push((d, observer));
         }
         Pool {
             nights: nights
@@ -395,6 +398,7 @@ mod tests {
     use crate::utils::heliolinc::magnitude_term;
     use crate::utils::identify::predict_radec_from;
     use crate::utils::orbit_fit::fit_orbit;
+    use crate::utils::sso_geometry::earth_position_utc;
     use crate::utils::sso_geometry::{heliocentric_position, OrbitalElements, ZTF};
 
     fn object(mean_anomaly: f64) -> OrbitalElements {

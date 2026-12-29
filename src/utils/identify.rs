@@ -12,8 +12,8 @@ use crate::utils::mpcorb::is_comet_designation;
 use crate::utils::orbit_fit::C_AU_PER_DAY;
 pub use crate::utils::outburst::median;
 use crate::utils::sso_geometry::{
-    earth_position_utc, heliocentric_position, observer_position, OrbitalElements, Site,
-    TT_MINUS_UTC_DAYS, ZTF,
+    earth_position_utc, heliocentric_position, observer_position, viewpoint, OrbitalElements, Site,
+    ROMAN, TT_MINUS_UTC_DAYS, ZTF,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -187,12 +187,18 @@ pub struct NightPaths {
 }
 
 impl NightPaths {
-    pub fn new(orbits: &[OrbitEntry], first: f64, last: f64, radius_deg: f64) -> Self {
+    pub fn new(
+        orbits: &[OrbitEntry],
+        first: f64,
+        last: f64,
+        radius_deg: f64,
+        site: Option<&Site>,
+    ) -> Self {
         let place = |jd: f64| -> Vec<(f64, f64)> {
-            let earth = earth_position_utc(jd);
+            let observer = viewpoint(jd, site);
             orbits
                 .par_iter()
-                .map(|o| radec_from_ecliptic(&light_time_corrected(&o.elements, jd, &earth)))
+                .map(|o| radec_from_ecliptic(&light_time_corrected(&o.elements, jd, &observer)))
                 .collect()
         };
         let start = place(first);
@@ -261,20 +267,29 @@ pub fn identify(
     orbits: &[OrbitEntry],
     cfg: &IdentifyConfig,
 ) -> Vec<Match> {
-    let mut by_night: HashMap<i64, Vec<&Detection>> = HashMap::new();
+    let mut by_night: HashMap<(i64, bool), Vec<&Detection>> = HashMap::new();
     for d in detections {
-        by_night.entry(d.night()).or_default().push(d);
+        by_night
+            .entry((d.night(), d.site == Some(ROMAN)))
+            .or_default()
+            .push(d);
     }
 
     // Sorted, since a HashMap's order would carry into `matches`.
-    let mut nights: Vec<(i64, Vec<&Detection>)> = by_night.into_iter().collect();
+    let mut nights: Vec<((i64, bool), Vec<&Detection>)> = by_night.into_iter().collect();
     nights.sort_by_key(|(night, _)| *night);
 
     let mut matches = Vec::new();
     for (_, dets) in nights {
         let first = dets.iter().map(|d| d.jd).fold(f64::INFINITY, f64::min);
         let last = dets.iter().map(|d| d.jd).fold(f64::NEG_INFINITY, f64::max);
-        let paths = NightPaths::new(orbits, first, last, cfg.coarse_radius_deg);
+        let paths = NightPaths::new(
+            orbits,
+            first,
+            last,
+            cfg.coarse_radius_deg,
+            dets[0].site.as_ref(),
+        );
 
         let found: Vec<Match> = dets
             .par_iter()
@@ -478,16 +493,25 @@ pub fn known_tracklets(
     rule: &MotionRule,
 ) -> Vec<Option<String>> {
     let by_id: HashMap<i64, &Detection> = detections.iter().map(|d| (d.id, d)).collect();
-    let mut by_night: HashMap<i64, Vec<usize>> = HashMap::new();
+    let mut by_night: HashMap<(i64, bool), Vec<usize>> = HashMap::new();
     for (k, t) in tracklets.iter().enumerate() {
-        by_night.entry(t.night()).or_default().push(k);
+        by_night
+            .entry((t.night(), t.site == Some(ROMAN)))
+            .or_default()
+            .push(k);
     }
     let mut known = vec![None; tracklets.len()];
     for members in by_night.into_values() {
         let epochs = members.iter().map(|&k| tracklets[k].jd_ref);
         let first = epochs.clone().fold(f64::INFINITY, f64::min);
         let last = epochs.fold(f64::NEG_INFINITY, f64::max);
-        let paths = NightPaths::new(orbits, first, last, cfg.coarse_radius_deg);
+        let paths = NightPaths::new(
+            orbits,
+            first,
+            last,
+            cfg.coarse_radius_deg,
+            tracklets[members[0]].site.as_ref(),
+        );
         let found: Vec<(usize, Option<usize>)> = members
             .par_iter()
             .map(|&k| {
