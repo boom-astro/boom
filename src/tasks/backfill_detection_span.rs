@@ -272,6 +272,10 @@ async fn run_shard(
     let client = alerts.client().clone();
     let mut find_filter = filter;
     find_filter.insert("candidate.jd", doc! { "$gte": cutoff_jd });
+    // Alerts are stored after they are observed; without this the first shard walks the whole archive.
+    if find_filter.contains_key("$or") {
+        find_filter.insert("created_at", doc! { "$gte": cutoff_jd });
+    }
 
     let mut cursor = alerts
         .find(find_filter)
