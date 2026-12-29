@@ -561,6 +561,7 @@ fn displacement((from, to): ((f64, f64), (f64, f64)), center: (f64, f64)) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::sso_geometry::ROMAN;
 
     fn ceres_like() -> OrbitalElements {
         OrbitalElements::elliptical(2460000.5, 2.7658, 0.0785, 10.588, 80.25, 73.6, 100.0)
@@ -568,6 +569,26 @@ mod tests {
 
     fn pallas_like() -> OrbitalElements {
         OrbitalElements::elliptical(2460000.5, 2.7696, 0.2307, 34.93, 172.89, 310.97, 254.25)
+    }
+
+    /// Eros as Horizons places it from Roman, 15' from where Palomar sees it.
+    #[test]
+    fn predicts_where_roman_sees_an_asteroid() {
+        let eros = OrbitalElements::elliptical(
+            2_461_313.5,
+            1.458_268_01,
+            0.222_848_061,
+            10.828_554_72,
+            304.267_998_2,
+            178.923_097_4,
+            125.755_095_35,
+        );
+        let off = |site| {
+            let (ra, dec) = predict_radec_from(&eros, 2_461_316.0, site);
+            angular_separation_deg(ra, dec, 236.667_809_668, -25.143_004_116) * 3600.0
+        };
+        assert!(off(&ROMAN) < 0.1, "{}", off(&ROMAN));
+        assert!((900.0..905.0).contains(&off(&ZTF)), "{}", off(&ZTF));
     }
 
     fn catalogue() -> Vec<OrbitEntry> {

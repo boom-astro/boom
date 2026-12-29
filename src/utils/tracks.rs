@@ -14,7 +14,7 @@ use crate::utils::db::is_duplicate_key;
 use crate::utils::enums::Survey;
 use crate::utils::heliolinc::MU;
 use crate::utils::linking::{night_at, Detection};
-use crate::utils::sso_geometry::{dot, norm, Site, DECAM, RUBIN, WINTER, ZTF};
+use crate::utils::sso_geometry::{dot, norm, Site, DECAM, ROMAN, RUBIN, WINTER, ZTF};
 use mongodb::bson::{doc, Document};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -408,6 +408,7 @@ pub fn site_survey(site: Option<&Site>) -> Option<Survey> {
         Some("X05") => Some(Survey::Lsst),
         Some("W84") => Some(Survey::Decam),
         Some("675") => Some(Survey::Winter),
+        Some("289") => Some(Survey::Roman),
         _ => None,
     }
 }
@@ -447,12 +448,13 @@ fn legacy_member(id: i64) -> Member {
 /// `None` for ZTF, the default site of every fit.
 pub fn survey_site(survey: &Survey) -> Option<Site> {
     match survey {
-        Survey::Ztf | Survey::Askap | Survey::Argus | Survey::Roman => None,
+        Survey::Ztf | Survey::Askap | Survey::Argus => None,
         // Spectra never enter tracks; they carry no site.
         Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => None,
         Survey::Lsst => Some(RUBIN),
         Survey::Decam => Some(DECAM),
         Survey::Winter => Some(WINTER),
+        Survey::Roman => Some(ROMAN),
     }
 }
 
