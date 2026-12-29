@@ -329,10 +329,14 @@ pub(super) fn merge_duplicate_listings(
     config: &HostGalaxyConfig,
 ) -> Vec<GalaxyCandidate> {
     let mut largest_first: Vec<usize> = (0..galaxies.len()).collect();
-    // Among listings of exactly the same size, one with a spectroscopic redshift goes
-    // first, then the one nearest the centre of the ellipse, and then they are ordered
-    // by position, so which one is kept does not depend on the order the catalogs
-    // returned them in.
+    // Among listings of exactly the same size, numbered members listed with another
+    // member go first, then one with a spectroscopic redshift, then the one nearest the
+    // centre of the ellipse, and then they are ordered by position, so which one is kept
+    // does not depend on the order the catalogs returned them in.
+    let is_paired_member: Vec<bool> = galaxies
+        .iter()
+        .map(|g| galaxies.iter().any(|other| are_different_members(other, g)))
+        .collect();
     let off_centre: Vec<f64> = galaxies
         .iter()
         .map(|g| offset_from_ellipse_centre(g, legacy, config))
@@ -342,6 +346,7 @@ pub(super) fn merge_duplicate_listings(
         is_galaxy_group(a)
             .cmp(&is_galaxy_group(b))
             .then_with(|| b.a_arcsec.total_cmp(&a.a_arcsec))
+            .then_with(|| is_paired_member[j].cmp(&is_paired_member[i]))
             .then_with(|| {
                 spectroscopic_redshift(b)
                     .is_some()
@@ -1907,6 +1912,19 @@ mod duplicate_tests {
         // Another name for the same galaxy is still merged, member or not.
         assert_eq!(collect_ned(rows("UGC 03141")).len(), 1);
         assert_eq!(collect_ned(rows("MCG +00-00-001 NED02")).len(), 1);
+    }
+
+    #[test]
+    fn an_equal_sized_alias_does_not_absorb_two_numbered_members() {
+        let galaxies = collect_ned(vec![
+            ned("6dF J0045192-034136", 0.0, Some((0.0684, "SPEC"))),
+            ned("MCG -01-03-008 NED01", 3.0, None),
+            ned("MCG -01-03-008 NED02", 6.0, None),
+        ]);
+        assert_eq!(
+            names(&galaxies),
+            ["MCG -01-03-008 NED01", "MCG -01-03-008 NED02"]
+        );
     }
 
     #[test]
