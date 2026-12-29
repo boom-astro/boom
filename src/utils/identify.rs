@@ -12,8 +12,8 @@ use crate::utils::mpcorb::is_comet_designation;
 use crate::utils::orbit_fit::C_AU_PER_DAY;
 pub use crate::utils::outburst::median;
 use crate::utils::sso_geometry::{
-    earth_position_utc, heliocentric_position, observer_position, OrbitalElements, Site,
-    TT_MINUS_UTC_DAYS, ZTF,
+    earth_position_utc, heliocentric_position, observer_position, viewpoint, OrbitalElements, Site,
+    ROMAN, TT_MINUS_UTC_DAYS, ZTF,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -187,12 +187,18 @@ pub struct NightPaths {
 }
 
 impl NightPaths {
-    pub fn new(orbits: &[OrbitEntry], first: f64, last: f64, radius_deg: f64) -> Self {
+    pub fn new(
+        orbits: &[OrbitEntry],
+        first: f64,
+        last: f64,
+        radius_deg: f64,
+        site: Option<&Site>,
+    ) -> Self {
         let place = |jd: f64| -> Vec<(f64, f64)> {
-            let earth = earth_position_utc(jd);
+            let observer = viewpoint(jd, site);
             orbits
                 .par_iter()
-                .map(|o| radec_from_ecliptic(&light_time_corrected(&o.elements, jd, &earth)))
+                .map(|o| radec_from_ecliptic(&light_time_corrected(&o.elements, jd, &observer)))
                 .collect()
         };
         let start = place(first);
@@ -261,20 +267,29 @@ pub fn identify(
     orbits: &[OrbitEntry],
     cfg: &IdentifyConfig,
 ) -> Vec<Match> {
-    let mut by_night: HashMap<i64, Vec<&Detection>> = HashMap::new();
+    let mut by_night: HashMap<(i64, bool), Vec<&Detection>> = HashMap::new();
     for d in detections {
-        by_night.entry(d.night()).or_default().push(d);
+        by_night
+            .entry((d.night(), d.site == Some(ROMAN)))
+            .or_default()
+            .push(d);
     }
 
     // Sorted, since a HashMap's order would carry into `matches`.
-    let mut nights: Vec<(i64, Vec<&Detection>)> = by_night.into_iter().collect();
+    let mut nights: Vec<((i64, bool), Vec<&Detection>)> = by_night.into_iter().collect();
     nights.sort_by_key(|(night, _)| *night);
 
     let mut matches = Vec::new();
     for (_, dets) in nights {
         let first = dets.iter().map(|d| d.jd).fold(f64::INFINITY, f64::min);
         let last = dets.iter().map(|d| d.jd).fold(f64::NEG_INFINITY, f64::max);
-        let paths = NightPaths::new(orbits, first, last, cfg.coarse_radius_deg);
+        let paths = NightPaths::new(
+            orbits,
+            first,
+            last,
+            cfg.coarse_radius_deg,
+            dets[0].site.as_ref(),
+        );
 
         let found: Vec<Match> = dets
             .par_iter()
@@ -478,16 +493,25 @@ pub fn known_tracklets(
     rule: &MotionRule,
 ) -> Vec<Option<String>> {
     let by_id: HashMap<i64, &Detection> = detections.iter().map(|d| (d.id, d)).collect();
-    let mut by_night: HashMap<i64, Vec<usize>> = HashMap::new();
+    let mut by_night: HashMap<(i64, bool), Vec<usize>> = HashMap::new();
     for (k, t) in tracklets.iter().enumerate() {
-        by_night.entry(t.night()).or_default().push(k);
+        by_night
+            .entry((t.night(), t.site == Some(ROMAN)))
+            .or_default()
+            .push(k);
     }
     let mut known = vec![None; tracklets.len()];
     for members in by_night.into_values() {
         let epochs = members.iter().map(|&k| tracklets[k].jd_ref);
         let first = epochs.clone().fold(f64::INFINITY, f64::min);
         let last = epochs.fold(f64::NEG_INFINITY, f64::max);
-        let paths = NightPaths::new(orbits, first, last, cfg.coarse_radius_deg);
+        let paths = NightPaths::new(
+            orbits,
+            first,
+            last,
+            cfg.coarse_radius_deg,
+            tracklets[members[0]].site.as_ref(),
+        );
         let found: Vec<(usize, Option<usize>)> = members
             .par_iter()
             .map(|&k| {
@@ -561,6 +585,7 @@ fn displacement((from, to): ((f64, f64), (f64, f64)), center: (f64, f64)) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::sso_geometry::ROMAN;
 
     fn ceres_like() -> OrbitalElements {
         OrbitalElements::elliptical(2460000.5, 2.7658, 0.0785, 10.588, 80.25, 73.6, 100.0)
@@ -568,6 +593,89 @@ mod tests {
 
     fn pallas_like() -> OrbitalElements {
         OrbitalElements::elliptical(2460000.5, 2.7696, 0.2307, 34.93, 172.89, 310.97, 254.25)
+    }
+
+    /// Eros as Horizons places it from Roman, 15' from where Palomar sees it.
+    #[test]
+    fn predicts_where_roman_sees_an_asteroid() {
+        let eros = OrbitalElements::elliptical(
+            2_461_313.5,
+            1.458_268_01,
+            0.222_848_061,
+            10.828_554_72,
+            304.267_998_2,
+            178.923_097_4,
+            125.755_095_35,
+        );
+        let off = |site| {
+            let (ra, dec) = predict_radec_from(&eros, 2_461_316.0, site);
+            angular_separation_deg(ra, dec, 236.667_809_668, -25.143_004_116) * 3600.0
+        };
+        assert!(off(&ROMAN) < 0.1, "{}", off(&ROMAN));
+        assert!((900.0..905.0).contains(&off(&ZTF)), "{}", off(&ZTF));
+    }
+
+    /// From Roman it is degrees from where the ground sees it that night.
+    #[test]
+    fn test_names_a_passing_object_from_roman_and_from_the_ground() {
+        use crate::utils::heliolinc::{state_to_elements, State};
+        use crate::utils::linking::{find_tracklets, TrackletConfig};
+        let jd = 2_461_330.7;
+        let earth = earth_position_utc(jd);
+        let (before, after) = (earth_position_utc(jd - 0.5), earth_position_utc(jd + 0.5));
+        let state = State {
+            pos: std::array::from_fn(|k| earth[k] + [0.06, 0.12, 0.03][k]),
+            vel: std::array::from_fn(|k| after[k] - before[k] + [0.0003, -0.0006, 0.0006][k]),
+        };
+        let mut orbits = catalogue();
+        orbits.push(OrbitEntry {
+            designation: "passing".to_string(),
+            elements: state_to_elements(&state, jd).expect("bound"),
+            uncertainty: None,
+        });
+        let detections: Vec<Detection> = [None, Some(ROMAN)]
+            .into_iter()
+            .flat_map(|site| (0..3).map(move |n| (site, n)))
+            .enumerate()
+            .map(|(id, (site, n))| {
+                let jd = jd + 0.02 * n as f64;
+                let (ra, dec) = predict_radec_from(&orbits[2].elements, jd, &site.unwrap_or(ZTF));
+                Detection {
+                    id: id as i64,
+                    jd,
+                    ra,
+                    dec,
+                    mag: Some(19.0),
+                    mag_err: Some(0.1),
+                    band: Some('r'),
+                    site,
+                }
+            })
+            .collect();
+        let (ground, roman) = (&detections[0], &detections[3]);
+        let apart = angular_separation_deg(ground.ra, ground.dec, roman.ra, roman.dec);
+        assert!(apart > 2.0, "{apart} deg");
+        let cfg = IdentifyConfig::default();
+        let found = identify(&detections, &orbits, &cfg);
+        assert_eq!(found.len(), 6);
+        assert!(found.iter().all(|m| m.designation == "passing"));
+
+        let tracklets: Vec<Tracklet> = detections
+            .chunks(3)
+            .flat_map(|dets| find_tracklets(dets, &TrackletConfig::default()))
+            .collect();
+        assert_eq!(tracklets.len(), 2);
+        let known = known_tracklets(
+            &tracklets,
+            &detections,
+            &orbits,
+            &cfg,
+            &MotionRule::default(),
+        );
+        assert!(
+            known.iter().all(|k| k.as_deref() == Some("passing")),
+            "{known:?}"
+        );
     }
 
     fn catalogue() -> Vec<OrbitEntry> {

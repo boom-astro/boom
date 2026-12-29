@@ -1,7 +1,8 @@
 //! Port of the MPC's digest2 and its NEO population model (MIT, see LICENSE).
 
 use crate::utils::linking::Detection;
-use crate::utils::sso_geometry::{Site, ZTF};
+use crate::utils::roman_orbit;
+use crate::utils::sso_geometry::{Site, ROMAN, ZTF};
 use std::f64::consts::PI;
 use std::sync::LazyLock;
 
@@ -812,11 +813,12 @@ pub fn neo_score(observations: &[Observation]) -> Option<NeoScore> {
         let rho_cos = obs.site.rho_cos_phi * EARTH_RADIUS_AU;
         let rho_sin = obs.site.rho_sin_phi * EARTH_RADIUS_AU;
         let th = lst(obs.mjd, longitude);
-        let mut v = [
-            rho_cos * th.cos() - sun_earth[0],
-            rho_cos * th.sin() - sun_earth[1],
-            rho_sin - sun_earth[2],
-        ];
+        let ground = [rho_cos * th.cos(), rho_cos * th.sin(), rho_sin];
+        let site = Some(obs.mjd + 2_400_000.5)
+            .filter(|_| obs.site.mpc_code == ROMAN.mpc_code)
+            .and_then(roman_orbit::geocentric)
+            .unwrap_or(ground);
+        let mut v = std::array::from_fn(|k| site[k] - sun_earth[k]);
         ec_rotate(&mut v, soe, coe);
         search.sun_observer[i] = v;
     }

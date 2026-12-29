@@ -472,7 +472,7 @@ linker:
   # Minimum reliability for an LSST detection to be searched. On 14 nights, 0.6
   # instead of 0.5 runs four times faster but links a quarter fewer faint objects.
   lsst_min_reliability: 0.5
-  surveys: [ztf, lsst, decam, winter] # linked together, any of ztf, lsst, decam, winter
+  surveys: [ztf, lsst, decam, winter] # linked together, any of ztf, lsst, decam, winter, roman
   itf: false # also link the MPC's Isolated Tracklet File, from mpc_obs_sbn
   css: false # also link the tracklets CSS never reported, from its PDS archive
   css_server: null # user@host:port of CSS's own server, which has a night the next morning
@@ -1033,7 +1033,20 @@ crossmatch:
         flux_vis_unif: 1
         r_half_arcsec: 1
         mag_vis: 1
-    COSMOS_Web_DR1: null
+    COSMOS_Web_DR1:
+      radius: 4.0 # as Euclid; COSMOS-Web averages about six galaxies inside it
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        zpdf_med: 1
+        zpdf_l68: 1
+        zpdf_u68: 1
+        mass_med: 1
+        sfr_med: 1
+        mag_model_f444w: 1
+        r_half_arcsec: 1
     COSMOS2020_Classic:
       radius: 4.0
       use_distance: false
@@ -1566,7 +1579,20 @@ crossmatch:
         flux_vis_unif: 1
         r_half_arcsec: 1
         mag_vis: 1
-    COSMOS_Web_DR1: null
+    COSMOS_Web_DR1:
+      radius: 4.0 # as Euclid; COSMOS-Web averages about six galaxies inside it
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        zpdf_med: 1
+        zpdf_l68: 1
+        zpdf_u68: 1
+        mass_med: 1
+        sfr_med: 1
+        mag_model_f444w: 1
+        r_half_arcsec: 1
     COSMOS2020_Classic:
       radius: 4.0
       use_distance: false
@@ -1996,7 +2022,20 @@ crossmatch:
         flux_vis_unif: 1
         r_half_arcsec: 1
         mag_vis: 1
-    COSMOS_Web_DR1: null
+    COSMOS_Web_DR1:
+      radius: 4.0 # as Euclid; COSMOS-Web averages about six galaxies inside it
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        zpdf_med: 1
+        zpdf_l68: 1
+        zpdf_u68: 1
+        mass_med: 1
+        sfr_med: 1
+        mag_model_f444w: 1
+        r_half_arcsec: 1
     COSMOS2020_Classic:
       radius: 4.0
       use_distance: false
@@ -2419,7 +2458,20 @@ crossmatch:
         flux_vis_unif: 1
         r_half_arcsec: 1
         mag_vis: 1
-    COSMOS_Web_DR1: null
+    COSMOS_Web_DR1:
+      radius: 4.0 # as Euclid; COSMOS-Web averages about six galaxies inside it
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        zpdf_med: 1
+        zpdf_l68: 1
+        zpdf_u68: 1
+        mass_med: 1
+        sfr_med: 1
+        mag_model_f444w: 1
+        r_half_arcsec: 1
     COSMOS2020_Classic:
       radius: 4.0
       use_distance: false
@@ -2839,7 +2891,20 @@ crossmatch:
         flux_vis_unif: 1
         r_half_arcsec: 1
         mag_vis: 1
-    COSMOS_Web_DR1: null
+    COSMOS_Web_DR1:
+      radius: 4.0 # as Euclid; COSMOS-Web averages about six galaxies inside it
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        zpdf_med: 1
+        zpdf_l68: 1
+        zpdf_u68: 1
+        mass_med: 1
+        sfr_med: 1
+        mag_model_f444w: 1
+        r_half_arcsec: 1
     COSMOS2020_Classic:
       radius: 4.0
       use_distance: false
@@ -3283,7 +3348,20 @@ crossmatch:
         flux_vis_unif: 1
         r_half_arcsec: 1
         mag_vis: 1
-    COSMOS_Web_DR1: null
+    COSMOS_Web_DR1:
+      radius: 4.0 # as Euclid; COSMOS-Web averages about six galaxies inside it
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        zpdf_med: 1
+        zpdf_l68: 1
+        zpdf_u68: 1
+        mass_med: 1
+        sfr_med: 1
+        mag_model_f444w: 1
+        r_half_arcsec: 1
     COSMOS2020_Classic:
       radius: 4.0
       use_distance: false
