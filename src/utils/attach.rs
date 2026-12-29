@@ -6,7 +6,7 @@ use crate::utils::orbit_fit::{
     fit_within, predict_radec, predict_radec_seen_from, within_sigmas, Observation, OrbitFit,
 };
 use crate::utils::sso_geometry::{
-    earth_position_utc, norm, observer_position, Site, EARTH_RADIUS_AU,
+    norm, observer_position, viewpoint, Site, EARTH_RADIUS_AU, ROMAN,
 };
 use crate::utils::tracks::{bridged, member_of, within_reach};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -185,7 +185,7 @@ impl Night {
         Night {
             samples: std::array::from_fn(|k| {
                 let jd = first + step * k as f64;
-                (jd, earth_position_utc(jd))
+                (jd, viewpoint(jd, detections[0].0.site.as_ref()))
             }),
             detections,
         }
@@ -193,19 +193,22 @@ impl Night {
 }
 
 pub struct Pool {
-    nights: BTreeMap<i64, Night>,
+    nights: BTreeMap<(i64, bool), Night>,
     taken: HashSet<i64>,
 }
 
 impl Pool {
     pub fn new(detections: impl IntoIterator<Item = Detection>, site: &Site) -> Self {
         let mut observers: HashMap<(u64, Option<&str>), [f64; 3]> = HashMap::new();
-        let mut nights: BTreeMap<i64, Vec<(Detection, [f64; 3])>> = BTreeMap::new();
+        let mut nights: BTreeMap<(i64, bool), Vec<(Detection, [f64; 3])>> = BTreeMap::new();
         for d in detections {
             let observer = *observers
                 .entry((d.jd.to_bits(), d.site.map(|s| s.mpc_code)))
                 .or_insert_with(|| observer_of(&d, site));
-            nights.entry(d.night()).or_default().push((d, observer));
+            nights
+                .entry((d.night(), d.site == Some(ROMAN)))
+                .or_default()
+                .push((d, observer));
         }
         Pool {
             nights: nights
@@ -395,7 +398,9 @@ mod tests {
     use crate::utils::heliolinc::magnitude_term;
     use crate::utils::identify::predict_radec_from;
     use crate::utils::orbit_fit::fit_orbit;
-    use crate::utils::sso_geometry::{heliocentric_position, OrbitalElements, ZTF};
+    use crate::utils::sso_geometry::{
+        earth_position_utc, heliocentric_position, OrbitalElements, ZTF,
+    };
 
     fn object(mean_anomaly: f64) -> OrbitalElements {
         OrbitalElements::elliptical(2460012.0, 2.44, 0.08, 7.5, 90.0, 141.0, mean_anomaly)
@@ -414,13 +419,22 @@ mod tests {
     }
 
     fn seen(el: &OrbitalElements, nights: &[f64], first_id: i64) -> Vec<Detection> {
+        seen_from(el, nights, first_id, None)
+    }
+
+    fn seen_from(
+        el: &OrbitalElements,
+        nights: &[f64],
+        first_id: i64,
+        site: Option<Site>,
+    ) -> Vec<Detection> {
         nights
             .iter()
             .enumerate()
             .flat_map(|(n, &start)| {
                 (0..2).map(move |visit| {
                     let jd = start + 0.05 * visit as f64;
-                    let (ra, dec) = predict_radec_from(el, jd, &ZTF);
+                    let (ra, dec) = predict_radec_from(el, jd, &site.unwrap_or(ZTF));
                     Detection {
                         id: first_id + (n * 2 + visit) as i64,
                         jd,
@@ -429,7 +443,7 @@ mod tests {
                         mag: Some(apparent_mag(el, jd)),
                         mag_err: Some(0.1),
                         band: Some('r'),
-                        site: None,
+                        site,
                     }
                 })
             })
@@ -492,6 +506,25 @@ mod tests {
         let ids: HashSet<i64> = attached.iter().map(|d| d.id).collect();
         assert_eq!(ids, same.iter().map(|d| d.id).collect());
         assert!(fit.rms_arcsec <= 2.0);
+    }
+
+    /// Roman and the ground see it arcminutes apart on the same night.
+    #[test]
+    fn test_what_roman_saw_joins_a_track_from_the_ground() {
+        let el = OrbitalElements::elliptical(2461320.0, 2.44, 0.08, 7.5, 90.0, 141.0, 218.0);
+        let target = stored(&el, &STORED_NIGHTS.map(|jd| jd + 1310.0));
+        let later = [2461330.70, 2461331.72];
+        let roman = seen_from(&el, &later, 100, Some(ROMAN));
+        let ground = seen(&el, &later, 200);
+        let apart =
+            angular_separation_deg(roman[0].ra, roman[0].dec, ground[0].ra, ground[0].dec) * 60.0;
+        assert!(apart > 5.0, "{apart} arcmin");
+        let mut pool = Pool::new(roman.iter().chain(&ground).copied(), &ZTF);
+        let (attached, fit) = pool
+            .attach(&target, &ZTF, 2.0, Conics::Bound)
+            .expect("attaches");
+        assert_eq!(attached.len(), roman.len() + ground.len());
+        assert!(fit.rms_arcsec < 0.5, "{}", fit.rms_arcsec);
     }
 
     #[test]

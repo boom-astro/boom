@@ -60,6 +60,7 @@ impl KnownObjects {
             night_start(night, Some(&cfg.site)),
             night_start(night + 1, Some(&cfg.site)),
             cfg.coarse_radius_deg,
+            Some(&cfg.site),
         ));
         *slot = Some((key, paths.clone()));
         paths

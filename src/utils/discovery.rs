@@ -26,8 +26,9 @@ use crate::utils::mpcorb::is_comet_designation;
 use crate::utils::orbit_fit::{
     fit_within, observed_minus_computed, within_precision, Observation, OrbitFit,
 };
+use crate::utils::roman_orbit;
 use crate::utils::sso_geometry::{
-    OrbitalElements, Planet, Site, JUPITER, NEPTUNE, SATURN, URANUS, ZTF,
+    OrbitalElements, Planet, Site, JUPITER, NEPTUNE, ROMAN, SATURN, URANUS, ZTF,
 };
 use crate::utils::thor;
 use crate::utils::tracks::{
@@ -215,9 +216,18 @@ pub async fn load_unknown(
             "candidate.rb": { "$gte": 0.5 },
             "$expr": { "$lt": [{ "$subtract": ["$candidate.jd", "$candidate.jdstarthist"] }, 0.5] },
         },
+        Survey::Roman => doc! {
+            "candidate.jd": jd,
+            "candidate.isdiffpos": true,
+            "candidate.snr": { "$gte": 5.0 },
+            "properties.stationary": false,
+            "$expr": { "$and": [
+                { "$gte": ["$candidate.reliability", "$candidate.reliabilityThreshold"] },
+                { "$lt": [{ "$subtract": ["$candidate.jd", "$candidate.jdstarthist"] }, 0.5] },
+            ] },
+        },
         Survey::Askap
         | Survey::Argus
-        | Survey::Roman
         | Survey::Fritz
         | Survey::Desi
         | Survey::Sdss
@@ -393,10 +403,9 @@ fn projection(survey: &Survey) -> Document {
         Survey::Ztf => ("jd", "magpsf", "sigmapsf", "fid"),
         Survey::Lsst => ("midpointMjdTai", "magpsf", "sigmapsf", "band"),
         Survey::Decam => ("jd", "magap", "sigmagap", "band"),
-        Survey::Winter => ("jd", "magpsf", "sigmapsf", "band"),
+        Survey::Winter | Survey::Roman => ("jd", "magpsf", "sigmapsf", "band"),
         Survey::Askap
         | Survey::Argus
-        | Survey::Roman
         | Survey::Fritz
         | Survey::Desi
         | Survey::Sdss
@@ -423,6 +432,12 @@ fn detection_from(survey: &Survey, doc: &Document) -> Option<Detection> {
             "sigmapsf",
         ),
         Survey::Decam => (candidate.get_f64("jd").ok()?, "magap", "sigmagap"),
+        Survey::Roman => {
+            let jd = candidate.get_f64("jd").ok()?;
+            // Its position is needed to a few hundred km, and L2 is only a guess at it.
+            roman_orbit::geocentric(jd)?;
+            (jd, "magpsf", "sigmapsf")
+        }
         Survey::Winter => (
             candidate.get_f64("jd").ok()? + candidate.get_f64("exptime").ok()? / 2.0 / 86_400.0,
             "magpsf",
@@ -430,7 +445,6 @@ fn detection_from(survey: &Survey, doc: &Document) -> Option<Detection> {
         ),
         Survey::Askap
         | Survey::Argus
-        | Survey::Roman
         | Survey::Fritz
         | Survey::Desi
         | Survey::Sdss
@@ -794,20 +808,25 @@ pub fn thor_clusters(
                     seeds.extend(extra.into_iter().map(|state| (state, unbound_cfg)));
                 }
             }
+            // Roman sees a trial orbit arcminutes from where the Earth does.
+            let (roman, ground): (Vec<Detection>, Vec<Detection>) =
+                patch.iter().partition(|d| d.site == Some(ROMAN));
+            let views = [(None, ground), (Some(ROMAN), roman)];
             let mut found = Vec::new();
             for (state, cfg) in seeds {
-                let Some((ra, dec)) = sky_track(&state, epoch, &sample) else {
-                    continue;
-                };
-                let track = thor::TestOrbitTrack {
-                    jd: sample.clone(),
-                    ra,
-                    dec,
-                };
+                let mut projected = Vec::new();
+                for (site, seen) in &views {
+                    let Some((ra, dec)) = sky_track(&state, epoch, &sample, site.as_ref()) else {
+                        continue;
+                    };
+                    let jd = sample.clone();
+                    let track = thor::TestOrbitTrack { jd, ra, dec };
+                    projected.extend(thor::project(seen, &track, cfg));
+                }
                 // The trial orbit seeds the fit: it is near the truth by
                 // construction, which is why the cluster formed around it.
                 found.extend(
-                    thor::recover(patch, &track, cfg)
+                    thor::cluster(&projected, cfg)
                         .into_iter()
                         .map(|c| (c, state)),
                 );
