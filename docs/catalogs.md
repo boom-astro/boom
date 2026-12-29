@@ -344,8 +344,7 @@ row for row. Kept: `type` 0, `warn_flag` 0, `flag_star_hsc` 0 and a positive
 does not state the convention of `angle_sersic`. Missing magnitudes, masses and
 SFRs, which the release writes as 998, 999 or -99.9, are left out.
 
-Both are crossmatched within 4", like Euclid, and are off in the production
-overrides until ingested.
+Both are crossmatched within 4", like Euclid.
 
 ### Deep-field host galaxies
 
