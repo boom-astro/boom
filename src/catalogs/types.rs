@@ -3007,6 +3007,167 @@ impl super::arrow::FromRecordBatch for NedObjectDir {
 
 impl HasCoordinates for NedObjectDir {}
 
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EuclidLens {
+    #[serde(rename(serialize = "_id"))]
+    pub unique_identifier: String,
+    pub ra: f64,
+    pub dec: f64,
+    pub euclj_name: Option<String>,
+    pub expert_grade: Option<String>,
+    pub expert_score: Option<f64>,
+    pub mer_object_id: Option<i64>,
+    pub desi_deflector_specz: Option<f64>,
+    pub large_system_warning: Option<bool>,
+    pub earliest_publication: Option<String>,
+}
+
+impl super::arrow::FromRecordBatch for EuclidLens {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{bool_column, f64_column, i64_column, string_column};
+
+        let unique_identifier = string_column(batch, "Unique_Identifier")?;
+        let ra = f64_column(batch, "RA_obj")?;
+        let dec = f64_column(batch, "DEC_obj")?;
+        let euclj_name = string_column(batch, "euclj_name")?;
+        let expert_grade = string_column(batch, "Expert_Grade")?;
+        let expert_score = f64_column(batch, "Expert_Score")?;
+        let mer_object_id = i64_column(batch, "MER_object_id")?;
+        let desi_deflector_specz = f64_column(batch, "desi_deflector_specz")?;
+        let large_system_warning = bool_column(batch, "large_system_warning")?;
+        let earliest_publication = string_column(batch, "earliest_publication")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(unique_identifier), Some(ra), Some(dec)) =
+                (unique_identifier[i].clone(), ra[i], dec[i])
+            else {
+                continue;
+            };
+            rows.push(EuclidLens {
+                unique_identifier,
+                ra,
+                dec,
+                euclj_name: euclj_name[i].clone().filter(|s| !s.is_empty()),
+                expert_grade: expert_grade[i].clone().filter(|s| !s.is_empty()),
+                expert_score: expert_score[i],
+                mer_object_id: mer_object_id[i],
+                desi_deflector_specz: desi_deflector_specz[i],
+                large_system_warning: large_system_warning[i],
+                earliest_publication: earliest_publication[i].clone().filter(|s| !s.is_empty()),
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for EuclidLens {}
+
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RomanLens {
+    #[serde(rename(serialize = "_id"))]
+    pub name: String,
+    pub ra: f64,
+    pub dec: f64,
+    pub grade: Option<String>,
+    pub n_probable: Option<i64>,
+    pub n_possible: Option<i64>,
+    pub n_no: Option<i64>,
+    pub prior_publication: Option<String>,
+}
+
+impl super::arrow::FromRecordBatch for RomanLens {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column, string_column};
+
+        let name = string_column(batch, "name")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let grade = string_column(batch, "grade")?;
+        let n_probable = i64_column(batch, "n_probable")?;
+        let n_possible = i64_column(batch, "n_possible")?;
+        let n_no = i64_column(batch, "n_no")?;
+        let prior_publication = string_column(batch, "prior_publication")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(name), Some(ra), Some(dec)) = (name[i].clone(), ra[i], dec[i]) else {
+                continue;
+            };
+            rows.push(RomanLens {
+                name,
+                ra,
+                dec,
+                grade: grade[i].clone().filter(|s| !s.is_empty()),
+                n_probable: n_probable[i],
+                n_possible: n_possible[i],
+                n_no: n_no[i],
+                prior_publication: prior_publication[i].clone().filter(|s| !s.is_empty()),
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for RomanLens {}
+
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GaiaLens {
+    #[serde(rename(serialize = "_id"))]
+    pub name: String,
+    pub ra: f64,
+    pub dec: f64,
+    pub source_id_1: Option<i64>,
+    pub source_id_2: Option<i64>,
+    pub plens: Option<f64>,
+    pub time_delay: Option<f64>,
+    pub time_delay_err: Option<f64>,
+}
+
+impl super::arrow::FromRecordBatch for GaiaLens {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column, string_column};
+
+        let name = string_column(batch, "name")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let source_id_1 = i64_column(batch, "source_id_1")?;
+        let source_id_2 = i64_column(batch, "source_id_2")?;
+        let plens = f64_column(batch, "plens")?;
+        let time_delay = f64_column(batch, "time_delay")?;
+        let time_delay_err = f64_column(batch, "time_delay_err")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(name), Some(ra), Some(dec)) = (name[i].clone(), ra[i], dec[i]) else {
+                continue;
+            };
+            rows.push(GaiaLens {
+                name,
+                ra,
+                dec,
+                source_id_1: source_id_1[i],
+                source_id_2: source_id_2[i],
+                plens: plens[i],
+                time_delay: time_delay[i],
+                time_delay_err: time_delay_err[i],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for GaiaLens {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
