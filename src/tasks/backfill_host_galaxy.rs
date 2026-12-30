@@ -86,7 +86,7 @@ pub struct BackfillHostGalaxyParams {
     /// Only records with a Legacy row lacking r flux and `nobs_r`, re-read from its catalog first.
     #[serde(default)]
     pub refresh_without_r: bool,
-    /// Every record, with Legacy rows missing a projection column re-read from their catalog first.
+    /// Every record, with NED and Legacy rows missing a projection column re-read from their catalog first.
     #[serde(default)]
     pub refresh_missing_columns: bool,
     /// Report what would be written without writing it.
@@ -652,12 +652,14 @@ pub async fn run(
     } else {
         StaleRow::WithoutR
     };
+    let mut refreshed_catalogs = vec![&config.ls_dr10_catalog, &config.ls_dr9_catalog];
+    if params.refresh_missing_columns {
+        refreshed_catalogs.push(&config.ned_catalog);
+    }
     let refreshes: Vec<RowRefresh> = if refreshing {
         xmatch_configs
             .iter()
-            .filter(|xmatch| {
-                [&config.ls_dr10_catalog, &config.ls_dr9_catalog].contains(&&xmatch.catalog)
-            })
+            .filter(|xmatch| refreshed_catalogs.contains(&&xmatch.catalog))
             .map(|xmatch| RowRefresh {
                 catalog: xmatch.catalog.clone(),
                 collection: db.collection(xmatch.collection.as_deref().unwrap_or(&xmatch.catalog)),
@@ -670,8 +672,8 @@ pub async fn run(
     };
     if refreshing && refreshes.is_empty() {
         return Err(super::TaskError::InvalidParams(format!(
-            "neither {} nor {} is crossmatched for {}",
-            config.ls_dr10_catalog, config.ls_dr9_catalog, params.survey
+            "none of {refreshed_catalogs:?} is crossmatched for {}",
+            params.survey
         )));
     }
     let queue_capacity = params.processes * params.batch_size * QUEUE_MULTIPLIER;
