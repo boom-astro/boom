@@ -1232,7 +1232,7 @@ crossmatch:
         uncmaja: 1
         n_ref: 1
     Euclid_DR1_Lenses:
-      radius: 10.0 # images of a group-scale lens are several arcseconds out
+      radius: 10.0
       use_distance: false
       projection:
         _id: 1
@@ -1975,7 +1975,7 @@ crossmatch:
         uncmaja: 1
         n_ref: 1
     Euclid_DR1_Lenses:
-      radius: 10.0 # images of a group-scale lens are several arcseconds out
+      radius: 10.0
       use_distance: false
       projection:
         _id: 1
@@ -2615,7 +2615,7 @@ crossmatch:
         uncmaja: 1
         n_ref: 1
     Euclid_DR1_Lenses:
-      radius: 10.0 # images of a group-scale lens are several arcseconds out
+      radius: 10.0
       use_distance: false
       projection:
         _id: 1
@@ -3248,7 +3248,7 @@ crossmatch:
         uncmaja: 1
         n_ref: 1
     Euclid_DR1_Lenses:
-      radius: 10.0 # images of a group-scale lens are several arcseconds out
+      radius: 10.0
       use_distance: false
       projection:
         _id: 1
@@ -3878,7 +3878,7 @@ crossmatch:
         uncmaja: 1
         n_ref: 1
     Euclid_DR1_Lenses:
-      radius: 10.0 # images of a group-scale lens are several arcseconds out
+      radius: 10.0
       use_distance: false
       projection:
         _id: 1
@@ -4532,7 +4532,7 @@ crossmatch:
         uncmaja: 1
         n_ref: 1
     Euclid_DR1_Lenses:
-      radius: 10.0 # images of a group-scale lens are several arcseconds out
+      radius: 10.0
       use_distance: false
       projection:
         _id: 1
