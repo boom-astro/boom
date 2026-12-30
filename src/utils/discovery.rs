@@ -11,22 +11,25 @@ use crate::utils::digest2::neo_score_of;
 use crate::utils::enums::Survey;
 use crate::utils::fast::{lsst_trail_angles, trail_angle_offset_sigma, FastTrack, FAST_KIND};
 use crate::utils::heliolinc::{
-    night_magnitude_spread, sky_track, test_orbits, unbound_test_orbits, Conics, SkyResolution,
-    State, Track, KM_S_PER_AU_DAY,
+    magnitude_term, night_magnitude_spread, sky_track, test_orbits, unbound_test_orbits, v_offset,
+    Conics, SkyResolution, State, Track, KM_S_PER_AU_DAY,
 };
 use crate::utils::identify::{
-    identify, known_tracklets, predict_radec, track_designation, IdentifyConfig, KnownRule, Match,
-    MotionRule, OrbitEntry,
+    designation_on_nbody_orbit, identify, known_tracklets, leading_designation, median,
+    predict_radec, track_designation, IdentifyConfig, KnownRule, Match, MotionRule, OrbitEntry,
 };
 use crate::utils::linking::{
-    angular_separation_deg, circular_mean_deg, find_tracklets, night_of, night_start, Detection,
-    Tracklet, TrackletConfig,
+    angular_separation_deg, circular_mean_deg, find_tracklets, night_of, night_start, predict,
+    Detection, Tracklet, TrackletConfig,
 };
 use crate::utils::mpcorb::is_comet_designation;
 use crate::utils::orbit_fit::{
     fit_within, observed_minus_computed, within_precision, Observation, OrbitFit,
 };
-use crate::utils::sso_geometry::{Planet, Site, JUPITER, NEPTUNE, SATURN, URANUS, ZTF};
+use crate::utils::roman_orbit;
+use crate::utils::sso_geometry::{
+    OrbitalElements, Planet, Site, JUPITER, NEPTUNE, ROMAN, SATURN, URANUS, ZTF,
+};
 use crate::utils::thor;
 use crate::utils::tracks::{
     acquire_lock, alerts_by_survey, commit_upsert, detection_id, itf_row, member_of, observed,
@@ -35,6 +38,7 @@ use crate::utils::tracks::{
     LOCK_LEASE, LOCK_RENEW_EVERY, MAX_TWO_NIGHT_MAG_SPREAD, MAX_TWO_NIGHT_RMS_RATIO,
     MIN_ALERTS_WITH_ITF, SHARED_FOR_IDENTITY, TRACKS_COLLECTION,
 };
+use crate::utils::ztf_images::ztf_images;
 use futures::StreamExt;
 use mongodb::bson::{doc, Bson, Document};
 use rayon::prelude::*;
@@ -42,7 +46,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tracing::{error, info};
 
-const ALERTS_COLLECTION: &str = "ZTF_alerts";
+pub(crate) const ALERTS_COLLECTION: &str = "ZTF_alerts";
 
 const TAI_MINUS_UTC_DAYS: f64 = 37.0 / 86_400.0;
 
@@ -212,9 +216,18 @@ pub async fn load_unknown(
             "candidate.rb": { "$gte": 0.5 },
             "$expr": { "$lt": [{ "$subtract": ["$candidate.jd", "$candidate.jdstarthist"] }, 0.5] },
         },
+        Survey::Roman => doc! {
+            "candidate.jd": jd,
+            "candidate.isdiffpos": true,
+            "candidate.snr": { "$gte": 5.0 },
+            "properties.stationary": false,
+            "$expr": { "$and": [
+                { "$gte": ["$candidate.reliability", "$candidate.reliabilityThreshold"] },
+                { "$lt": [{ "$subtract": ["$candidate.jd", "$candidate.jdstarthist"] }, 0.5] },
+            ] },
+        },
         Survey::Askap
         | Survey::Argus
-        | Survey::Roman
         | Survey::Fritz
         | Survey::Desi
         | Survey::Sdss
@@ -390,10 +403,9 @@ fn projection(survey: &Survey) -> Document {
         Survey::Ztf => ("jd", "magpsf", "sigmapsf", "fid"),
         Survey::Lsst => ("midpointMjdTai", "magpsf", "sigmapsf", "band"),
         Survey::Decam => ("jd", "magap", "sigmagap", "band"),
-        Survey::Winter => ("jd", "magpsf", "sigmapsf", "band"),
+        Survey::Winter | Survey::Roman => ("jd", "magpsf", "sigmapsf", "band"),
         Survey::Askap
         | Survey::Argus
-        | Survey::Roman
         | Survey::Fritz
         | Survey::Desi
         | Survey::Sdss
@@ -420,6 +432,12 @@ fn detection_from(survey: &Survey, doc: &Document) -> Option<Detection> {
             "sigmapsf",
         ),
         Survey::Decam => (candidate.get_f64("jd").ok()?, "magap", "sigmagap"),
+        Survey::Roman => {
+            let jd = candidate.get_f64("jd").ok()?;
+            // Its position is needed to a few hundred km, and L2 is only a guess at it.
+            roman_orbit::geocentric(jd)?;
+            (jd, "magpsf", "sigmapsf")
+        }
         Survey::Winter => (
             candidate.get_f64("jd").ok()? + candidate.get_f64("exptime").ok()? / 2.0 / 86_400.0,
             "magpsf",
@@ -427,7 +445,6 @@ fn detection_from(survey: &Survey, doc: &Document) -> Option<Detection> {
         ),
         Survey::Askap
         | Survey::Argus
-        | Survey::Roman
         | Survey::Fritz
         | Survey::Desi
         | Survey::Sdss
@@ -489,6 +506,74 @@ fn at_site_precision(cfg: &TrackletConfig, site: Option<&Site>) -> TrackletConfi
     }
 }
 
+const MAX_PAIR_PARTNERS: usize = 3;
+const MIN_COVERAGE: f64 = 0.2;
+// An exposure with nothing this close to the path is taken not to have covered it.
+const PATH_RADIUS_DEG: f64 = 0.25;
+
+fn by_exposure(detections: &[Detection]) -> Vec<(f64, Vec<(f64, f64)>)> {
+    let mut by_jd: HashMap<u64, Vec<(f64, f64)>> = HashMap::new();
+    for d in detections {
+        by_jd.entry(d.jd.to_bits()).or_default().push((d.dec, d.ra));
+    }
+    let mut exposures: Vec<_> = by_jd
+        .into_iter()
+        .map(|(bits, mut sky)| {
+            sky.sort_by(|a, b| a.0.total_cmp(&b.0));
+            (f64::from_bits(bits), sky)
+        })
+        .collect();
+    exposures.sort_by(|a, b| a.0.total_cmp(&b.0));
+    exposures
+}
+
+fn exposures_on_path(
+    tracklet: &Tracklet,
+    (first, last): (f64, f64),
+    exposures: &[(f64, Vec<(f64, f64)>)],
+) -> usize {
+    let lo = exposures.partition_point(|e| e.0 < first);
+    let hi = exposures.partition_point(|e| e.0 <= last);
+    exposures[lo..hi]
+        .iter()
+        .filter(|(jd, sky)| {
+            let (ra, dec) = predict(tracklet, *jd);
+            let from = sky.partition_point(|p| p.0 < dec - PATH_RADIUS_DEG);
+            sky[from..]
+                .iter()
+                .take_while(|p| p.0 <= dec + PATH_RADIUS_DEG)
+                .any(|&(d, r)| angular_separation_deg(r, d, ra, dec) <= PATH_RADIUS_DEG)
+        })
+        .count()
+}
+
+fn without_fragments(mut tracklets: Vec<Tracklet>) -> Vec<Tracklet> {
+    let mut order: Vec<usize> = (0..tracklets.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (a, b) = (&tracklets[a], &tracklets[b]);
+        b.ids
+            .len()
+            .cmp(&a.ids.len())
+            .then(a.rms_arcsec.total_cmp(&b.rms_arcsec))
+    });
+    let mut claimed: HashSet<i64> = HashSet::new();
+    let mut keep = vec![true; tracklets.len()];
+    for k in order {
+        let ids = &tracklets[k].ids;
+        if ids.len() < 3 {
+            continue;
+        }
+        if 2 * ids.iter().filter(|id| claimed.contains(id)).count() > ids.len() {
+            keep[k] = false;
+        } else {
+            claimed.extend(ids.iter().copied());
+        }
+    }
+    let mut keep = keep.into_iter();
+    tracklets.retain(|_| keep.next().unwrap_or(true));
+    tracklets
+}
+
 /// Tracklets found independently in each night the detections span.
 pub fn tracklets_per_night(detections: &[Detection], cfg: &TrackletConfig) -> Vec<Tracklet> {
     let mut by_night: HashMap<(i64, Option<&str>), Vec<Detection>> = HashMap::new();
@@ -506,6 +591,34 @@ pub fn tracklets_per_night(detections: &[Detection], cfg: &TrackletConfig) -> Ve
         .par_iter()
         .flat_map(|((night, site), dets)| {
             let found = find_tracklets(dets, &at_site_precision(cfg, dets[0].site.as_ref()));
+            let mut partners: HashMap<i64, usize> = HashMap::new();
+            for id in found
+                .iter()
+                .filter(|t| t.ids.len() == 2)
+                .flat_map(|t| &t.ids)
+            {
+                *partners.entry(*id).or_default() += 1;
+            }
+            let jd_of: HashMap<i64, f64> = dets.iter().map(|d| (d.id, d.jd)).collect();
+            let exposures = by_exposure(dets);
+            let found: Vec<Tracklet> = found
+                .into_par_iter()
+                .filter(|t| {
+                    if t.ids.len() == 2 && t.ids.iter().any(|id| partners[id] > MAX_PAIR_PARTNERS) {
+                        return false;
+                    }
+                    let span = t
+                        .ids
+                        .iter()
+                        .map(|id| jd_of[id])
+                        .fold((f64::MAX, f64::MIN), |(lo, hi), jd| {
+                            (lo.min(jd), hi.max(jd))
+                        });
+                    t.ids.len() as f64
+                        >= MIN_COVERAGE * exposures_on_path(t, span, &exposures) as f64
+                })
+                .collect();
+            let found = without_fragments(found);
             info!(
                 "night {}{}: {} detections -> {} tracklets",
                 night,
@@ -695,20 +808,25 @@ pub fn thor_clusters(
                     seeds.extend(extra.into_iter().map(|state| (state, unbound_cfg)));
                 }
             }
+            // Roman sees a trial orbit arcminutes from where the Earth does.
+            let (roman, ground): (Vec<Detection>, Vec<Detection>) =
+                patch.iter().partition(|d| d.site == Some(ROMAN));
+            let views = [(None, ground), (Some(ROMAN), roman)];
             let mut found = Vec::new();
             for (state, cfg) in seeds {
-                let Some((ra, dec)) = sky_track(&state, epoch, &sample) else {
-                    continue;
-                };
-                let track = thor::TestOrbitTrack {
-                    jd: sample.clone(),
-                    ra,
-                    dec,
-                };
+                let mut projected = Vec::new();
+                for (site, seen) in &views {
+                    let Some((ra, dec)) = sky_track(&state, epoch, &sample, site.as_ref()) else {
+                        continue;
+                    };
+                    let jd = sample.clone();
+                    let track = thor::TestOrbitTrack { jd, ra, dec };
+                    projected.extend(thor::project(seen, &track, cfg));
+                }
                 // The trial orbit seeds the fit: it is near the truth by
                 // construction, which is why the cluster formed around it.
                 found.extend(
-                    thor::recover(patch, &track, cfg)
+                    thor::cluster(&projected, cfg)
                         .into_iter()
                         .map(|c| (c, state)),
                 );
@@ -805,6 +923,8 @@ pub fn thor_clusters(
     kept
 }
 
+pub const WELL_KNOWN_UNCERTAINTY: u8 = 2;
+
 /// The cataloged object each group of detections is, if any, in the order of
 /// `groups`.
 ///
@@ -827,14 +947,146 @@ pub fn designations(
     members.sort_by_key(|d| d.id);
     let matches = identify(&members, orbits, identify_cfg);
     let by_detection: HashMap<i64, &Match> = matches.iter().map(|m| (m.detection_id, m)).collect();
-    groups
+    let found: Vec<Vec<&Match>> = groups
         .iter()
         .map(|group| {
+            group
+                .iter()
+                .filter_map(|id| by_detection.get(id).copied())
+                .collect()
+        })
+        .collect();
+    let mut known: Vec<Option<String>> = groups
+        .iter()
+        .zip(&found)
+        .map(|(group, found)| track_designation(found, group.len(), rule))
+        .collect();
+    let named: HashSet<&str> = known.iter().flatten().map(String::as_str).collect();
+    let well_known: HashSet<String> = orbits
+        .iter()
+        .filter(|o| o.uncertainty.is_some_and(|u| u <= WELL_KNOWN_UNCERTAINTY))
+        .filter(|o| named.contains(o.designation.as_str()))
+        .map(|o| o.designation.clone())
+        .collect();
+    for (k, found) in known.iter_mut().zip(&found) {
+        let too_far = k
+            .as_ref()
+            .filter(|d| well_known.contains(*d))
+            .is_some_and(|d| {
+                let offsets: Vec<f64> = found
+                    .iter()
+                    .filter(|m| &m.designation == d)
+                    .map(|m| m.separation_arcsec)
+                    .collect();
+                median(&offsets).is_some_and(|o| o > rule.max_offset_arcsec)
+            });
+        if too_far {
+            *k = None;
+        }
+    }
+    let leaders: Vec<Option<&str>> = known
+        .iter()
+        .zip(&found)
+        .map(|(k, found)| {
+            k.is_none()
+                .then(|| leading_designation(found).map(|(designation, _)| designation))
+                .flatten()
+        })
+        .collect();
+    let by_id: HashMap<i64, &Detection> = members.iter().map(|d| (d.id, d)).collect();
+    let refined = confirm_on_nbody(groups, &leaders, orbits, &by_id, identify_cfg, rule);
+    for (k, r) in known.iter_mut().zip(refined) {
+        if k.is_none() {
+            *k = r;
+        }
+    }
+
+    let unnamed: HashSet<i64> = groups
+        .iter()
+        .zip(&known)
+        .filter(|(_, k)| k.is_none())
+        .flat_map(|(group, _)| group.iter().copied())
+        .collect();
+    let near_earth: Vec<OrbitEntry> = orbits
+        .iter()
+        .filter(|o| o.elements.q < NEAR_EARTH_Q_AU && !is_comet_designation(&o.designation))
+        .cloned()
+        .collect();
+    if unnamed.is_empty() || near_earth.is_empty() {
+        return known;
+    }
+    let unnamed_members: Vec<Detection> = members
+        .iter()
+        .filter(|d| unnamed.contains(&d.id))
+        .copied()
+        .collect();
+    let wide = IdentifyConfig {
+        match_radius_arcsec: NEAR_EARTH_MATCH_ARCSEC,
+        comet_match_radius_arcsec: None,
+        ..identify_cfg.clone()
+    };
+    let near = identify(&unnamed_members, &near_earth, &wide);
+    let by_detection: HashMap<i64, &Match> = near.iter().map(|m| (m.detection_id, m)).collect();
+    let leaders: Vec<Option<&str>> = groups
+        .iter()
+        .zip(&known)
+        .map(|(group, k)| {
             let found: Vec<&Match> = group
                 .iter()
                 .filter_map(|id| by_detection.get(id).copied())
                 .collect();
-            track_designation(&found, group.len(), rule)
+            k.is_none()
+                .then(|| leading_designation(&found).map(|(designation, _)| designation))
+                .flatten()
+        })
+        .collect();
+    let refined = confirm_on_nbody(groups, &leaders, &near_earth, &by_id, identify_cfg, rule);
+    for (k, r) in known.iter_mut().zip(refined) {
+        if k.is_none() {
+            *k = r;
+        }
+    }
+    known
+}
+
+/// Two-body from the catalog epoch can miss an object passing near Earth by hundreds of arcseconds.
+const NEAR_EARTH_MATCH_ARCSEC: f64 = 1800.0;
+const NEAR_EARTH_Q_AU: f64 = 1.3;
+
+fn confirm_on_nbody(
+    groups: &[Vec<i64>],
+    leaders: &[Option<&str>],
+    orbits: &[OrbitEntry],
+    by_id: &HashMap<i64, &Detection>,
+    identify_cfg: &IdentifyConfig,
+    rule: &KnownRule,
+) -> Vec<Option<String>> {
+    let wanted: HashSet<&str> = leaders.iter().flatten().copied().collect();
+    if wanted.is_empty() {
+        return vec![None; groups.len()];
+    }
+    let elements: HashMap<&str, OrbitalElements> = orbits
+        .iter()
+        .filter(|o| wanted.contains(o.designation.as_str()))
+        .map(|o| (o.designation.as_str(), o.elements))
+        .collect();
+    groups
+        .par_iter()
+        .zip(leaders.par_iter())
+        .map(|(group, leader)| {
+            let designation = (*leader)?;
+            let detections: Vec<&Detection> = group
+                .iter()
+                .filter_map(|id| by_id.get(id).copied())
+                .collect();
+            designation_on_nbody_orbit(
+                &detections,
+                group.len(),
+                designation,
+                elements.get(designation)?,
+                identify_cfg,
+                rule,
+            )
         })
         .collect()
 }
@@ -1239,6 +1491,54 @@ pub async fn with_mag_spread(
         vel: orbit.vel,
     };
     plan.mag_spread = night_magnitude_spread(&state, orbit.epoch_jd, &detections);
+    Ok(plan)
+}
+
+pub async fn with_ztf_images(
+    db: &mongodb::Database,
+    mut plan: UpsertPlan,
+    run: &HashMap<i64, &Detection>,
+    stored: &HashMap<i64, Detection>,
+) -> Result<UpsertPlan, mongodb::error::Error> {
+    if plan.unchanged_since.is_some() {
+        return Ok(plan);
+    }
+    plan.ztf_images = None;
+    let Some(orbit) = plan.orbit.filter(|_| plan.designation.is_none()) else {
+        return Ok(plan);
+    };
+    let state = State {
+        pos: orbit.pos,
+        vel: orbit.vel,
+    };
+    let ztf: Vec<Member> = plan
+        .members
+        .iter()
+        .filter(|(survey, _)| matches!(survey, Survey::Ztf))
+        .cloned()
+        .collect();
+    let found = member_detections(db, &ztf, run, stored).await?;
+    let mut reduced: Vec<f64> = found
+        .iter()
+        .flatten()
+        .filter_map(|d| {
+            Some(d.mag? + v_offset(d.band) - magnitude_term(&state, orbit.epoch_jd, d.jd)?)
+        })
+        .collect();
+    if reduced.is_empty() {
+        return Ok(plan);
+    }
+    reduced.sort_by(f64::total_cmp);
+    plan.ztf_images = ztf_images(
+        db,
+        &state,
+        orbit.epoch_jd,
+        plan.first_jd,
+        plan.last_jd,
+        reduced[reduced.len() / 2],
+        &ztf.iter().map(|(_, id)| *id).collect(),
+    )
+    .await?;
     Ok(plan)
 }
 
@@ -1674,6 +1974,17 @@ async fn persist(
                 continue;
             }
         };
+        let plan = match with_ztf_images(db, plan, &by_id, stored).await {
+            Ok(plan) => plan,
+            Err(e) => {
+                error!(
+                    "could not read the ZTF images along one of the {}: {}",
+                    what, e
+                );
+                report.failed += 1;
+                continue;
+            }
+        };
         off_orbit += plan.dropped.len();
         let plan = match kind
             .filter(|k| *k == FAST_KIND)
@@ -1928,6 +2239,7 @@ pub async fn attach_pass(
             .iter()
             .filter(|d| !claimed.contains(&d.id) && !in_found.contains(&d.id))
             .copied(),
+        site,
     );
     let mut order: Vec<&Target> = targets.iter().collect();
     order.sort_by(|a, b| b.members.len().cmp(&a.members.len()).then(a.id.cmp(&b.id)));
@@ -2135,6 +2447,80 @@ mod tests {
             .map(|d| Detection { site: None, ..*d })
             .collect();
         assert_eq!(tracklets_per_night(&at_utc_midnight, &cfg).len(), 2);
+    }
+
+    #[test]
+    fn test_a_pair_is_dropped_when_either_detection_pairs_with_many_others() {
+        let at = |id: i64, jd: f64, ra: f64, dec: f64| Detection {
+            id,
+            jd,
+            ra,
+            dec,
+            ..detection(id, jd)
+        };
+        let (t0, t1) = (2460000.70, 2460000.75);
+        let mut dets = vec![at(1, t0, 120.0, 20.0), at(2, t1, 120.0, 20.015)];
+        let crowded = [(0.016, 0.0), (-0.016, 0.0), (0.0, 0.015), (0.0, -0.015)];
+        dets.push(at(10, t0, 140.0, 20.0));
+        for (k, (dra, ddec)) in crowded.iter().enumerate() {
+            dets.push(at(11 + k as i64, t1, 140.0 + dra, 20.0 + ddec));
+        }
+        let cfg = TrackletConfig::default();
+        let ids: Vec<Vec<i64>> = tracklets_per_night(&dets, &cfg)
+            .into_iter()
+            .map(|t| t.ids)
+            .collect();
+        assert_eq!(ids, vec![vec![1, 2]]);
+        dets.truncate(2 + 1 + 3);
+        assert_eq!(tracklets_per_night(&dets, &cfg).len(), 4);
+    }
+
+    #[test]
+    fn test_a_tracklet_is_dropped_when_most_exposures_over_its_path_missed_it() {
+        let at = |id: i64, jd: f64, ra: f64, dec: f64| Detection {
+            id,
+            jd,
+            ra,
+            dec,
+            ..detection(id, jd)
+        };
+        let mut dets = Vec::new();
+        for k in 0..20 {
+            let jd = 2460000.70 + k as f64 * 2.0 / 1440.0;
+            let drift = 0.3 * (jd - 2460000.70);
+            dets.push(at(100 + k, jd, 120.0, 20.0 + drift));
+            if [0, 9, 19].contains(&k) {
+                dets.push(at(200 + k, jd, 125.0, 20.0 + drift));
+            }
+            dets.push(at(300 + k, jd, 125.0, 20.2));
+        }
+        let cfg = TrackletConfig::default();
+        let ids: Vec<Vec<i64>> = tracklets_per_night(&dets, &cfg)
+            .into_iter()
+            .map(|t| t.ids)
+            .collect();
+        assert_eq!(ids, vec![(100..120).collect::<Vec<i64>>()]);
+        dets.retain(|d| d.id < 300);
+        assert_eq!(tracklets_per_night(&dets, &cfg).len(), 2);
+    }
+
+    #[test]
+    fn test_a_tracklet_mostly_inside_a_longer_one_is_dropped() {
+        let tracklet =
+            |ids: Vec<i64>| Tracklet::from_motion(ids, 2460000.7, 120.0, 20.0, 0.3, 0.0, 0.5);
+        let kept: Vec<Vec<i64>> = without_fragments(vec![
+            tracklet(vec![2, 3, 4, 5, 99]),
+            tracklet(vec![1, 2, 3, 4, 5, 6]),
+            tracklet(vec![6, 7, 8]),
+            tracklet(vec![1, 50]),
+        ])
+        .into_iter()
+        .map(|t| t.ids)
+        .collect();
+        assert_eq!(
+            kept,
+            vec![vec![1, 2, 3, 4, 5, 6], vec![6, 7, 8], vec![1, 50]]
+        );
     }
 
     fn detection(id: i64, jd: f64) -> Detection {

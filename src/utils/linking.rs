@@ -159,7 +159,8 @@ pub struct Tracklet {
     /// Plane position at `jd_ref`, degrees.
     xi0: f64,
     eta0: f64,
-    site: Option<Site>,
+    /// Where its detections were taken from, as on [`Detection`].
+    pub site: Option<Site>,
 }
 
 impl Tracklet {

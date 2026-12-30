@@ -3,6 +3,7 @@ use crate::api::cutouts::{
     AlertCandidOnly, AlertJdOnly, BatchCutoutQuery, CutoutQuery, WhichCutouts,
 };
 use crate::api::models::response;
+use crate::api::routes::babamul::surveys::alerts::magnitude_key;
 use crate::api::routes::babamul::BabamulUser;
 use crate::utils::cutouts::{CutoutStorage, CutoutStorageError};
 use crate::utils::enums::Survey;
@@ -15,7 +16,7 @@ use std::collections::{HashMap, HashSet};
     get,
     path = "/babamul/surveys/{survey}/cutouts",
     params(
-        ("survey" = Survey, Path, description = "Name of the survey (e.g., ztf, lsst)"),
+        ("survey" = Survey, Path, description = "Name of the survey: ztf, lsst, roman, or decam with DECam access"),
         ("candid" = Option<i64>, Query, description = "Candid of the alert to retrieve cutouts for"),
         ("objectId" = Option<String>, Query, description = "Object ID to retrieve cutouts for"),
         ("which" = Option<WhichCutouts>, Query, description = "Which cutouts to retrieve if multiple alerts match the objectId (first, last, brightest, faintest)"),
@@ -43,11 +44,8 @@ pub async fn get_cutouts(
         }
     };
     let survey = path.into_inner();
-    if survey != Survey::Ztf && survey != Survey::Lsst {
-        return response::bad_request(&format!(
-            "Unsupported survey: {}. Supported surveys are: ztf, lsst",
-            survey
-        ));
+    if let Err(response) = current_user.survey_access(&survey) {
+        return response;
     }
 
     let cutout_storage = match cutout_storages.get(&survey) {
@@ -106,6 +104,7 @@ pub async fn get_cutouts(
             .as_ref()
             .unwrap_or(&WhichCutouts::Brightest)
             .clone();
+        let magnitude_key = magnitude_key(&survey);
         let find_options = match which {
             WhichCutouts::First => mongodb::options::FindOneOptions::builder()
                 .sort(doc! { "candidate.jd": 1 })
@@ -114,10 +113,10 @@ pub async fn get_cutouts(
                 .sort(doc! { "candidate.jd": -1 })
                 .build(),
             WhichCutouts::Brightest => mongodb::options::FindOneOptions::builder()
-                .sort(doc! { "candidate.magpsf": 1 }) // Lowest mag is brightest, so sort in ascending order
+                .sort(doc! { magnitude_key: 1 }) // Lowest mag is brightest, so sort in ascending order
                 .build(),
             WhichCutouts::Faintest => mongodb::options::FindOneOptions::builder()
-                .sort(doc! { "candidate.magpsf": -1 }) // Highest mag is faintest, so sort in descending order
+                .sort(doc! { magnitude_key: -1 }) // Highest mag is faintest, so sort in descending order
                 .build(),
         };
 
@@ -177,7 +176,7 @@ pub async fn get_cutouts(
     post,
     path = "/babamul/surveys/{survey}/cutouts",
     params(
-        ("survey" = Survey, Path, description = "Name of the survey (e.g., ztf, lsst)"),
+        ("survey" = Survey, Path, description = "Name of the survey: ztf, lsst, roman, or decam with DECam access"),
     ),
     request_body = BatchCutoutQuery,
     responses(
@@ -199,11 +198,8 @@ pub async fn get_batch_cutouts(
         return HttpResponse::Unauthorized().body("Unauthorized");
     };
     let survey = path.into_inner();
-    if survey != Survey::Ztf && survey != Survey::Lsst {
-        return response::bad_request(&format!(
-            "Unsupported survey: {}. Supported surveys are: ztf, lsst",
-            survey
-        ));
+    if let Err(response) = current_user.survey_access(&survey) {
+        return response;
     }
     let cutout_storage = match cutout_storages.get(&survey) {
         Some(storage) => storage,

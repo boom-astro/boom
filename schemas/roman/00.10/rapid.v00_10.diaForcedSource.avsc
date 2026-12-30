@@ -1,0 +1,108 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "diaForcedSource",
+    "doc": "Forced photometry measurement at a diaObject position",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "diaForcedSourceId",
+            "type": "long",
+            "doc": "Unique identifier for this forced source measurement"
+        },
+        {
+            "name": "expId",
+            "type": "long",
+            "doc": "RAPID pipeline exposure identifier"
+        },
+        {
+            "name": "detector",
+            "type": "int",
+            "doc": "Detector (SCA) number"
+        },
+        {
+            "name": "ra",
+            "type": "double",
+            "doc": "Right ascension of forced measurement position; ICRS [deg]"
+        },
+        {
+            "name": "dec",
+            "type": "double",
+            "doc": "Declination of forced measurement position; ICRS [deg]"
+        },
+        {
+            "name": "band",
+            "type": "string",
+            "doc": "Filter band name"
+        },
+        {
+            "name": "psfFlux",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Forced PSF flux on difference image [nJy]"
+        },
+        {
+            "name": "psfFluxErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in psfFlux [nJy]"
+        },
+        {
+            "name": "scienceFlux",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Forced PSF flux on science image [nJy]"
+        },
+        {
+            "name": "scienceFluxErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in scienceFlux [nJy]"
+        },
+        {
+            "name": "zeroPoint",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "AB zero point of the image the fluxes were measured on [mag]"
+        },
+        {
+            "name": "pixelAreaFactor",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Pixel area map value at the measured position (null=no map)"
+        },
+        {
+            "name": "psfFitFlags",
+            "type": "long",
+            "doc": "Bitmask of PhotUtils PSFPhotometry fit-condition flags, the difference and science fits combined (bits as diaSource.psfFitFlags; 65536=non-finite fit)"
+        },
+        {
+            "name": "midpointMjd",
+            "type": "double",
+            "doc": "Mid-observation time of the measured exposure (UTC scale) [MJD]"
+        },
+        {
+            "name": "timeProcessedMjd",
+            "type": "double",
+            "doc": "Time measurement was processed (UTC scale) [MJD]"
+        }
+    ]
+}

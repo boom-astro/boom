@@ -268,6 +268,10 @@ volume paths, and the specific env keys injected into containers) belong here.
 | `BOOM_KAFKA__CONSUMER__DECAM__SECURITY_PROTOCOL` | No | `SASL_SSL` for the DESIRT broker. |
 | `BOOM_KAFKA__CONSUMER__DECAM__USERNAME` | No | DECam SASL username. |
 | `BOOM_KAFKA__CONSUMER__DECAM__SSL_CA_FILE` | No | Host path of the CA certificate that signs the DECam broker's certificate. It is mounted read-only into the DECam consumer. The certificate stays on the host, never in the repo. |
+| `BOOM_KAFKA__CONSUMER__ROMAN__SERVER` | No | Roman (RAPID) Kafka bootstrap server. Setting it adds the `roman` compose profile, which starts the Roman consumer. |
+| `BOOM_KAFKA__CONSUMER__ROMAN__GROUP_ID` | No | Roman consumer group ID. The broker only accepts group IDs that start with the account name and a dash, and each deployment needs its own. |
+| `BOOM_KAFKA__CONSUMER__ROMAN__USERNAME` | No | Roman SASL username. |
+| `BOOM_ROMAN_TOPIC` | No | RAPID topic to read; defaults to `rapid.public.rally`. |
 | `KAFKA_EXTERNAL_HOST` | No | Public Kafka hostname for the EXTERNAL listener; defaults to `localhost`. |
 | `PROMETHEUS_USER` | Yes | Basic-auth user for the Prometheus endpoint. |
 | `GRAFANA_ADMIN_USER` | No | Grafana admin user; defaults to `admin`. |
@@ -277,6 +281,8 @@ volume paths, and the specific env keys injected into containers) belong here.
 | `BOOM_API_RATE_LIMIT_BURST` | No | Traefik rate limit; defaults to `200`. |
 | `BOOM_API_RATE_LIMIT_PERIOD` | No | Traefik rate limit; defaults to `1s`. |
 | `BOOM_REGALADE_URL` | No | A copy of `regalade_v2.fits` for the REGALADE ingest to fetch instead of the Google Drive original. It must be the same file. |
+| `BOOM_LINKER__CSS_SERVER` | No | The Catalina Sky Survey's own server, as `user@host:port`, where the linker reads its tracklets the next morning. Unset, it reads the public archive, which is 4 days to 2 weeks behind. |
+| `BOOM_CSS_SSH_KEY` | No | Host path of the SSH key that server accepts. It is mounted read-only into the linker. |
 
 **Secrets** (`secrets.*`):
 
@@ -289,11 +295,13 @@ volume paths, and the specific env keys injected into containers) belong here.
 | `BOOM_BABAMUL__OAUTH__GOOGLE__CLIENT_ID` / `..._CLIENT_SECRET` | No | Google social sign-in. A provider is enabled only when both halves are non-empty, so leaving them unset simply leaves that button off. The redirect URI registered with the provider must be `<redirect_base_url>/babamul/oauth/google/callback`, where `redirect_base_url` comes from `config/prod/<deployment>/config.yaml`. |
 | `BOOM_BABAMUL__OAUTH__GITHUB__CLIENT_ID` / `..._CLIENT_SECRET` | No | Same, for GitHub. |
 | `BOOM_BABAMUL__OAUTH__ORCID__CLIENT_ID` / `..._CLIENT_SECRET` | No | Same, for ORCID. The `orcid_sandbox` key in the deployment config picks sandbox.orcid.org over orcid.org. |
+| `BOOM_GCN__CLIENT_ID` / `..._CLIENT_SECRET` | No | [GCN Kafka client](https://gcn.nasa.gov/quickstart), with the `kafka-public-consumer` scope. Without both, the `gcn-consumer` service exits and no GCN notice is stored. |
 | `KAFKA_ADMIN_PASSWORD` | Yes | SASL admin password used by the ACL init script. |
 | `KAFKA_READONLY_PASSWORD` | Yes | SASL read-only password for external Kafka access. |
 | `BOOM_KAFKA__CONSUMER__LSST__PASSWORD` | Yes | LSST SASL password. |
 | `BOOM_KAFKA__CONSUMER__ZTF__PASSWORD` | No | ZTF SASL password. Required when `BOOM_KAFKA__CONSUMER__ZTF__SECURITY_PROTOCOL` is a `SASL_*` one. |
 | `BOOM_KAFKA__CONSUMER__DECAM__PASSWORD` | No | DECam SASL password. Required when `BOOM_KAFKA__CONSUMER__DECAM__SERVER` is set. |
+| `BOOM_KAFKA__CONSUMER__ROMAN__PASSWORD` | No | Roman SASL password. Required when `BOOM_KAFKA__CONSUMER__ROMAN__SERVER` is set. |
 | `PROMETHEUS_HASHED_PASSWORD` | Yes | bcrypt hash for Prometheus basic auth (store the raw hash; do **not** `$$`-escape it as you would in a `.env`). |
 | `GRAFANA_ADMIN_PASSWORD` | Yes | Grafana admin password. |
 | `SLACK_WEBHOOK_URL` | No | Grafana alerting webhook; blank uses a placeholder (alerts still fire, POSTs 404). |

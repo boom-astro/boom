@@ -9,6 +9,7 @@ use boom::{
     scheduler::{
         record_mpc_orbits_state, record_worker_pool_state, take_heartbeat_counts, ThreadPool,
     },
+    tasks::{rematch_track_designations, schedule},
     utils::{
         db::{initialize_angular_size_indexes, initialize_survey_indexes},
         enums::Survey,
@@ -22,7 +23,7 @@ use boom::{
     },
 };
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use futures::TryStreamExt;
@@ -44,6 +45,7 @@ const MPC_ORBITS_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often to re-check. Well inside the max age, so a single failed attempt
 /// still leaves several before the catalogue is actually stale.
 const MPC_ORBITS_CHECK_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
+const MPC_ORBITS_UPDATE_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const MPC_ORBITS_STARTUP_WAIT: Duration = Duration::from_secs(5 * 60);
 
 fn pool_state(pools: &[ThreadPool]) -> String {
@@ -89,9 +91,29 @@ fn mpc_orbits_needs_refresh(age_seconds: Option<f64>, max_age: Duration) -> bool
 async fn keep_mpc_orbits_fresh(db: Database, first_check_done: oneshot::Sender<()>) {
     refresh_mpc_orbits_if_due(&db).await;
     let _ = first_check_done.send(());
+    let mut checked = Instant::now();
+    let mut read_at = None;
     loop {
-        sleep(MPC_ORBITS_CHECK_INTERVAL).await;
-        refresh_mpc_orbits_if_due(&db).await;
+        let now = chrono::Utc::now().timestamp() as f64;
+        match mpcorb::update_from_replicated(&db, read_at).await {
+            Ok(changed) => {
+                read_at = Some(now);
+                if changed > 0 {
+                    info!(changed, "MPC_orbits updated from the replicated table");
+                    keep_live_epoch(&db, true).await;
+                }
+            }
+            Err(error) => log_error!(
+                WARN,
+                error,
+                "could not update MPC_orbits from the replicated table"
+            ),
+        }
+        sleep(MPC_ORBITS_UPDATE_INTERVAL).await;
+        if checked.elapsed() >= MPC_ORBITS_CHECK_INTERVAL {
+            refresh_mpc_orbits_if_due(&db).await;
+            checked = Instant::now();
+        }
     }
 }
 
@@ -198,6 +220,8 @@ async fn keep_live_epoch(db: &Database, refreshed: bool) {
         },
         None => Vec::new(),
     };
+    let started = chrono::Utc::now().timestamp();
+    let orbits_changed = !changed.is_empty();
     let older_live: Vec<f64> = live
         .into_iter()
         .filter(|&e| Some(e) != current && e > now_jd - LIVE_EPOCH_KEEP_DAYS)
@@ -262,6 +286,23 @@ async fn keep_live_epoch(db: &Database, refreshed: bool) {
         }
         Ok(_) => {}
         Err(error) => log_error!(WARN, error, "could not list old live epochs"),
+    }
+    if orbits_changed {
+        let task_type = rematch_track_designations::TASK_TYPE;
+        if let Err(error) = schedule::submit(
+            db,
+            format!("sched:{task_type}:{started}"),
+            task_type,
+            serde_json::json!({ "orbits_changed_since": started as f64 }),
+        )
+        .await
+        {
+            log_error!(
+                WARN,
+                error,
+                "could not queue the match of unnamed tracks to the changed orbits"
+            );
+        }
     }
 }
 

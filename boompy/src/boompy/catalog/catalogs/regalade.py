@@ -20,11 +20,13 @@ from pathlib import Path
 
 from astropy.io import fits
 
+from .. import _fits_slices as slices
 from .._fits import fits_to_parquet
-from ..base import Chunk, ensure_dir
-from ..http import CONNECT_TIMEOUT, READ_TIMEOUT, download, log, session
+from ..base import Chunk
+from ..http import log
 
 ID = "regalade"
+LABEL = "REGALADE"
 
 URL = (
     "https://drive.usercontent.google.com/download"
@@ -51,118 +53,34 @@ def url() -> str:
     return os.getenv(URL_ENV) or URL
 
 
-def _header_at(buffer: bytes, offset: int) -> tuple[fits.Header, int]:
-    """The header starting at `offset`, and the offset just past it."""
-    for card in range(offset, len(buffer), 80):
-        if buffer[card : card + 8] == b"END     ":
-            end = card + 80
-            return (
-                fits.Header.fromstring(buffer[offset:end].decode("ascii")),
-                -(-end // 2880) * 2880,
-            )
-    raise RuntimeError(f"REGALADE: no header end in {len(buffer)} bytes")
-
-
 def table_header(buffer: bytes) -> tuple[fits.Header, int]:
     """The binary table's header, and the byte offset its rows start at."""
-    primary, offset = _header_at(buffer, 0)
-    data = abs(primary["BITPIX"]) // 8 if primary["NAXIS"] else 0
-    for axis in range(1, primary["NAXIS"] + 1):
-        data *= primary[f"NAXIS{axis}"]
-    header, start = _header_at(buffer, offset + -(-data // 2880) * 2880)
-
-    if header.get("XTENSION") != "BINTABLE":
-        raise RuntimeError("REGALADE: the second HDU is not a binary table")
-    # Each slice reuses this header with only NAXIS2 changed.
-    if header.get("PCOUNT") != 0:
-        raise RuntimeError("REGALADE: a table with a heap cannot be sliced")
+    header, start = slices.table_header(buffer, COLUMNS, LABEL)
     if header.get("DATE-HDU") != RELEASE:
         raise RuntimeError(
             f"REGALADE: the published file is dated {header.get('DATE-HDU')}, "
             f"not {RELEASE}; row ids are positions in the file, so a new "
             "release needs a new collection"
         )
-    published = {header[f"TTYPE{i}"] for i in range(1, header["TFIELDS"] + 1)}
-    missing = [c for c in COLUMNS if c not in published]
-    if missing:
-        raise RuntimeError(f"REGALADE is missing expected columns {missing}")
     return header, start
 
 
 def _fetch_header() -> tuple[fits.Header, int]:
-    with session().get(
-        url(),
-        headers={"Range": f"bytes=0-{HEADER_BYTES - 1}"},
-        stream=True,
-        timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
-    ) as response:
-        response.raise_for_status()
-        # A server ignoring the range would send the whole 11.6 GB file.
-        served = response.headers.get("content-range", "no range")
-        if response.status_code != 206 or not served.startswith("bytes 0-"):
-            raise RuntimeError(
-                f"REGALADE: asked for the header bytes, got "
-                f"{response.status_code} with {served}"
-            )
-        buffer = b""
-        for block in response.iter_content(chunk_size=HEADER_BYTES):
-            buffer += block
-            if len(buffer) >= HEADER_BYTES:
-                break
-    return table_header(buffer[:HEADER_BYTES])
+    return table_header(slices.fetch_header_bytes(url(), HEADER_BYTES, LABEL))
 
 
 def list_chunks() -> list[Chunk]:
     header, _ = _fetch_header()
-    rows = header["NAXIS2"]
-    log(f"REGALADE: {rows} rows, released {RELEASE}")
-    return [
-        Chunk(
-            id=f"rows-{start:09d}",
-            label=f"rows {start} to {min(start + ROWS_PER_CHUNK, rows) - 1}",
-        )
-        for start in range(0, rows, ROWS_PER_CHUNK)
-    ]
-
-
-def slice_to_fits(header: fits.Header, rows_path: Path, out_path: Path) -> Path:
-    """Wrap raw table rows in a FITS file whose header counts only them."""
-    width = header["NAXIS1"]
-    size = rows_path.stat().st_size
-    if size % width:
-        raise RuntimeError(f"REGALADE: {size} bytes is not whole rows")
-    header = header.copy()
-    header["NAXIS2"] = size // width
-
-    with open(out_path, "wb") as out:
-        out.write(fits.PrimaryHDU().header.tostring().encode("ascii"))
-        out.write(header.tostring().encode("ascii"))
-        with open(rows_path, "rb") as rows:
-            while block := rows.read(1024 * 1024):
-                out.write(block)
-        out.write(b"\0" * (-size % 2880))
-    return out_path
+    log(f"REGALADE: {header['NAXIS2']} rows, released {RELEASE}")
+    return slices.row_chunks(header["NAXIS2"], ROWS_PER_CHUNK)
 
 
 def fetch_chunk(chunk_id: str, dest: Path) -> list[Path]:
-    start = int(chunk_id.removeprefix("rows-"))
     header, data_start = _fetch_header()
-    width, total = header["NAXIS1"], header["NAXIS2"]
-    count = min(ROWS_PER_CHUNK, total - start)
-    if start < 0 or count <= 0:
-        raise RuntimeError(f"REGALADE has no {chunk_id}; it has {total} rows")
-
-    dest = ensure_dir(dest)
-    rows_path = dest / f"{chunk_id}.rows"
-    fits_path = dest / f"{chunk_id}.fits"
-    parquet_path = dest / FILENAME
-
-    first = data_start + start * width
-    log(f"REGALADE: downloading rows {start} to {start + count - 1}")
-    download(url(), rows_path, byte_range=(first, first + count * width - 1))
-    slice_to_fits(header, rows_path, fits_path)
-    rows_path.unlink(missing_ok=True)
-
+    fits_path, start = slices.fetch_rows(
+        url(), header, data_start, chunk_id, ROWS_PER_CHUNK, dest, LABEL
+    )
+    parquet_path = fits_path.with_name(FILENAME)
     fits_to_parquet(
         fits_path,
         parquet_path,

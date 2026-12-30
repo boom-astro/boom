@@ -322,11 +322,48 @@ const SITES: [&str; 2] = ["G96", "703"];
 /// Kept between runs, so the overlapping windows of a rerun fetch each night once.
 const CACHE: &str = "css_cache";
 
+const SSH_KEY: &str = "css_ssh_key";
+
 const UNREPORTED: [&str; 2] = ["rjct", "fail"];
+
+async fn sync_night(
+    server: &str,
+    mpc_code: &str,
+    night: chrono::NaiveDate,
+    cache: &Path,
+) -> Result<(), String> {
+    let (host, port) = server.split_once(':').unwrap_or((server, "22"));
+    let year = format!("{host}:/archive/{mpc_code}/{}", night.format("%Y"));
+    let name = night.format("%y%b%d");
+    let output = tokio::process::Command::new("rsync")
+        .args(["-rtR", "--mkpath", "--ignore-missing-args", "--timeout=60"])
+        .arg("--include=*/")
+        .args(UNREPORTED.map(|extension| format!("--include=*.{extension}")))
+        .arg("--exclude=*")
+        .arg("-e")
+        .arg(format!(
+            "ssh -p {port} -i {SSH_KEY} -o BatchMode=yes -o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new"
+        ))
+        .arg(format!("{year}/./{name}"))
+        .arg(format!("{year}/transfer/./{name}"))
+        .arg(cache.join(""))
+        .output()
+        .await
+        .map_err(|e| format!("running rsync: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "copying {mpc_code} {night}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
+}
 
 pub async fn load_unreported(
     first: i64,
     last: i64,
+    mut server: Option<&str>,
 ) -> Result<(Vec<Detection>, Vec<Tracklet>), String> {
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(30))
@@ -342,15 +379,22 @@ pub async fn load_unreported(
             continue;
         };
         for code in SITES {
-            let dir = Path::new(CACHE)
-                .join(code)
-                .join(date.format("%Y%m%d").to_string());
-            let fetched = fetch_night(&client, code, date, &dir, &UNREPORTED).await?;
-            if fetched.failed > 0 {
-                return Err(format!(
-                    "{code} {date}: {} files not fetched",
-                    fetched.failed
-                ));
+            let cache = Path::new(CACHE).join(code);
+            let dir = cache.join(date.format("%y%b%d").to_string());
+            if let Some(address) = server {
+                if let Err(error) = sync_night(address, code, date, &cache).await {
+                    tracing::warn!(%error, "CSS's server failed, reading its public archive");
+                    server = None;
+                }
+            }
+            if server.is_none() {
+                let fetched = fetch_night(&client, code, date, &dir, &UNREPORTED).await?;
+                if fetched.failed > 0 {
+                    return Err(format!(
+                        "{code} {date}: {} files not fetched",
+                        fetched.failed
+                    ));
+                }
             }
             if dir.is_dir() {
                 let (found, fitted) = read_night(&dir, code)?;

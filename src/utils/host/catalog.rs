@@ -6,10 +6,11 @@
 
 use flare::spatial::great_circle_distance;
 use mongodb::bson::{Bson, Document};
+use std::collections::HashMap;
 
 use crate::utils::spatial::get_opt_f64_from_doc as opt_f64;
 
-use super::config::HostGalaxyConfig;
+use super::config::{DeepFieldCatalog, HostGalaxyConfig};
 use super::dlr::compute_dlr;
 use super::ellipse::Ellipse;
 use super::rband::{r_flux, RFlux};
@@ -46,6 +47,8 @@ pub const NED_REQUIRED_KEYS: &[&str] = &[
     "Diam",
     "Diam_ba",
     "Diam_pa",
+    "Diam_ra",
+    "Diam_dec",
     "Diam_survey",
     "m_Ks",
     "DistMpc",
@@ -280,26 +283,299 @@ pub(super) fn legacy_rows<'a>(
 /// NED-LVS comes first, for its curated diameters and redshift-independent
 /// distances. Legacy Survey shreds large galaxies into many rows, each of which
 /// would split the posterior among fragments of one galaxy, so a Legacy row
-/// inside an accepted NED-LVS galaxy (d_DLR <= 1) is dropped. A DESI spectrum on
+/// inside an accepted NED-LVS galaxy (d_DLR <= 1) is dropped, unless it has its
+/// own spectroscopic redshift and passes the cuts of `is_separate_galaxy`. A
+/// DESI spectrum on
 /// a galaxy's centre then replaces its missing or photometric redshift, and
 /// failing that a NED spectroscopic redshift there, even from a row with no
-/// diameter or of an excluded type.
+/// diameter or of an excluded type, and failing that a deep-field photo-z.
+/// Deep-field galaxies with sizes that none of these covers come last. Last,
+/// a galaxy listed twice in one catalog is reduced to its larger listing.
 pub fn collect_galaxies(
     xmatches: &std::collections::HashMap<String, Vec<Document>>,
     config: &HostGalaxyConfig,
 ) -> Vec<GalaxyCandidate> {
     let mut galaxies = shaped_galaxies(xmatches, config);
+    let shaped = galaxies.len();
+    add_deep_field_galaxies(&mut galaxies, xmatches, config);
     let spectra = xmatches.get(&config.desi_catalog);
     let ned = xmatches.get(&config.ned_catalog);
-    for galaxy in galaxies.iter_mut() {
+    for (i, galaxy) in galaxies.iter_mut().enumerate() {
         if let Some(spectra) = spectra {
             add_spectroscopic_redshift(galaxy, spectra, config);
         }
         if let Some(ned) = ned {
             add_ned_redshift(galaxy, ned, config);
         }
+        if i < shaped {
+            add_deep_field_redshift(galaxy, xmatches, config);
+        }
     }
-    galaxies
+    let off_centre = ned
+        .map(|rows| offsets_from_ellipse_centre(rows))
+        .unwrap_or_default();
+    merge_duplicate_listings(galaxies, &off_centre, config)
+}
+
+/// NED-LVS lists some galaxies under several names, and Legacy Survey and
+/// Pan-STARRS split some into a core and a disk, so each listing would take a
+/// share of one galaxy's posterior. A listing centred within `duplicate_max_dlr`
+/// of a larger listing from the same catalog is dropped, unless both have
+/// spectroscopic redshifts more than `duplicate_max_dz` apart (a background
+/// galaxy seen through a foreground one). The larger listing takes the dropped
+/// one's spectroscopic redshift when it has none.
+///
+/// NED-LVS also lists galaxy pairs and triplets (`GPair`, `GTrpl`). These are
+/// considered after every other listing, so they never absorb a galaxy. Two
+/// numbered members of one system (`NED01`, `NED02`) are never merged.
+pub(super) fn merge_duplicate_listings(
+    galaxies: Vec<GalaxyCandidate>,
+    ned_off_centre: &HashMap<String, f64>,
+    config: &HostGalaxyConfig,
+) -> Vec<GalaxyCandidate> {
+    let mut largest_first: Vec<usize> = (0..galaxies.len()).collect();
+    // Among listings of exactly the same size, numbered members listed with another
+    // member go first, then the one nearest the centre of the ellipse, then one with a
+    // spectroscopic redshift, and then they are ordered by position, so which one is kept
+    // does not depend on the order the catalogs returned them in.
+    let is_paired_member: Vec<bool> = galaxies
+        .iter()
+        .map(|g| galaxies.iter().any(|other| are_different_members(other, g)))
+        .collect();
+    let off_centre: Vec<f64> = galaxies
+        .iter()
+        .map(|g| {
+            g.objname
+                .as_ref()
+                .filter(|_| g.catalog.as_deref() == Some(NED))
+                .and_then(|name| ned_off_centre.get(name))
+                .copied()
+                .unwrap_or(f64::INFINITY)
+        })
+        .collect();
+    largest_first.sort_by(|&i, &j| {
+        let (a, b) = (&galaxies[i], &galaxies[j]);
+        is_galaxy_group(a)
+            .cmp(&is_galaxy_group(b))
+            .then_with(|| b.a_arcsec.total_cmp(&a.a_arcsec))
+            .then_with(|| is_paired_member[j].cmp(&is_paired_member[i]))
+            .then_with(|| off_centre[i].total_cmp(&off_centre[j]))
+            .then_with(|| {
+                spectroscopic_redshift(b)
+                    .is_some()
+                    .cmp(&spectroscopic_redshift(a).is_some())
+            })
+            .then_with(|| a.ra.total_cmp(&b.ra))
+            .then_with(|| a.dec.total_cmp(&b.dec))
+    });
+    let mut slots: Vec<Option<GalaxyCandidate>> = galaxies.into_iter().map(Some).collect();
+    let mut kept: Vec<(usize, Ellipse)> = Vec::new();
+    // The numbered members each kept listing has absorbed.
+    let mut absorbed: Vec<(usize, GalaxyCandidate)> = Vec::new();
+    for i in largest_first {
+        let Some(galaxy) = slots[i].as_ref() else {
+            continue;
+        };
+        let larger = kept.iter().find_map(|(k, ellipse)| {
+            let other = slots[*k].as_ref()?;
+            (other.catalog == galaxy.catalog
+                && !are_different_members(other, galaxy)
+                && !absorbed
+                    .iter()
+                    .any(|(by, member)| by == k && are_different_members(member, galaxy))
+                && compute_dlr(galaxy.ra, galaxy.dec, other.ra, other.dec, ellipse)
+                    .fractional_offset
+                    <= config.duplicate_max_dlr
+                && !spectroscopic_redshifts_differ(other, galaxy, config.duplicate_max_dz))
+            .then_some(*k)
+        });
+        match larger {
+            Some(k) => {
+                let duplicate = slots[i].take().expect("listing visited once");
+                if let Some(galaxy) = slots[k].as_mut() {
+                    if system_member(&duplicate).is_some() {
+                        absorbed.push((k, duplicate.clone()));
+                    }
+                    adopt_spectroscopic_redshift(galaxy, duplicate);
+                }
+            }
+            None => {
+                if let Ok(ellipse) = Ellipse::from_candidate(galaxy, config.min_axis_arcsec) {
+                    kept.push((i, ellipse));
+                }
+            }
+        }
+    }
+    slots.into_iter().flatten().collect()
+}
+
+/// How far in arcsec each NED-LVS listing lies from the centre of its ellipse
+/// (`Diam_ra`, `Diam_dec`), by name. Rows without a centre are left out.
+fn offsets_from_ellipse_centre(rows: &[Document]) -> HashMap<String, f64> {
+    rows.iter()
+        .filter_map(|doc| {
+            let offset = great_circle_distance(
+                opt_f64(doc, "ra")?,
+                opt_f64(doc, "dec")?,
+                opt_f64(doc, "Diam_ra")?,
+                opt_f64(doc, "Diam_dec")?,
+            ) * 3600.0;
+            Some((opt_objname(doc, "_id")?, offset))
+        })
+        .collect()
+}
+
+fn is_galaxy_group(galaxy: &GalaxyCandidate) -> bool {
+    matches!(galaxy.objtype.as_deref(), Some("GPair" | "GTrpl"))
+}
+
+/// Whether two names are different numbered members of one system, such as
+/// `NGC 3690 NED01` and `NGC 3690 NED02`.
+fn are_different_members(a: &GalaxyCandidate, b: &GalaxyCandidate) -> bool {
+    matches!(
+        (system_member(a), system_member(b)),
+        (Some((system_a, a)), Some((system_b, b))) if system_a == system_b && a != b
+    )
+}
+
+/// The system and number of a numbered member, such as (`NGC 3690`, `01`).
+fn system_member(galaxy: &GalaxyCandidate) -> Option<(&str, &str)> {
+    let (system, number) = galaxy.objname.as_deref()?.rsplit_once(" NED")?;
+    let numbered = !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit());
+    numbered.then_some((system, number))
+}
+
+fn spectroscopic_redshift(galaxy: &GalaxyCandidate) -> Option<f64> {
+    if lacks_spectroscopic_redshift(galaxy.redshift, galaxy.redshift_type.as_deref()) {
+        None
+    } else {
+        galaxy.redshift
+    }
+}
+
+fn spectroscopic_redshifts_differ(a: &GalaxyCandidate, b: &GalaxyCandidate, max_dz: f64) -> bool {
+    match (spectroscopic_redshift(a), spectroscopic_redshift(b)) {
+        (Some(za), Some(zb)) => (za - zb).abs() > max_dz,
+        _ => false,
+    }
+}
+
+fn adopt_spectroscopic_redshift(galaxy: &mut GalaxyCandidate, duplicate: GalaxyCandidate) {
+    if spectroscopic_redshift(galaxy).is_some() || spectroscopic_redshift(&duplicate).is_none() {
+        return;
+    }
+    galaxy.redshift = duplicate.redshift;
+    galaxy.redshift_err = duplicate.redshift_err;
+    galaxy.redshift_type = duplicate.redshift_type;
+    galaxy.redshift_catalog = duplicate.redshift_catalog;
+    galaxy.redshift_source_id = duplicate.redshift_source_id;
+    drop_redshift_distance(&mut galaxy.dist_mpc, &mut galaxy.dist_mpc_method);
+    if galaxy.dist_mpc.is_none() {
+        galaxy.dist_mpc = duplicate.dist_mpc;
+        galaxy.dist_mpc_method = duplicate.dist_mpc_method;
+    }
+}
+
+/// Deep-field galaxies, from the catalogs with an `r_half` column, that no
+/// earlier candidate covers (d_DLR <= 1): the hosts too faint for Legacy Survey.
+/// Each is circular, because the deep catalogs' position-angle conventions are
+/// not documented, with its catalog's half-light radius and photo-z.
+fn add_deep_field_galaxies(
+    galaxies: &mut Vec<GalaxyCandidate>,
+    xmatches: &std::collections::HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+) {
+    for source in &config.deep_fields {
+        let Some(rows) = xmatches.get(&source.catalog) else {
+            continue;
+        };
+        for doc in rows {
+            let Some(candidate) = galaxy_from_deep_field(doc, source) else {
+                continue;
+            };
+            let covered = galaxies.iter().any(|g| {
+                Ellipse::from_candidate(g, config.min_axis_arcsec).is_ok_and(|e| {
+                    compute_dlr(candidate.ra, candidate.dec, g.ra, g.dec, &e).fractional_offset
+                        <= 1.0
+                })
+            });
+            if !covered {
+                galaxies.push(candidate);
+            }
+        }
+    }
+}
+
+fn galaxy_from_deep_field(doc: &Document, source: &DeepFieldCatalog) -> Option<GalaxyCandidate> {
+    let r_half = opt_f64(doc, source.r_half.as_deref()?)
+        .filter(|r| *r > 0.0)?
+        .max(source.min_r_half_arcsec.unwrap_or(0.0));
+    let redshift = opt_f64(doc, &source.z).filter(|z| *z > 0.0)?;
+    Some(GalaxyCandidate {
+        ra: opt_f64(doc, "ra")?,
+        dec: opt_f64(doc, "dec")?,
+        a_arcsec: r_half,
+        b_arcsec: r_half,
+        pa_deg: 0.0,
+        redshift: Some(redshift),
+        redshift_err: interval_half_width(doc, source),
+        redshift_type: Some(PHOTOMETRIC.to_string()),
+        redshift_catalog: Some(source.catalog.clone()),
+        redshift_source_id: opt_objname(doc, "_id"),
+        dist_mpc: None,
+        dist_mpc_method: None,
+        mag: source.mag.as_deref().and_then(|key| opt_f64(doc, key)),
+        mag_err: None,
+        objtype: None,
+        objname: opt_objname(doc, "_id"),
+        catalog: Some(source.catalog.clone()),
+        size_is_isophotal: false,
+        diam_survey: None,
+        orientation_is_nominal: true,
+        rex_snr_band: None,
+        r_flux: None,
+    })
+}
+
+fn interval_half_width(doc: &Document, source: &DeepFieldCatalog) -> Option<f64> {
+    match (opt_f64(doc, &source.z_low), opt_f64(doc, &source.z_high)) {
+        (Some(low), Some(high)) if high > low => Some(0.5 * (high - low)),
+        _ => None,
+    }
+}
+
+/// The first deep-field photo-z, in `config.deep_fields` order, with a row on the
+/// galaxy's centre. These come from tens of bands, so they replace the Legacy,
+/// PS1-STRM or NED photo-z a galaxy may carry; a spectroscopic redshift is kept.
+pub(super) fn add_deep_field_redshift(
+    galaxy: &mut GalaxyCandidate,
+    xmatches: &std::collections::HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+) {
+    if !lacks_spectroscopic_redshift(galaxy.redshift, galaxy.redshift_type.as_deref()) {
+        return;
+    }
+    for source in &config.deep_fields {
+        let Some(rows) = xmatches.get(&source.catalog) else {
+            continue;
+        };
+        let Some(doc) = nearest_where(
+            rows,
+            galaxy.ra,
+            galaxy.dec,
+            config.deep_field_match_arcsec,
+            |d| opt_f64(d, &source.z).is_some_and(|z| z > 0.0),
+        ) else {
+            continue;
+        };
+        galaxy.redshift = opt_f64(doc, &source.z);
+        galaxy.redshift_err = interval_half_width(doc, source);
+        galaxy.redshift_type = Some(PHOTOMETRIC.to_string());
+        galaxy.redshift_catalog = Some(source.catalog.clone());
+        galaxy.redshift_source_id = opt_objname(doc, "_id");
+        drop_redshift_distance(&mut galaxy.dist_mpc, &mut galaxy.dist_mpc_method);
+        return;
+    }
 }
 
 fn is_good_galaxy_spectrum(doc: &Document) -> bool {
@@ -409,8 +685,8 @@ pub(super) fn add_spectroscopic_redshift(
     if !lacks_spectroscopic_redshift(galaxy.redshift, galaxy.redshift_type.as_deref()) {
         return;
     }
-    let spectrum =
-        nearest_galaxy_spectrum(spectra, galaxy.ra, galaxy.dec, config.spectrum_match_arcsec);
+    let radius = config.host_match_arcsec(galaxy.catalog.as_deref(), config.spectrum_match_arcsec);
+    let spectrum = nearest_galaxy_spectrum(spectra, galaxy.ra, galaxy.dec, radius);
     if let Some(doc) = spectrum {
         galaxy.redshift = opt_f64(doc, "z");
         galaxy.redshift_err = opt_f64(doc, "zerr");
@@ -429,7 +705,7 @@ fn add_ned_redshift(galaxy: &mut GalaxyCandidate, ned: &[Document], config: &Hos
         ned,
         galaxy.ra,
         galaxy.dec,
-        config.spectrum_match_arcsec,
+        config.host_match_arcsec(galaxy.catalog.as_deref(), config.spectrum_match_arcsec),
         is_ned_spectroscopic,
     ) else {
         return;
@@ -478,12 +754,79 @@ fn shaped_galaxies(
         let is_fragment = ned_ellipses.iter().any(|(ra, dec, ellipse)| {
             compute_dlr(candidate.ra, candidate.dec, *ra, *dec, ellipse).fractional_offset <= 1.0
         });
-        if !is_fragment {
+        if !is_fragment
+            || is_separate_galaxy(&candidate, doc, ls_docs, &ned_ellipses, xmatches, config)
+        {
             galaxies.push(candidate);
         }
     }
 
     galaxies
+}
+
+/// How far from a NED-LVS galaxy's centre a Legacy row must lie to be anything
+/// but that galaxy's core.
+const CORE_RADIUS_ARCSEC: f64 = 3.0;
+/// The faintest a second galaxy may be, as a fraction of the r-band flux of the
+/// NED-LVS galaxy's core. Fainter rows with a spectrum are mostly bright knots.
+const MIN_FLUX_RATIO: f64 = 0.1;
+/// Above this multiple of the core's flux the row is the NED-LVS galaxy itself,
+/// fitted off its catalogued centre.
+const MAX_FLUX_RATIO: f64 = 10.0;
+
+/// Whether a Legacy row inside a NED-LVS ellipse is a galaxy in its own right:
+/// it has a spectroscopic redshift from Legacy or DESI, its r-band flux is not
+/// mostly its neighbours' (`rex_max_fracflux`, as for REX rows), it lies off
+/// every NED-LVS centre, and its flux is comparable to that of the core of any
+/// galaxy containing it. A core with no Legacy flux leaves nothing to compare
+/// with, so the row is dropped.
+fn is_separate_galaxy(
+    candidate: &GalaxyCandidate,
+    doc: &Document,
+    ls_docs: &[Document],
+    ned_ellipses: &[(f64, f64, Ellipse)],
+    xmatches: &std::collections::HashMap<String, Vec<Document>>,
+    config: &HostGalaxyConfig,
+) -> bool {
+    let arcsec = |ra: f64, dec: f64, to_ra: f64, to_dec: f64| {
+        great_circle_distance(ra, dec, to_ra, to_dec) * 3600.0
+    };
+    let has_spectrum = spectroscopic_redshift(candidate).is_some()
+        || xmatches.get(&config.desi_catalog).is_some_and(|spectra| {
+            nearest_galaxy_spectrum(
+                spectra,
+                candidate.ra,
+                candidate.dec,
+                config.spectrum_match_arcsec,
+            )
+            .is_some()
+        });
+    let Some(flux) = opt_f64(doc, "flux_r") else {
+        return false;
+    };
+    let blended = opt_f64(doc, "fracflux_r").is_some_and(|f| f > config.rex_max_fracflux);
+    has_spectrum
+        && !blended
+        && ned_ellipses.iter().all(|(ra, dec, ellipse)| {
+            if arcsec(candidate.ra, candidate.dec, *ra, *dec) <= CORE_RADIUS_ARCSEC {
+                return false;
+            }
+            if compute_dlr(candidate.ra, candidate.dec, *ra, *dec, ellipse).fractional_offset > 1.0
+            {
+                return true;
+            }
+            let core_flux = ls_docs
+                .iter()
+                .filter(|row| {
+                    opt_f64(row, "ra")
+                        .zip(opt_f64(row, "dec"))
+                        .is_some_and(|(r, d)| arcsec(r, d, *ra, *dec) <= CORE_RADIUS_ARCSEC)
+                })
+                .filter_map(|row| opt_f64(row, "flux_r"))
+                .fold(0.0, f64::max);
+            core_flux > 0.0
+                && (MIN_FLUX_RATIO * core_flux..=MAX_FLUX_RATIO * core_flux).contains(&flux)
+        })
 }
 
 #[cfg(test)]
@@ -692,6 +1035,46 @@ mod tests {
     }
 
     #[test]
+    fn only_a_separate_galaxy_with_a_spectrum_survives_inside_a_ned_galaxy() {
+        let config = HostGalaxyConfig::default();
+        let row = |name: &str, north_arcsec: f64, flux: f64, z_spec: Option<f64>| {
+            let mut doc = ls_doc(name, 185.728_75, 15.822_3 + north_arcsec / 3600.0);
+            doc.insert("flux_r", flux);
+            if let Some(z) = z_spec {
+                doc.insert("z_spec", z);
+            }
+            doc
+        };
+
+        let mut xmatches = HashMap::new();
+        xmatches.insert(config.ned_catalog.clone(), vec![ned_doc()]);
+        xmatches.insert(
+            config.ls_dr10_catalog.clone(),
+            vec![
+                row("core", 0.0, 100.0, Some(0.005)),
+                row("off-centre core", 2.0, 100.0, Some(0.005)),
+                row("knot", 30.0, 2.0, Some(0.005)),
+                row("no spectrum", 40.0, 60.0, None),
+                row("companion", 20.0, 60.0, Some(0.059)),
+                row("the galaxy itself", 25.0, 1001.0, Some(0.005)),
+                {
+                    let mut blended = row("blended", 35.0, 60.0, Some(0.059));
+                    blended.insert("fracflux_r", 0.51);
+                    blended
+                },
+            ],
+        );
+
+        let names: Vec<_> = collect_galaxies(&xmatches, &config)
+            .into_iter()
+            .filter(|g| g.catalog.as_deref() == Some(LS_DR10))
+            .filter_map(|g| g.objname)
+            .collect();
+
+        assert_eq!(names, ["companion"]);
+    }
+
+    #[test]
     fn test_collect_falls_back_to_ls_when_ned_has_no_shape() {
         let config = HostGalaxyConfig::default();
         let mut no_diam = ned_doc();
@@ -713,6 +1096,205 @@ mod tests {
     fn test_collect_handles_missing_catalogs() {
         let config = HostGalaxyConfig::default();
         assert!(collect_galaxies(&HashMap::new(), &config).is_empty());
+    }
+
+    fn deep_config() -> HostGalaxyConfig {
+        let source = |catalog: &str, z: &str, low: &str, high: &str| DeepFieldCatalog {
+            catalog: catalog.to_string(),
+            z: z.to_string(),
+            z_low: low.to_string(),
+            z_high: high.to_string(),
+            r_half: None,
+            min_r_half_arcsec: None,
+            mag: None,
+        };
+        HostGalaxyConfig {
+            deep_fields: vec![
+                source("COSMOS_Web", "zfinal", "zpdf_l68", "zpdf_u68"),
+                source(
+                    "Euclid_DR1_PHZ",
+                    "phz_median",
+                    "phz_70_int_1",
+                    "phz_70_int_2",
+                ),
+            ],
+            ..Default::default()
+        }
+    }
+
+    /// A Legacy galaxy with a 5-band photo-z, and deep-field rows 0.2" and 2" off it.
+    fn deep_xmatches(config: &HostGalaxyConfig) -> HashMap<String, Vec<Document>> {
+        let (ra, dec) = (150.1, 2.2);
+        let mut galaxy = ls_doc("ls-1", ra, dec);
+        galaxy.insert("z_phot_median", 0.9);
+        galaxy.insert("z_phot_std", 0.3);
+        let near = 0.2 / 3600.0;
+        let mut xmatches = HashMap::new();
+        xmatches.insert(config.ls_dr10_catalog.clone(), vec![galaxy]);
+        xmatches.insert(
+            "Euclid_DR1_PHZ".to_string(),
+            vec![
+                doc! { "_id": 7_i64, "ra": ra + near, "dec": dec, "phz_median": 1.31,
+                "phz_70_int_1": 1.2, "phz_70_int_2": 1.4 },
+                doc! { "_id": 8_i64, "ra": ra + 2.0 / 3600.0, "dec": dec, "phz_median": 0.4,
+                "phz_70_int_1": 0.3, "phz_70_int_2": 0.5 },
+            ],
+        );
+        xmatches
+    }
+
+    #[test]
+    fn a_deep_field_photo_z_replaces_a_legacy_one() {
+        let config = deep_config();
+        let galaxies = collect_galaxies(&deep_xmatches(&config), &config);
+        let g = &galaxies[0];
+        assert_close!(g.redshift.unwrap(), 1.31);
+        assert_close!(g.redshift_err.unwrap(), 0.1);
+        assert_eq!(g.redshift_type.as_deref(), Some(PHOTOMETRIC));
+        assert_eq!(g.redshift_catalog.as_deref(), Some("Euclid_DR1_PHZ"));
+        assert_eq!(g.redshift_source_id.as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn the_first_deep_catalog_with_a_row_wins() {
+        let config = deep_config();
+        let mut xmatches = deep_xmatches(&config);
+        xmatches.insert(
+            "COSMOS_Web".to_string(),
+            vec![
+                doc! { "_id": 5_i64, "ra": 150.1, "dec": 2.2, "zfinal": 1.25,
+                "zpdf_l68": 1.21, "zpdf_u68": 1.29 },
+            ],
+        );
+        let galaxies = collect_galaxies(&xmatches, &config);
+        assert_eq!(galaxies[0].redshift_catalog.as_deref(), Some("COSMOS_Web"));
+        assert_close!(galaxies[0].redshift.unwrap(), 1.25);
+    }
+
+    #[test]
+    fn a_spectroscopic_redshift_outranks_a_deep_field_photo_z() {
+        let config = deep_config();
+        let mut xmatches = deep_xmatches(&config);
+        let ls = &mut xmatches.get_mut(&config.ls_dr10_catalog).unwrap()[0];
+        ls.insert("z_spec", 1.302);
+        let galaxies = collect_galaxies(&xmatches, &config);
+        assert_eq!(galaxies[0].redshift_type.as_deref(), Some(SPECTROSCOPIC));
+        assert_close!(galaxies[0].redshift.unwrap(), 1.302);
+    }
+
+    /// COSMOS-Web and COSMOS2020 with sizes, Euclid without.
+    fn sized_config() -> HostGalaxyConfig {
+        let mut config = deep_config();
+        config.deep_fields[0].r_half = Some("r_half_arcsec".to_string());
+        config.deep_fields[0].mag = Some("mag_model_f444w".to_string());
+        config.deep_fields.insert(
+            1,
+            DeepFieldCatalog {
+                catalog: "COSMOS2020".to_string(),
+                z: "lp_zpdf".to_string(),
+                z_low: "lp_zpdf_l68".to_string(),
+                z_high: "lp_zpdf_u68".to_string(),
+                r_half: Some("r_half_arcsec".to_string()),
+                min_r_half_arcsec: None,
+                mag: None,
+            },
+        );
+        config
+    }
+
+    #[test]
+    fn a_faint_deep_field_galaxy_becomes_a_circular_candidate() {
+        let config = sized_config();
+        let (ra, dec) = (150.1, 2.2);
+        let mut xmatches = HashMap::new();
+        xmatches.insert(
+            "COSMOS_Web".to_string(),
+            vec![doc! { "_id": 11_i64, "ra": ra, "dec": dec, "zfinal": 1.8,
+            "zpdf_l68": 1.6, "zpdf_u68": 2.0, "r_half_arcsec": 0.3,
+            "mag_model_f444w": 25.6 }],
+        );
+        // The same galaxy in COSMOS2020, 0.1" away, is not a second candidate.
+        xmatches.insert(
+            "COSMOS2020".to_string(),
+            vec![
+                doc! { "_id": 12_i64, "ra": ra + 0.1 / 3600.0, "dec": dec, "lp_zpdf": 1.7,
+                "lp_zpdf_l68": 1.5, "lp_zpdf_u68": 1.9, "r_half_arcsec": 0.6 },
+            ],
+        );
+        let galaxies = collect_galaxies(&xmatches, &config);
+        assert_eq!(galaxies.len(), 1);
+        let g = &galaxies[0];
+        assert_eq!(g.catalog.as_deref(), Some("COSMOS_Web"));
+        assert_close!(g.a_arcsec, 0.3);
+        assert_close!(g.b_arcsec, 0.3);
+        assert!(g.orientation_is_nominal && !g.size_is_isophotal);
+        assert_close!(g.redshift.unwrap(), 1.8);
+        assert_close!(g.redshift_err.unwrap(), 0.2);
+        assert_close!(g.mag.unwrap(), 25.6);
+    }
+
+    #[test]
+    fn a_deep_field_row_inside_a_legacy_galaxy_only_gives_its_redshift() {
+        let config = sized_config();
+        let mut xmatches = deep_xmatches(&config);
+        xmatches.insert(
+            "COSMOS_Web".to_string(),
+            vec![
+                doc! { "_id": 5_i64, "ra": 150.1, "dec": 2.2, "zfinal": 1.25,
+                "zpdf_l68": 1.21, "zpdf_u68": 1.29, "r_half_arcsec": 0.4 },
+            ],
+        );
+        let galaxies = collect_galaxies(&xmatches, &config);
+        assert_eq!(galaxies.len(), 1);
+        assert_eq!(galaxies[0].catalog.as_deref(), Some(LS_DR10));
+        assert_eq!(galaxies[0].redshift_catalog.as_deref(), Some("COSMOS_Web"));
+    }
+
+    #[test]
+    fn a_deep_field_galaxy_takes_its_own_spectrum_but_not_a_neighbors() {
+        let config = sized_config();
+        let (ra, dec) = (150.1, 2.2);
+        let redshift = |offset_arcsec: f64| {
+            let mut xmatches = HashMap::new();
+            xmatches.insert(
+                "COSMOS_Web".to_string(),
+                vec![doc! { "_id": 11_i64, "ra": ra, "dec": dec, "zfinal": 1.8,
+                "zpdf_l68": 1.6, "zpdf_u68": 2.0, "r_half_arcsec": 0.3 }],
+            );
+            xmatches.insert(
+                config.desi_catalog.clone(),
+                vec![
+                    doc! { "_id": 3_i64, "ra": ra, "dec": dec + offset_arcsec / 3600.0,
+                    "z": 0.35, "zerr": 0.0001, "zwarn": 0_i64, "spectype": "GALAXY" },
+                ],
+            );
+            collect_galaxies(&xmatches, &config)[0].redshift.unwrap()
+        };
+        assert_close!(redshift(0.2), 0.35);
+        assert_close!(redshift(0.8), 1.8);
+    }
+
+    #[test]
+    fn a_catalog_without_sizes_adds_no_candidates() {
+        let config = sized_config();
+        let mut xmatches = HashMap::new();
+        xmatches.insert(
+            "Euclid_DR1_PHZ".to_string(),
+            vec![
+                doc! { "_id": 7_i64, "ra": 150.1, "dec": 2.2, "phz_median": 1.31,
+                "phz_70_int_1": 1.2, "phz_70_int_2": 1.4 },
+            ],
+        );
+        assert!(collect_galaxies(&xmatches, &config).is_empty());
+    }
+
+    #[test]
+    fn a_deep_field_row_off_the_centre_is_not_taken() {
+        let mut config = deep_config();
+        config.deep_field_match_arcsec = 0.1;
+        let galaxies = collect_galaxies(&deep_xmatches(&config), &config);
+        assert_eq!(galaxies[0].redshift_catalog.as_deref(), Some(LS_DR10));
+        assert_close!(galaxies[0].redshift.unwrap(), 0.9);
     }
 }
 
@@ -839,6 +1421,11 @@ mod projection_tests {
             "photometry_match_arcsec",
             "ps1_fallback",
             "stellar_mass_catalog",
+            "desi_sed_catalog",
+            "deep_fields",
+            "deep_field_match_arcsec",
+            "duplicate_max_dlr",
+            "duplicate_max_dz",
             "p_unobserved",
             "require_host_over_none",
             "surveys",
@@ -1129,5 +1716,270 @@ mod stellar_mass_tests {
         let rows = rows();
         let far = stellar_mass_row(&rows[3..], RA, DEC, 2.0, Some(0.1));
         assert!(far.is_none());
+    }
+}
+
+#[cfg(test)]
+mod duplicate_tests {
+    use super::*;
+    use mongodb::bson::doc;
+    use std::collections::HashMap;
+
+    const RA: f64 = 185.728_75;
+    const DEC: f64 = 15.822_3;
+
+    /// A NED-LVS row `dec_arcsec` north of RA, DEC with a 60 arcsec semi-major axis.
+    fn ned(name: &str, dec_arcsec: f64, z: Option<(f64, &str)>) -> Document {
+        let mut row = doc! {
+            "_id": name,
+            "ra": RA,
+            "dec": DEC + dec_arcsec / 3600.0,
+            "objtype": "G",
+            "Diam": 120.0_f64,
+            "Diam_ba": 0.8_f64,
+            "Diam_pa": 0.0_f64,
+        };
+        if let Some((z, tech)) = z {
+            row.insert("z", z);
+            row.insert("z_tech", tech);
+        }
+        row
+    }
+
+    fn collect_ned(rows: Vec<Document>) -> Vec<GalaxyCandidate> {
+        let config = HostGalaxyConfig::default();
+        let mut xmatches = HashMap::new();
+        xmatches.insert(config.ned_catalog.clone(), rows);
+        collect_galaxies(&xmatches, &config)
+    }
+
+    fn names(galaxies: &[GalaxyCandidate]) -> Vec<&str> {
+        galaxies
+            .iter()
+            .filter_map(|g| g.objname.as_deref())
+            .collect()
+    }
+
+    #[test]
+    fn aliases_of_one_ned_galaxy_become_one_candidate_with_the_spectroscopic_redshift() {
+        // The alias is beyond spectrum_match_arcsec, so only the merge can carry its redshift.
+        let mut alias = ned("SDSS J104504.40+000617.2", 3.0, Some((0.0393, "SPEC")));
+        alias.insert("Diam", 100.0_f64);
+        let galaxies = collect_ned(vec![ned("UGC 05867", 0.0, Some((0.0401, "PHOT"))), alias]);
+        assert_eq!(names(&galaxies), ["UGC 05867"]);
+        let host = &galaxies[0];
+        assert_eq!(host.redshift, Some(0.0393));
+        assert_eq!(host.redshift_type.as_deref(), Some(SPECTROSCOPIC));
+        assert_eq!(
+            host.redshift_source_id.as_deref(),
+            Some("SDSS J104504.40+000617.2")
+        );
+    }
+
+    #[test]
+    fn the_larger_listing_is_kept() {
+        let mut small = ned("small", 5.0, None);
+        small.insert("Diam", 20.0_f64);
+        let galaxies = collect_ned(vec![small, ned("large", 0.0, None)]);
+        assert_eq!(names(&galaxies), ["large"]);
+    }
+
+    #[test]
+    fn a_background_galaxy_with_another_spectroscopic_redshift_stays() {
+        let galaxies = collect_ned(vec![
+            ned("foreground", 0.0, Some((0.027, "SPEC"))),
+            ned("background", 10.0, Some((0.115, "SPEC"))),
+        ]);
+        assert_eq!(names(&galaxies), ["foreground", "background"]);
+    }
+
+    #[test]
+    fn pair_members_beyond_duplicate_max_dlr_stay_separate() {
+        // 45 arcsec along a 60 arcsec major axis is d_DLR 0.75.
+        let galaxies = collect_ned(vec![ned("NED01", 0.0, None), ned("NED02", 45.0, None)]);
+        assert_eq!(names(&galaxies), ["NED01", "NED02"]);
+    }
+
+    #[test]
+    fn equal_sized_duplicates_keep_the_same_listing_whatever_the_input_order() {
+        // Both listings have the same Diam, so only the tie-break decides which one stays.
+        let forward = collect_ned(vec![ned("A", 0.0, None), ned("B", 3.0, None)]);
+        let backward = collect_ned(vec![ned("B", 3.0, None), ned("A", 0.0, None)]);
+        assert_eq!(names(&forward).len(), 1);
+        assert_eq!(names(&forward), names(&backward));
+    }
+
+    #[test]
+    fn among_equal_sizes_the_listing_nearest_the_ellipse_centre_is_kept() {
+        // "elsewhere" is first by position and has the only spectrum, so only the
+        // ellipse centre ranks it second.
+        let rows = || {
+            [
+                ned("elsewhere", 0.0, Some((0.05, "SPEC"))),
+                ned("centre", 8.0, None),
+            ]
+            .map(|mut row| {
+                row.insert("Diam_ra", RA);
+                row.insert("Diam_dec", DEC + 8.0 / 3600.0);
+                row
+            })
+        };
+        let [elsewhere, centre] = rows();
+        let forward = collect_ned(vec![elsewhere, centre]);
+        let [elsewhere, centre] = rows();
+        let backward = collect_ned(vec![centre, elsewhere]);
+        for galaxies in [forward, backward] {
+            assert_eq!(names(&galaxies), ["centre"]);
+            assert_eq!(galaxies[0].redshift, Some(0.05));
+        }
+    }
+
+    #[test]
+    fn a_listing_absorbs_only_one_numbered_member_of_a_system() {
+        let mut alias = ned("alias", 0.0, None);
+        alias.insert("Diam", 130.0_f64);
+        let galaxies = collect_ned(vec![
+            alias,
+            ned("MCG -01-03-008 NED01", 3.0, None),
+            ned("MCG -01-03-008 NED02", 6.0, None),
+        ]);
+        assert_eq!(galaxies.len(), 2);
+        assert!(names(&galaxies).contains(&"alias"));
+    }
+
+    #[test]
+    fn among_equal_sizes_the_listing_with_a_spectroscopic_redshift_is_kept() {
+        // "photometric" is first by position, so only its redshift type ranks it second.
+        let rows = || {
+            [
+                ned("photometric", 0.0, Some((0.0401, "PHOT"))),
+                ned("spectroscopic", 3.0, Some((0.0393, "SPEC"))),
+            ]
+        };
+        let [phot, spec] = rows();
+        let forward = collect_ned(vec![phot, spec]);
+        let [phot, spec] = rows();
+        let backward = collect_ned(vec![spec, phot]);
+        for galaxies in [forward, backward] {
+            assert_eq!(names(&galaxies), ["spectroscopic"]);
+            assert_eq!(galaxies[0].redshift, Some(0.0393));
+        }
+    }
+
+    #[test]
+    fn a_tie_between_three_listings_is_resolved_the_same_way_in_every_order() {
+        let rows = || {
+            vec![
+                ned("A", 0.0, Some((0.0401, "PHOT"))),
+                ned("B", 2.0, Some((0.0393, "SPEC"))),
+                ned("C", 4.0, None),
+            ]
+        };
+        let expected = collect_ned(rows());
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let base = rows();
+            let galaxies = collect_ned(order.iter().map(|&i| base[i].clone()).collect());
+            assert_eq!(names(&galaxies), names(&expected), "order {order:?}");
+            assert_eq!(
+                galaxies[0].redshift, expected[0].redshift,
+                "order {order:?}"
+            );
+        }
+    }
+
+    fn listing(name: &str, objtype: &str, diam_arcsec: f64, z: Option<f64>) -> Document {
+        let mut row = ned(name, 0.0, z.map(|z| (z, "SPEC")));
+        row.insert("objtype", objtype);
+        row.insert("Diam", diam_arcsec);
+        row
+    }
+
+    #[test]
+    fn a_pair_or_triplet_does_not_absorb_a_galaxy() {
+        for group in ["GPair", "GTrpl"] {
+            for diam in [60.0, 90.0] {
+                let galaxies = collect_ned(vec![
+                    listing("IC 1008", group, diam, Some(0.022)),
+                    listing("IC 1008 NED02", "G", 60.0, None),
+                ]);
+                assert_eq!(names(&galaxies), ["IC 1008 NED02"], "{group} {diam}");
+                // The galaxy takes the redshift of the pair it absorbs.
+                assert_eq!(galaxies[0].redshift, Some(0.022), "{group} {diam}");
+            }
+        }
+    }
+
+    #[test]
+    fn numbered_members_of_one_system_are_not_merged() {
+        let rows = |second: &str| {
+            vec![
+                listing("UGC 03141 NED01", "G", 60.0, None),
+                listing(second, "G", 40.0, None),
+            ]
+        };
+        assert_eq!(collect_ned(rows("UGC 03141 NED02")).len(), 2);
+        // Another name for the same galaxy is still merged, member or not.
+        assert_eq!(collect_ned(rows("UGC 03141")).len(), 1);
+        assert_eq!(collect_ned(rows("MCG +00-00-001 NED02")).len(), 1);
+    }
+
+    #[test]
+    fn an_equal_sized_alias_does_not_absorb_two_numbered_members() {
+        let galaxies = collect_ned(vec![
+            ned("6dF J0045192-034136", 0.0, Some((0.0684, "SPEC"))),
+            ned("MCG -01-03-008 NED01", 3.0, None),
+            ned("MCG -01-03-008 NED02", 6.0, None),
+        ]);
+        assert_eq!(
+            names(&galaxies),
+            ["MCG -01-03-008 NED01", "MCG -01-03-008 NED02"]
+        );
+    }
+
+    #[test]
+    fn listings_from_different_catalogs_are_not_merged() {
+        let config = HostGalaxyConfig::default();
+        let ned_galaxy = galaxy_from_ned(&ned("NED", 0.0, None), &config).unwrap();
+        let mut other = ned_galaxy.clone();
+        other.catalog = Some(crate::catalogs::PS1_HOSTS_COLLECTION.to_string());
+        other.a_arcsec /= 2.0;
+        assert_eq!(
+            merge_duplicate_listings(vec![ned_galaxy, other], &HashMap::new(), &config).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_legacy_core_inside_its_disk_is_merged() {
+        let config = HostGalaxyConfig::default();
+        let row = |id: &str, dec_arcsec: f64, shape_r: f64| {
+            doc! {
+                "_id": id,
+                "ra": RA,
+                "dec": DEC + dec_arcsec / 3600.0,
+                "objtype": "SER",
+                "shape_r": shape_r,
+                "shape_e1": 0.0_f64,
+                "shape_e2": 0.0_f64,
+            }
+        };
+        let mut xmatches = HashMap::new();
+        xmatches.insert(
+            config.ls_dr10_catalog.clone(),
+            vec![
+                row("core", 0.3, 0.8),
+                row("disk", 0.0, 4.0),
+                row("neighbour", 30.0, 1.0),
+            ],
+        );
+        let galaxies = collect_galaxies(&xmatches, &config);
+        assert_eq!(names(&galaxies), ["disk", "neighbour"]);
     }
 }

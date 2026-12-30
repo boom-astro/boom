@@ -1,4 +1,4 @@
-import { LSST, ZTF } from "@/lib/constants";
+import { LSST, ROMAN, ZTF } from "@/lib/constants";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
@@ -206,18 +206,57 @@ function ZtfRules() {
   );
 }
 
+function RomanRules() {
+  return (
+    <Card>
+      <CardContent className="space-y-6">
+        <div>
+          <h3 className="mb-1 font-semibold text-destructive">excluded</h3>
+          <ul className="text-sm list-disc pl-5">
+            <li><code>reliability &lt; reliabilityThreshold</code>, or RAPID gave neither</li>
+            <OR/>
+            <li><code>properties.rock == true</code> (solar-system object)</li>
+          </ul>
+        </div>
+
+        <hr className="border-border" />
+
+        <div>
+          <h3 className="mb-1 font-semibold text-chart-2">hosted</h3>
+          <ul className="text-sm list-disc pl-5">
+            <li>the object has a most probable host galaxy</li>
+          </ul>
+        </div>
+
+        <hr className="border-border" />
+
+        <div>
+          <h3 className="mb-1 font-semibold text-chart-4">hostless</h3>
+          <ul className="text-sm list-disc pl-5">
+            <li>no galaxy is a more likely host than none</li>
+          </ul>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function KafkaTopicRules() {
   return (
     <Tabs defaultValue={LSST}>
-      <TabsList className="grid w-full grid-cols-2">
+      <TabsList className="grid w-full grid-cols-3">
         <TabsTrigger value={LSST}>LSST</TabsTrigger>
         <TabsTrigger value={ZTF}>ZTF</TabsTrigger>
+        <TabsTrigger value={ROMAN}>Roman</TabsTrigger>
       </TabsList>
       <TabsContent value={LSST}>
         <LsstRules />
       </TabsContent>
       <TabsContent value={ZTF}>
         <ZtfRules />
+      </TabsContent>
+      <TabsContent value={ROMAN}>
+        <RomanRules />
       </TabsContent>
     </Tabs>
   );

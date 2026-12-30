@@ -1,0 +1,547 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "diaSource",
+    "doc": "Individual source detection on a difference image",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "diaSourceId",
+            "type": "long",
+            "doc": "Unique identifier for this source detection"
+        },
+        {
+            "name": "expId",
+            "type": "long",
+            "doc": "RAPID pipeline exposure identifier"
+        },
+        {
+            "name": "detector",
+            "type": "int",
+            "doc": "Detector (SCA) number"
+        },
+        {
+            "name": "midpointMjd",
+            "type": "double",
+            "doc": "Mid-observation time of the exposure (UTC scale) [MJD]"
+        },
+        {
+            "name": "timeProcessedMjd",
+            "type": [
+                "null",
+                "double"
+            ],
+            "default": null,
+            "doc": "Time alert was processed (UTC scale) [MJD]"
+        },
+        {
+            "name": "exposureTime",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Exposure time [s]"
+        },
+        {
+            "name": "ra",
+            "type": "double",
+            "doc": "Right ascension; ICRS [deg]"
+        },
+        {
+            "name": "dec",
+            "type": "double",
+            "doc": "Declination; ICRS [deg]"
+        },
+        {
+            "name": "x",
+            "type": "float",
+            "doc": "x-pixel position on detector [pixels]"
+        },
+        {
+            "name": "y",
+            "type": "float",
+            "doc": "y-pixel position on detector [pixels]"
+        },
+        {
+            "name": "xErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "1-sigma uncertainty in x [pixels]"
+        },
+        {
+            "name": "yErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "1-sigma uncertainty in y [pixels]"
+        },
+        {
+            "name": "raErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "1-sigma angular uncertainty in right ascension [deg]"
+        },
+        {
+            "name": "decErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "1-sigma angular uncertainty in dec [deg]"
+        },
+        {
+            "name": "band",
+            "type": "string",
+            "doc": "Filter band name"
+        },
+        {
+            "name": "psfFlux",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Flux from PSF-fit on difference image, signed sci-ref (negative when isNegative) [nJy]"
+        },
+        {
+            "name": "psfFluxErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in psfFlux [nJy]"
+        },
+        {
+            "name": "snr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Signal-to-noise ratio (psfFlux / psfFluxErr), signed as psfFlux"
+        },
+        {
+            "name": "isNegative",
+            "type": "boolean",
+            "doc": "Source is from negative subtraction (ref-sci)"
+        },
+        {
+            "name": "apFlux",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Aperture flux on difference image, signed as psfFlux [nJy]"
+        },
+        {
+            "name": "apFluxErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in apFlux [nJy]"
+        },
+        {
+            "name": "zeroPoint",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "AB zero point of the image the fluxes were measured on [mag]"
+        },
+        {
+            "name": "pixelAreaFactor",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Pixel area map value at the source position (null=no map)"
+        },
+        {
+            "name": "scienceFlux",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Forced PSF flux on science image (stub) [nJy]"
+        },
+        {
+            "name": "scienceFluxErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in scienceFlux (stub) [nJy]"
+        },
+        {
+            "name": "refFlux",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Forced PSF flux on reference image (stub) [nJy]"
+        },
+        {
+            "name": "refFluxErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in refFlux (stub) [nJy]"
+        },
+        {
+            "name": "diffimglimmag",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Estimated 5-sigma limiting magnitude of difference image (stub) [mag]"
+        },
+        {
+            "name": "psfQfit",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "PSF-fit quality parameter (stub)"
+        },
+        {
+            "name": "psfCfit",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "PSF-fit chi parameter"
+        },
+        {
+            "name": "psfRChi2",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Reduced chi-square of PSF fit"
+        },
+        {
+            "name": "psfNdata",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
+            "doc": "Number of pixels used in PSF fit"
+        },
+        {
+            "name": "sharpness",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "DAOFIND sharpness"
+        },
+        {
+            "name": "roundness1",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "DAOFIND symmetry roundness (0=round)"
+        },
+        {
+            "name": "roundness2",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "DAOFIND Gaussian-fit roundness (0=round)"
+        },
+        {
+            "name": "elongation",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Ratio of the source's windowed A-axis to B-axis (1=round)"
+        },
+        {
+            "name": "peak",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Peak pixel value in source stamp (stub) [DN]"
+        },
+        {
+            "name": "extendedness",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Probability of being extended (stub)"
+        },
+        {
+            "name": "reliability",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Real/bogus score (0=bogus, 1=real, null=unscored)"
+        },
+        {
+            "name": "reliabilityThreshold",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Score at or above which a classification is real"
+        },
+        {
+            "name": "reliabilityVersion",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "Identifier of the real/bogus model that produced the score"
+        },
+        {
+            "name": "ixx",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Windowed second moment along the detector's x axis [pixel^2]"
+        },
+        {
+            "name": "iyy",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Windowed second moment along the detector's y axis [pixel^2]"
+        },
+        {
+            "name": "ixy",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Windowed cross moment in the detector's x and y [pixel^2]"
+        },
+        {
+            "name": "ixxErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in ixx (stub) [pixel^2]"
+        },
+        {
+            "name": "iyyErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in iyy (stub) [pixel^2]"
+        },
+        {
+            "name": "ixyErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in ixy (stub) [pixel^2]"
+        },
+        {
+            "name": "psfFitFlags",
+            "type": [
+                "null",
+                "long"
+            ],
+            "default": null,
+            "doc": "Bitmask of PhotUtils PSFPhotometry fit-condition flags (null=no PSF fit, 0=none): 1 partial fit region, 2 position outside image, 4 non-positive flux on the image fitted, 8 possible non-convergence, 16 no covariance, 32 position near a bound, 64 no overlap with data, 128 fully masked, 256 too few pixels, 512 non-finite position, 1024 non-finite flux, 2048 non-finite local background, 4096 position outside the fit box, 16384 inside a bright reference source's footprint (RAPID's bit). psfFlux is unreliable with any of 4, 8, 16, 1024"
+        },
+        {
+            "name": "isSSCandidate",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
+            "doc": "Known solar system object predicted within 0.5 arcsec (null=not run)"
+        },
+        {
+            "name": "firstRefMjd",
+            "type": [
+                "null",
+                "double"
+            ],
+            "default": null,
+            "doc": "Midpoint MJD of the earliest reference-image exposure covering this position (UTC scale) [MJD]"
+        },
+        {
+            "name": "lastRefMjd",
+            "type": [
+                "null",
+                "double"
+            ],
+            "default": null,
+            "doc": "Midpoint MJD of the latest reference-image exposure covering this position (UTC scale) [MJD]"
+        },
+        {
+            "name": "refMayContainObject",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
+            "doc": "Object's light may be in the reference image based on detection dates (stub)"
+        },
+        {
+            "name": "field",
+            "type": "int",
+            "doc": "Roman field identifier"
+        },
+        {
+            "name": "hp6",
+            "type": "int",
+            "doc": "HEALPix index at nside=64 (order 6)"
+        },
+        {
+            "name": "hp9",
+            "type": "int",
+            "doc": "HEALPix index at nside=512 (order 9)"
+        },
+        {
+            "name": "diffImageId",
+            "type": "long",
+            "doc": "Processing ID for difference image"
+        },
+        {
+            "name": "observationId",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "Roman observation ID; unique per Roman exposure"
+        },
+        {
+            "name": "program",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
+            "doc": "Roman program number (negative for simulations)"
+        },
+        {
+            "name": "plan",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
+            "doc": "Roman execution plan number"
+        },
+        {
+            "name": "pass",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
+            "doc": "Roman pass number"
+        },
+        {
+            "name": "segment",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
+            "doc": "Roman segment number"
+        },
+        {
+            "name": "observation",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
+            "doc": "Roman observation number within the segment"
+        },
+        {
+            "name": "visit",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
+            "doc": "Roman visit number"
+        },
+        {
+            "name": "exposure",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
+            "doc": "Roman exposure counter within the visit"
+        },
+        {
+            "name": "survey",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "Survey title of the program (null=program not associated)"
+        },
+        {
+            "name": "programCategory",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "Category of the program, e.g. CCS=core community survey, COM=commissioning (null=program not associated)"
+        }
+    ]
+}

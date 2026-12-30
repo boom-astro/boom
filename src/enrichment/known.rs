@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tracing::warn;
 
-const CATALOGUE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const CATALOGUE_MAX_AGE: Duration = Duration::from_secs(60 * 60);
 const CATALOGUE_MIN_RELOAD: Duration = Duration::from_secs(10 * 60);
 
 static SHARED: LazyLock<tokio::sync::Mutex<Option<Arc<KnownObjects>>>> =
@@ -60,6 +60,7 @@ impl KnownObjects {
             night_start(night, Some(&cfg.site)),
             night_start(night + 1, Some(&cfg.site)),
             cfg.coarse_radius_deg,
+            Some(&cfg.site),
         ));
         *slot = Some((key, paths.clone()));
         paths

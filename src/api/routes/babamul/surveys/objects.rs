@@ -1,14 +1,20 @@
 use crate::alert::{
-    xmatch_radius, LsstCandidate, LsstForcedPhot, LsstObject, LsstPrvCandidate, ZtfCandidate,
+    xmatch_radius, DecamCandidate, DecamForcedPhot, DecamObject, LsstCandidate, LsstForcedPhot,
+    LsstObject, LsstPrvCandidate, RomanCandidate, RomanForcedPhot, RomanObject, ZtfCandidate,
     ZtfForcedPhot, ZtfObject, ZtfPrvCandidate,
 };
 use crate::api::models::response;
-use crate::api::routes::babamul::surveys::alerts::{EnrichedLsstAlert, EnrichedZtfAlert};
+use crate::api::routes::babamul::surveys::alerts::{
+    EnrichedDecamAlert, EnrichedLsstAlert, EnrichedRomanAlert, EnrichedZtfAlert,
+};
 use crate::api::routes::babamul::BabamulUser;
 use crate::enrichment::models::{
     classify_with_service, find_model_spec, HyraxInput, HyraxPredictError, HYRAX_MODELS,
 };
-use crate::enrichment::{LsstAlertProperties, ZtfAlertClassifications, ZtfAlertProperties};
+use crate::enrichment::{
+    DecamAlertProperties, LsstAlertProperties, RomanAlertProperties, ZtfAlertClassifications,
+    ZtfAlertProperties,
+};
 use crate::utils::enums::Survey;
 use crate::utils::host::{HostGalaxyAssociation, StoredHostCandidate};
 use crate::utils::spatial::Coordinates;
@@ -24,6 +30,7 @@ use utoipa::ToSchema;
 static ZTF_PREFIX_REGEX: OnceLock<Regex> = OnceLock::new();
 static ZTF_NO_PREFIX_REGEX: OnceLock<Regex> = OnceLock::new();
 static LSST_PREFIX_REGEX: OnceLock<Regex> = OnceLock::new();
+static DECAM_REGEX: OnceLock<Regex> = OnceLock::new();
 
 fn get_ztf_prefix_regex() -> &'static Regex {
     ZTF_PREFIX_REGEX.get_or_init(|| Regex::new(r"^ZTF(\d{1,2})([a-zA-Z]{0,7})$").unwrap())
@@ -147,6 +154,42 @@ struct LsstObj {
     tns_photometry: Option<TnsPhotometry>,
 }
 
+#[derive(Debug, serde::Serialize)]
+struct GroundSurveyMatches {
+    ztf: Option<ZtfMatch>,
+    lsst: Option<LsstMatch>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct RomanObj {
+    candid: i64,
+    #[serde(rename = "objectId")]
+    object_id: String,
+    candidate: RomanCandidate,
+    properties: Option<RomanAlertProperties>,
+    prv_candidates: Vec<RomanCandidate>,
+    fp_hists: Vec<RomanForcedPhot>,
+    cross_matches: serde_json::Value,
+    best_host: Option<ObjHost>,
+    survey_matches: GroundSurveyMatches,
+    tns_photometry: Option<TnsPhotometry>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct DecamObj {
+    candid: i64,
+    #[serde(rename = "objectId")]
+    object_id: String,
+    candidate: DecamCandidate,
+    properties: Option<DecamAlertProperties>,
+    prv_candidates: Vec<DecamCandidate>,
+    fp_hists: Vec<DecamForcedPhot>,
+    cross_matches: serde_json::Value,
+    best_host: Option<ObjHost>,
+    survey_matches: GroundSurveyMatches,
+    tns_photometry: Option<TnsPhotometry>,
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize, ToSchema)]
 struct ObjResponse {
     status: String,
@@ -159,7 +202,7 @@ struct ObjResponse {
     get,
     path = "/babamul/surveys/{survey}/objects/{object_id}",
     params(
-        ("survey" = Survey, Path, description = "Name of the survey (e.g., ztf, lsst)"),
+        ("survey" = Survey, Path, description = "Name of the survey: ztf, lsst, roman, or decam with DECam access"),
         ("object_id" = String, Path, description = "ID of the object to retrieve"),
     ),
     responses(
@@ -175,29 +218,20 @@ pub async fn get_object(
     current_user: Option<web::ReqData<BabamulUser>>,
     db: web::Data<Database>,
 ) -> HttpResponse {
-    let ztf_programids = match current_user {
-        Some(user) => user.ztf_programids(),
-        None => {
-            return HttpResponse::Unauthorized().body("Unauthorized");
-        }
+    let Some(current_user) = current_user else {
+        return HttpResponse::Unauthorized().body("Unauthorized");
     };
-
-    // Find options for getting most recent alert from alerts collection
-    let find_options_recent = mongodb::options::FindOptions::builder()
-        .sort(doc! {
-            "candidate.jd": -1,
-        })
-        .build();
-
     let (survey, object_id) = path.into_inner();
+    if let Err(response) = current_user.survey_access(&survey) {
+        return response;
+    }
+    let ztf_programids = current_user.ztf_programids();
+    let found = format!("object found with object_id: {}", object_id);
+
     match survey {
         Survey::Ztf => {
             let alerts_collection: Collection<EnrichedZtfAlert> =
                 db.collection(&format!("{}_alerts", survey));
-            let aux_collection: Collection<ZtfObject> =
-                db.collection(&format!("{}_alerts_aux", survey));
-            let lsst_aux_collection: Collection<LsstObject> =
-                db.collection(&format!("LSST_alerts_aux"));
 
             // We get all the alerts, to build the classification history and find the newest
             let mut alert_cursor = match alerts_collection
@@ -205,7 +239,7 @@ pub async fn get_object(
                     "objectId": &object_id,
                     "candidate.programid": {"$in": ztf_programids.clone()},
                 })
-                .with_options(find_options_recent)
+                .sort(doc! { "candidate.jd": -1 })
                 .await
             {
                 Ok(cursor) => cursor,
@@ -249,73 +283,18 @@ pub async fn get_object(
             // reverse classification history, to have it in chronological order
             classifications_history.reverse();
 
-            // Get crossmatches and light curve data from aux collection
-            let aux_entry = match aux_collection
-                .find_one(doc! {
-                    "_id": &object_id,
-                })
-                .await
-            {
-                Ok(entry) => match entry {
-                    Some(doc) => doc,
-                    None => {
-                        return response::not_found(&format!(
-                            "no aux entry found for object id {}",
-                            object_id
-                        ));
-                    }
-                },
-                Err(error) => {
-                    return response::internal_error(&format!(
-                        "error getting documents: {}",
-                        error
-                    ));
-                }
-            };
-
-            // Get the nearest LsstObject if any. We use a near query on the aux collection
-            let (ra, dec) = aux_entry.coordinates.get_radec();
-            let nearest_lsst = match lsst_aux_collection
-                .find_one(doc! {
-                    "coordinates.radec_geojson": {
-                        "$nearSphere": [ra - 180.0, dec],
-                        "$maxDistance": xmatch_radius(&Survey::Ztf, &Survey::Lsst),
-                    },
-                })
-                .await
-            {
+            let aux_entry: ZtfObject = match find_aux(&db, &survey, &object_id).await {
                 Ok(entry) => entry,
-                Err(error) => {
-                    return response::internal_error(&format!(
-                        "error getting nearest lsst object: {}",
-                        error
-                    ));
-                }
+                Err(response) => return response,
             };
+            let position = aux_entry.coordinates.get_radec();
+            let nearest_lsst =
+                match nearest_aux::<LsstObject>(&db, &survey, &Survey::Lsst, position).await {
+                    Ok(entry) => entry,
+                    Err(response) => return response,
+                };
 
             let tns_photometry = tns_photometry_of(&db, aux_entry.cross_matches.as_ref()).await;
-            let survey_matches = ZtfSurveyMatches {
-                lsst: match nearest_lsst {
-                    Some(lsst_obj) => {
-                        let lsst_radec = lsst_obj.coordinates.get_radec();
-                        Some(LsstMatch {
-                            object_id: lsst_obj.object_id,
-                            ra: lsst_radec.0,
-                            dec: lsst_radec.1,
-                            prv_candidates: lsst_obj.prv_candidates,
-                            fp_hists: lsst_obj.fp_hists,
-                            distance_arcsec: flare::spatial::great_circle_distance(
-                                ra,
-                                dec,
-                                lsst_radec.0,
-                                lsst_radec.1,
-                            ) * 3600.0,
-                        })
-                    }
-                    None => None,
-                },
-            };
-
             let obj = ZtfObj {
                 candid: newest_alert.candid,
                 object_id: object_id.clone(),
@@ -340,129 +319,71 @@ pub async fn get_object(
                 classifications_history,
                 cross_matches: serde_json::json!(aux_entry.cross_matches),
                 best_host: best_host_of(aux_entry.host_galaxy.as_ref()),
-                survey_matches,
+                survey_matches: ZtfSurveyMatches {
+                    lsst: nearest_lsst.map(|lsst_obj| lsst_match(lsst_obj, position)),
+                },
                 tns_photometry,
             };
-            return response::ok_ser(&format!("object found with object_id: {}", object_id), obj);
+            response::ok_ser(&found, obj)
         }
         Survey::Lsst => {
-            let alerts_collection: Collection<EnrichedLsstAlert> =
-                db.collection(&format!("{}_alerts", survey));
-            let aux_collection: Collection<LsstObject> =
-                db.collection(&format!("{}_alerts_aux", survey));
-            let ztf_aux_collection: Collection<ZtfObject> =
-                db.collection(&format!("ZTF_alerts_aux"));
-
-            // Get the most recent alert for the object
-            let mut alert_cursor = match alerts_collection
-                .find(doc! {
-                    "objectId": &object_id,
-                })
-                .with_options(find_options_recent)
-                .await
+            let newest_alert: EnrichedLsstAlert = match newest_alert(&db, &survey, &object_id).await
             {
-                Ok(cursor) => cursor,
-                Err(error) => {
-                    return response::internal_error(&format!(
-                        "error retrieving latest alert for object {}: {}",
-                        object_id, error
-                    ));
-                }
+                Ok(alert) => alert,
+                Err(response) => return response,
             };
-            let newest_alert = match alert_cursor.try_next().await {
-                Ok(Some(alert)) => alert,
-                Ok(None) => {
-                    return response::not_found(&format!("no object found with id {}", object_id));
-                }
-                Err(error) => {
-                    return response::internal_error(&format!(
-                        "error getting documents: {}",
-                        error
-                    ));
-                }
-            };
-
-            // Get crossmatches and light curve data from aux collection
-            let aux_entry = match aux_collection
-                .find_one(doc! {
-                    "_id": &object_id,
-                })
-                .await
-            {
-                Ok(entry) => match entry {
-                    Some(doc) => doc,
-                    None => {
-                        return response::not_found(&format!(
-                            "no aux entry found for object id {}",
-                            object_id
-                        ));
-                    }
-                },
-                Err(error) => {
-                    return response::internal_error(&format!(
-                        "error getting documents: {}",
-                        error
-                    ));
-                }
-            };
-
-            // Get the nearest ZtfObject if any. We use a near query on the aux collection
-            let (ra, dec) = aux_entry.coordinates.get_radec();
-            let nearest_ztf = match ztf_aux_collection
-                .find_one(doc! {
-                    "coordinates.radec_geojson": {
-                        "$nearSphere": [ra - 180.0, dec],
-                        "$maxDistance": xmatch_radius(&Survey::Lsst, &Survey::Ztf),
-                    },
-                })
-                .await
-            {
+            let aux_entry: LsstObject = match find_aux(&db, &survey, &object_id).await {
                 Ok(entry) => entry,
-                Err(error) => {
-                    return response::internal_error(&format!(
-                        "error getting nearest ztf object: {}",
-                        error
-                    ));
-                }
+                Err(response) => return response,
+            };
+            let position = aux_entry.coordinates.get_radec();
+            let nearest_ztf =
+                match nearest_aux::<ZtfObject>(&db, &survey, &Survey::Ztf, position).await {
+                    Ok(entry) => entry,
+                    Err(response) => return response,
+                };
+
+            let tns_photometry = tns_photometry_of(&db, aux_entry.cross_matches.as_ref()).await;
+            let obj = LsstObj {
+                candid: newest_alert.candid,
+                object_id: object_id.clone(),
+                candidate: newest_alert.candidate,
+                properties: newest_alert.properties,
+                prv_candidates: aux_entry.prv_candidates,
+                fp_hists: aux_entry.fp_hists,
+                cross_matches: serde_json::json!(aux_entry.cross_matches),
+                best_host: best_host_of(aux_entry.host_galaxy.as_ref()),
+                survey_matches: LsstSurveyMatches {
+                    ztf: nearest_ztf.map(|ztf_obj| ztf_match(ztf_obj, position, &ztf_programids)),
+                },
+                tns_photometry,
+            };
+            response::ok_ser(&found, obj)
+        }
+        Survey::Roman => {
+            let newest_alert: EnrichedRomanAlert =
+                match newest_alert(&db, &survey, &object_id).await {
+                    Ok(alert) => alert,
+                    Err(response) => return response,
+                };
+            let aux_entry: RomanObject = match find_aux(&db, &survey, &object_id).await {
+                Ok(entry) => entry,
+                Err(response) => return response,
+            };
+            let survey_matches = match ground_survey_matches(
+                &db,
+                &survey,
+                aux_entry.coordinates.get_radec(),
+                &ztf_programids,
+            )
+            .await
+            {
+                Ok(matches) => matches,
+                Err(response) => return response,
             };
 
             let tns_photometry = tns_photometry_of(&db, aux_entry.cross_matches.as_ref()).await;
-            let survey_matches = LsstSurveyMatches {
-                ztf: match nearest_ztf {
-                    Some(ztf_obj) => {
-                        let ztf_radec = ztf_obj.coordinates.get_radec();
-                        Some(ZtfMatch {
-                            object_id: ztf_obj.object_id,
-                            ra: ztf_radec.0,
-                            dec: ztf_radec.1,
-                            prv_candidates: ztf_obj
-                                .prv_candidates
-                                .into_iter()
-                                .filter(|c| ztf_programids.contains(&c.prv_candidate.programid))
-                                .collect(),
-                            prv_nondetections: ztf_obj
-                                .prv_nondetections
-                                .into_iter()
-                                .filter(|c| ztf_programids.contains(&c.prv_candidate.programid))
-                                .collect(),
-                            fp_hists: ztf_obj
-                                .fp_hists
-                                .into_iter()
-                                .filter(|c| ztf_programids.contains(&c.fp_hist.programid))
-                                .collect(),
-                            distance_arcsec: flare::spatial::great_circle_distance(
-                                ra,
-                                dec,
-                                ztf_radec.0,
-                                ztf_radec.1,
-                            ) * 3600.0,
-                        })
-                    }
-                    None => None,
-                },
-            };
-
-            let obj = LsstObj {
+            let obj = RomanObj {
                 candid: newest_alert.candid,
                 object_id: object_id.clone(),
                 candidate: newest_alert.candidate,
@@ -474,14 +395,165 @@ pub async fn get_object(
                 survey_matches,
                 tns_photometry,
             };
-            return response::ok_ser(&format!("object found with object_id: {}", object_id), obj);
+            response::ok_ser(&found, obj)
         }
         _ => {
-            return response::bad_request(
-                "Invalid survey specified, only ZTF and LSST are supported",
-            );
+            let newest_alert: EnrichedDecamAlert =
+                match newest_alert(&db, &survey, &object_id).await {
+                    Ok(alert) => alert,
+                    Err(response) => return response,
+                };
+            let aux_entry: DecamObject = match find_aux(&db, &survey, &object_id).await {
+                Ok(entry) => entry,
+                Err(response) => return response,
+            };
+            let survey_matches = match ground_survey_matches(
+                &db,
+                &survey,
+                aux_entry.coordinates.get_radec(),
+                &ztf_programids,
+            )
+            .await
+            {
+                Ok(matches) => matches,
+                Err(response) => return response,
+            };
+
+            let tns_photometry = tns_photometry_of(&db, aux_entry.cross_matches.as_ref()).await;
+            let obj = DecamObj {
+                candid: newest_alert.candid,
+                object_id: object_id.clone(),
+                candidate: newest_alert.candidate,
+                properties: newest_alert.properties,
+                prv_candidates: aux_entry.prv_candidates,
+                fp_hists: aux_entry.fp_hists,
+                cross_matches: serde_json::json!(aux_entry.cross_matches),
+                best_host: best_host_of(aux_entry.host_galaxy.as_ref()),
+                survey_matches,
+                tns_photometry,
+            };
+            response::ok_ser(&found, obj)
         }
     }
+}
+
+async fn newest_alert<T>(db: &Database, survey: &Survey, object_id: &str) -> Result<T, HttpResponse>
+where
+    T: serde::de::DeserializeOwned + Send + Sync,
+{
+    match db
+        .collection::<T>(&format!("{}_alerts", survey))
+        .find_one(doc! { "objectId": object_id })
+        .sort(doc! { "candidate.jd": -1 })
+        .await
+    {
+        Ok(Some(alert)) => Ok(alert),
+        Ok(None) => Err(response::not_found(&format!(
+            "no object found with id {}",
+            object_id
+        ))),
+        Err(error) => Err(response::internal_error(&format!(
+            "error retrieving latest alert for object {}: {}",
+            object_id, error
+        ))),
+    }
+}
+
+async fn find_aux<T>(db: &Database, survey: &Survey, object_id: &str) -> Result<T, HttpResponse>
+where
+    T: serde::de::DeserializeOwned + Send + Sync,
+{
+    match db
+        .collection::<T>(&format!("{}_alerts_aux", survey))
+        .find_one(doc! { "_id": object_id })
+        .await
+    {
+        Ok(Some(entry)) => Ok(entry),
+        Ok(None) => Err(response::not_found(&format!(
+            "no aux entry found for object id {}",
+            object_id
+        ))),
+        Err(error) => Err(response::internal_error(&format!(
+            "error getting documents: {}",
+            error
+        ))),
+    }
+}
+
+async fn nearest_aux<T>(
+    db: &Database,
+    survey: &Survey,
+    other: &Survey,
+    (ra, dec): (f64, f64),
+) -> Result<Option<T>, HttpResponse>
+where
+    T: serde::de::DeserializeOwned + Send + Sync,
+{
+    db.collection::<T>(&format!("{}_alerts_aux", other))
+        .find_one(doc! {
+            "coordinates.radec_geojson": {
+                "$nearSphere": [ra - 180.0, dec],
+                "$maxDistance": xmatch_radius(survey, other),
+            },
+        })
+        .await
+        .map_err(|error| {
+            response::internal_error(&format!(
+                "error getting nearest {} object: {}",
+                other, error
+            ))
+        })
+}
+
+fn ztf_match(ztf_obj: ZtfObject, (ra, dec): (f64, f64), ztf_programids: &[i32]) -> ZtfMatch {
+    let (ztf_ra, ztf_dec) = ztf_obj.coordinates.get_radec();
+    ZtfMatch {
+        object_id: ztf_obj.object_id,
+        ra: ztf_ra,
+        dec: ztf_dec,
+        prv_candidates: ztf_obj
+            .prv_candidates
+            .into_iter()
+            .filter(|c| ztf_programids.contains(&c.prv_candidate.programid))
+            .collect(),
+        prv_nondetections: ztf_obj
+            .prv_nondetections
+            .into_iter()
+            .filter(|c| ztf_programids.contains(&c.prv_candidate.programid))
+            .collect(),
+        fp_hists: ztf_obj
+            .fp_hists
+            .into_iter()
+            .filter(|c| ztf_programids.contains(&c.fp_hist.programid))
+            .collect(),
+        distance_arcsec: flare::spatial::great_circle_distance(ra, dec, ztf_ra, ztf_dec) * 3600.0,
+    }
+}
+
+fn lsst_match(lsst_obj: LsstObject, (ra, dec): (f64, f64)) -> LsstMatch {
+    let (lsst_ra, lsst_dec) = lsst_obj.coordinates.get_radec();
+    LsstMatch {
+        object_id: lsst_obj.object_id,
+        ra: lsst_ra,
+        dec: lsst_dec,
+        prv_candidates: lsst_obj.prv_candidates,
+        fp_hists: lsst_obj.fp_hists,
+        distance_arcsec: flare::spatial::great_circle_distance(ra, dec, lsst_ra, lsst_dec) * 3600.0,
+    }
+}
+
+async fn ground_survey_matches(
+    db: &Database,
+    survey: &Survey,
+    position: (f64, f64),
+    ztf_programids: &[i32],
+) -> Result<GroundSurveyMatches, HttpResponse> {
+    let nearest_ztf = nearest_aux::<ZtfObject>(db, survey, &Survey::Ztf, position).await?;
+    let nearest_lsst = nearest_aux::<LsstObject>(db, survey, &Survey::Lsst, position).await?;
+    Ok(GroundSurveyMatches {
+        ztf: nearest_ztf.map(|ztf_obj| ztf_match(ztf_obj, position, ztf_programids)),
+        lsst: nearest_lsst.map(|lsst_obj| lsst_match(lsst_obj, position)),
+    })
 }
 
 async fn tns_photometry_of(
@@ -550,6 +622,27 @@ fn infer_survey_from_objectid(value: &str) -> Result<(Survey, String), String> {
         return Ok((Survey::Lsst, digits.to_string()));
     }
 
+    if !upper.is_empty() && "ROMAN-".starts_with(&upper) {
+        return Ok((Survey::Roman, "ROMAN-".to_string()));
+    }
+    if let Some(digits) = upper
+        .strip_prefix("ROMAN-")
+        .or_else(|| upper.strip_prefix("ROMAN"))
+        .filter(|digits| digits.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Ok((Survey::Roman, format!("ROMAN-{}", digits)));
+    }
+
+    // DECam: A, C or T + 15 digits + p or m + 6 digits (partial is accepted)
+    let decam_re =
+        DECAM_REGEX.get_or_init(|| Regex::new(r"^[ACT]\d{0,15}(?:[PM]\d{0,6})?$").unwrap());
+    if decam_re.is_match(&upper) {
+        return Ok((
+            Survey::Decam,
+            format!("{}{}", &upper[..1], upper[1..].to_lowercase()),
+        ));
+    }
+
     // LSST numeric id
     if trimmed.parse::<u64>().is_ok() {
         return Ok((Survey::Lsst, trimmed.to_string()));
@@ -596,7 +689,7 @@ struct ObjectMini {
 /// Search for objects by partial object ID or sky position across surveys.
 ///
 /// Provide either `object_id` (survey is auto-inferred) or all three of `ra` / `dec` / `radius`
-/// for a cross-survey cone search over both ZTF and LSST. The two modes are mutually exclusive.
+/// for a cone search over every survey the user can read. The two modes are mutually exclusive.
 #[utoipa::path(
     get,
     path = "/babamul/objects",
@@ -620,11 +713,8 @@ pub async fn get_objects(
     current_user: Option<web::ReqData<BabamulUser>>,
     db: web::Data<Database>,
 ) -> HttpResponse {
-    let _current_user = match current_user {
-        Some(user) => user,
-        None => {
-            return HttpResponse::Unauthorized().body("Unauthorized");
-        }
+    let Some(current_user) = current_user else {
+        return HttpResponse::Unauthorized().body("Unauthorized");
     };
 
     let limit = if query.limit < 1 || query.limit > 100 {
@@ -649,6 +739,9 @@ pub async fn get_objects(
             Ok(pair) => pair,
             Err(e) => return response::bad_request(&e),
         };
+        if let Err(response) = current_user.survey_access(&survey) {
+            return response;
+        }
 
         let collection = db.collection::<ObjectMini>(&format!("{}_alerts_aux", survey));
         let filter = doc! {
@@ -720,53 +813,34 @@ pub async fn get_objects(
 
         let mut results: Vec<SearchObjectResult> = vec![];
 
-        let ztf_collection = db.collection::<ObjectMini>("ZTF_alerts_aux");
-        match ztf_collection.find(near_filter.clone()).limit(limit).await {
-            Ok(mut cursor) => {
-                while let Ok(Some(obj)) = cursor.try_next().await {
-                    let (obj_ra, obj_dec) = obj.coordinates.get_radec();
-                    results.push(SearchObjectResult {
-                        object_id: obj.object_id,
-                        ra: obj_ra,
-                        dec: obj_dec,
-                        survey: Survey::Ztf,
-                        distance_arcsec: Some(
-                            flare::spatial::great_circle_distance(ra, dec, obj_ra, obj_dec)
-                                * 3600.0,
-                        ),
-                    });
+        let surveys = [Survey::Ztf, Survey::Lsst, Survey::Roman, Survey::Decam];
+        for survey in surveys
+            .into_iter()
+            .filter(|survey| current_user.survey_access(survey).is_ok())
+        {
+            let collection = db.collection::<ObjectMini>(&format!("{}_alerts_aux", survey));
+            match collection.find(near_filter.clone()).limit(limit).await {
+                Ok(mut cursor) => {
+                    while let Ok(Some(obj)) = cursor.try_next().await {
+                        let (obj_ra, obj_dec) = obj.coordinates.get_radec();
+                        results.push(SearchObjectResult {
+                            object_id: obj.object_id,
+                            ra: obj_ra,
+                            dec: obj_dec,
+                            survey: survey.clone(),
+                            distance_arcsec: Some(
+                                flare::spatial::great_circle_distance(ra, dec, obj_ra, obj_dec)
+                                    * 3600.0,
+                            ),
+                        });
+                    }
                 }
-            }
-            Err(error) => {
-                return response::internal_error(&format!(
-                    "error searching ZTF objects: {}",
-                    error
-                ));
-            }
-        }
-
-        let lsst_collection = db.collection::<ObjectMini>("LSST_alerts_aux");
-        match lsst_collection.find(near_filter).limit(limit).await {
-            Ok(mut cursor) => {
-                while let Ok(Some(obj)) = cursor.try_next().await {
-                    let (obj_ra, obj_dec) = obj.coordinates.get_radec();
-                    results.push(SearchObjectResult {
-                        object_id: obj.object_id,
-                        ra: obj_ra,
-                        dec: obj_dec,
-                        survey: Survey::Lsst,
-                        distance_arcsec: Some(
-                            flare::spatial::great_circle_distance(ra, dec, obj_ra, obj_dec)
-                                * 3600.0,
-                        ),
-                    });
+                Err(error) => {
+                    return response::internal_error(&format!(
+                        "error searching {} objects: {}",
+                        survey, error
+                    ));
                 }
-            }
-            Err(error) => {
-                return response::internal_error(&format!(
-                    "error searching LSST objects: {}",
-                    error
-                ));
             }
         }
 
@@ -793,7 +867,7 @@ struct ObjectsConeSearchQuery {
     post,
     path = "/babamul/surveys/{survey}/objects/cone-search",
     params(
-        ("survey" = Survey, Path, description = "Survey to search in (e.g., ztf, lsst)"),
+        ("survey" = Survey, Path, description = "Survey to search in: ztf, lsst, roman, or decam with DECam access"),
     ),
     request_body = ObjectsConeSearchQuery,
     responses(
@@ -810,11 +884,8 @@ pub async fn cone_search_objects(
     current_user: Option<web::ReqData<BabamulUser>>,
     db: web::Data<Database>,
 ) -> HttpResponse {
-    let _current_user = match current_user {
-        Some(user) => user,
-        None => {
-            return HttpResponse::Unauthorized().body("Unauthorized");
-        }
+    let Some(current_user) = current_user else {
+        return HttpResponse::Unauthorized().body("Unauthorized");
     };
 
     let radius_arcsec = query.radius_arcsec;
@@ -835,11 +906,8 @@ pub async fn cone_search_objects(
     let mut results: HashMap<String, Vec<SearchObjectResult>> = HashMap::new();
 
     let survey = path.into_inner();
-    if survey != Survey::Ztf && survey != Survey::Lsst {
-        return response::bad_request(&format!(
-            "Unsupported survey: {}. Supported surveys are: ztf, lsst",
-            survey
-        ));
+    if let Err(response) = current_user.survey_access(&survey) {
+        return response;
     }
     let collection = db.collection::<ObjectMini>(&format!("{}_alerts_aux", survey));
     for (object_name, radec) in coordinates {
@@ -912,7 +980,7 @@ struct XmatchResponse {
     get,
     path = "/babamul/surveys/{survey}/objects/{object_id}/cross-matches",
     params(
-        ("survey" = Survey, Path, description = "Name of the survey (e.g., ztf, lsst)"),
+        ("survey" = Survey, Path, description = "Name of the survey: ztf, lsst, roman, or decam with DECam access"),
         ("object_id" = String, Path, description = "ID of the object to retrieve"),
     ),
     responses(
@@ -928,21 +996,13 @@ pub async fn get_object_xmatches(
     current_user: Option<web::ReqData<BabamulUser>>,
     db: web::Data<Database>,
 ) -> HttpResponse {
-    // TODO: implement permissions for Babamul users, so we
-    // can constrain access to certain surveys' datapoints
-    let _current_user = match current_user {
-        Some(user) => user,
-        None => {
-            return HttpResponse::Unauthorized().body("Unauthorized");
-        }
+    let Some(current_user) = current_user else {
+        return HttpResponse::Unauthorized().body("Unauthorized");
     };
 
     let (survey, object_id) = path.into_inner();
-    if survey != Survey::Ztf && survey != Survey::Lsst {
-        return response::bad_request(&format!(
-            "Unsupported survey: {}. Supported surveys are: ztf, lsst",
-            survey
-        ));
+    if let Err(response) = current_user.survey_access(&survey) {
+        return response;
     }
     let aux_collection: Collection<mongodb::bson::Document> =
         db.collection(&format!("{}_alerts_aux", survey));
@@ -1017,7 +1077,7 @@ struct BatchXmatchResponse {
     post,
     path = "/babamul/surveys/{survey}/objects/cross-matches",
     params(
-        ("survey" = Survey, Path, description = "Name of the survey (e.g., ztf, lsst)"),
+        ("survey" = Survey, Path, description = "Name of the survey: ztf, lsst, roman, or decam with DECam access"),
     ),
     request_body = BatchXmatchQuery,
     responses(
@@ -1034,18 +1094,12 @@ pub async fn get_objects_xmatches(
     current_user: Option<web::ReqData<BabamulUser>>,
     db: web::Data<Database>,
 ) -> HttpResponse {
-    let _current_user = match current_user {
-        Some(user) => user,
-        None => {
-            return HttpResponse::Unauthorized().body("Unauthorized");
-        }
+    let Some(current_user) = current_user else {
+        return HttpResponse::Unauthorized().body("Unauthorized");
     };
     let survey = path.into_inner().0;
-    if survey != Survey::Ztf && survey != Survey::Lsst {
-        return response::bad_request(&format!(
-            "Unsupported survey: {}. Supported surveys are: ztf, lsst",
-            survey
-        ));
+    if let Err(response) = current_user.survey_access(&survey) {
+        return response;
     }
     let aux_collection: Collection<mongodb::bson::Document> =
         db.collection(&format!("{}_alerts_aux", survey));
@@ -1127,7 +1181,7 @@ pub struct ClassificationModelInfo {
     get,
     path = "/babamul/surveys/{survey}/classification-models",
     params(
-        ("survey" = Survey, Path, description = "Name of the survey (e.g., ztf, lsst)"),
+        ("survey" = Survey, Path, description = "Name of the survey: ztf, lsst, roman, or decam with DECam access"),
     ),
     responses(
         (status = 200, description = "Available models", body = Vec<ClassificationModelInfo>),
@@ -1341,7 +1395,7 @@ pub struct ClassifyObjectResult {
     post,
     path = "/babamul/surveys/{survey}/objects/{object_id}/classify",
     params(
-        ("survey" = Survey, Path, description = "Name of the survey (e.g., ztf, lsst)"),
+        ("survey" = Survey, Path, description = "Name of the survey: ztf, lsst, roman, or decam with DECam access"),
         ("object_id" = String, Path, description = "ID of the object to classify"),
     ),
     request_body = ClassifyObjectQuery,

@@ -286,6 +286,8 @@ produced, so consumers always see one schema. This happens when:
   the common case by far: most alerts are early, single-band, or sparse.
 - There is no *r*-band data at all.
 - Peak flux is non-positive.
+- The alert is a known asteroid or comet (`properties.rock`), which is not
+  fitted.
 - GPU batch fitting fails for the whole batch.
 
 `villar_fit` is written **only when BOOM runs with GPU enrichment enabled**
@@ -310,12 +312,13 @@ db.ZTF_alerts.find({
 })
 ```
 
-Fast risers with a slow decline — the classic superluminous-supernova corner:
+Slow rise and slow decline, typical of superluminous supernovae (a Type Ia
+usually has about 3 and 27 days):
 
 ```js
 db.ZTF_alerts.find({
   "villar_fit.reduced_chi2":     { $lt: 3 },
-  "villar_fit.tau_rise_ZTF_r":   { $lt: 3 },
+  "villar_fit.tau_rise_ZTF_r":   { $gt: 5 },
   "villar_fit.tau_fall_ZTF_r":   { $gt: 40 }
 })
 ```

@@ -88,6 +88,39 @@ const TOPIC_TREE: TopicNode[] = [
       },
     ],
   },
+  {
+    key: "babamul.roman",
+    label: "Roman",
+    children: [
+      {
+        key: "babamul.roman.hosted",
+        label: "Hosted",
+        children: [
+          { key: "babamul.roman.no-lsst-match.hosted", desc: "Roman-only, with a host galaxy" },
+          { key: "babamul.roman.lsst-match.hosted", desc: "With LSST match, with a host galaxy" },
+        ],
+      },
+      {
+        key: "babamul.roman.hostless",
+        label: "Hostless",
+        children: [
+          { key: "babamul.roman.no-lsst-match.hostless", desc: "Roman-only, without a host galaxy" },
+          { key: "babamul.roman.lsst-match.hostless", desc: "With LSST match, without a host galaxy" },
+        ],
+      },
+    ],
+  },
+  // Its own group: these alerts are also on their LSST topics.
+  {
+    key: "babamul.gw",
+    label: "GW counterparts",
+    children: [
+      {
+        key: "babamul.lsst.gw",
+        desc: "LSST alerts in a significant GW skymap that pass the TVS-MMA counterpart cuts",
+      },
+    ],
+  },
 ];
 
 const KAFKA_BOOTSTRAP = import.meta.env.VITE_KAFKA_DOMAIN ?? "kafka.boom.example.com:9092";

@@ -12,7 +12,7 @@
 //!
 //! The arrays are read straight from `<survey>_alerts_aux`: `magpsf` is stored
 //! on a forced epoch only when it cleared the detection threshold, so its
-//! presence is the test, and no flux has to be reconverted here.
+//! presence is the test, with the sign from `psfFlux`.
 //!
 //! **Idempotent.** The span is recomputed from the stored arrays rather than
 //! amended, so a second run over the same alerts writes the same values.
@@ -39,7 +39,7 @@ use mongodb::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use utoipa::ToSchema;
 
@@ -145,7 +145,7 @@ struct CandidateJd {
 struct ObjectHistory {
     /// `(jd, is_negative)` for alert-level detections.
     detections: Vec<(f64, Option<bool>)>,
-    /// JD of each forced epoch that cleared the threshold.
+    /// JD of each positive forced epoch that cleared the threshold.
     forced: Vec<f64>,
 }
 
@@ -176,7 +176,11 @@ fn history_from_aux(aux: &Document) -> ObjectHistory {
     if let Ok(points) = aux.get_array("fp_hists") {
         for point in points.iter().filter_map(|p| p.as_document()) {
             // magpsf is written only above the threshold, so it marks a detection.
-            if f64_at(point, "magpsf").is_none() {
+            // A nonzero procstatus is a bad ZTF point, dropped by enrichment too.
+            if f64_at(point, "magpsf").is_none()
+                || f64_at(point, "psfFlux").is_some_and(|f| f < 0.0)
+                || point.get_str("procstatus").is_ok_and(|s| s != "0")
+            {
                 continue;
             }
             if let Some(jd) = f64_at(point, "jd") {
@@ -211,7 +215,8 @@ async fn flush(
         .find(doc! { "_id": { "$in": &object_ids } })
         .projection(doc! {
             "prv_candidates.jd": 1, "prv_candidates.psfFlux": 1,
-            "fp_hists.jd": 1, "fp_hists.magpsf": 1,
+            "fp_hists.jd": 1, "fp_hists.magpsf": 1, "fp_hists.psfFlux": 1,
+            "fp_hists.procstatus": 1,
         })
         .batch_size(CURSOR_BATCH_SIZE)
         .await?;
@@ -263,10 +268,15 @@ async fn run_shard(
     batch_size: usize,
     dry_run: bool,
     pb: Progress,
+    canceled: Arc<AtomicBool>,
 ) -> Result<u64, mongodb::error::Error> {
     let client = alerts.client().clone();
     let mut find_filter = filter;
     find_filter.insert("candidate.jd", doc! { "$gte": cutoff_jd });
+    // Alerts are stored after they are observed; without this the first shard walks the whole archive.
+    if find_filter.contains_key("$or") {
+        find_filter.insert("created_at", doc! { "$gte": cutoff_jd });
+    }
 
     let mut cursor = alerts
         .find(find_filter)
@@ -281,6 +291,9 @@ async fn run_shard(
     let mut batch: Vec<AlertRow> = Vec::with_capacity(batch_size);
     let mut written = 0u64;
     while let Some(row) = cursor.try_next().await? {
+        if canceled.load(Ordering::Relaxed) {
+            break;
+        }
         batch.push(row);
         if batch.len() >= batch_size {
             written += flush(&mut batch, &aux, &client, &alert_ns, dry_run, &pb).await?;
@@ -339,10 +352,11 @@ pub async fn run(
         let aux = aux.clone();
         let alert_ns = alert_ns.clone();
         let pb = pb.clone();
+        let canceled = ctx.cancel_flag();
         let (batch_size, dry_run) = (params.batch_size, params.dry_run);
         handles.push(tokio::spawn(async move {
             run_shard(
-                alerts, aux, alert_ns, filter, cutoff_jd, batch_size, dry_run, pb,
+                alerts, aux, alert_ns, filter, cutoff_jd, batch_size, dry_run, pb, canceled,
             )
             .await
         }));
@@ -410,6 +424,8 @@ mod tests {
                 doc! { "jd": 2461003.5 },
             ],
             "fp_hists": [
+                doc! { "jd": 2460970.5, "psfFlux": 900.0, "magpsf": 19.1, "procstatus": "56" },
+                doc! { "jd": 2460980.5, "psfFlux": -700.0, "snr_psf": 3.9, "magpsf": 19.3 },
                 // Above threshold: magpsf is present.
                 doc! { "jd": 2460990.5, "psfFlux": 800.0, "snr_psf": 4.4, "magpsf": 19.2 },
                 // Below: the converter leaves magpsf off entirely.

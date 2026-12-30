@@ -19,6 +19,9 @@ pub struct MpcorbEntry {
     pub h: Option<f64>,
     /// Slope parameter.
     pub g: Option<f64>,
+    /// MPC uncertainty parameter U, from 0 (best known) to 9. Left out for a
+    /// single-opposition orbit, where the MPC can leave U at 0 without rating it.
+    pub uncertainty: Option<u8>,
     pub elements: OrbitalElements,
 }
 
@@ -201,6 +204,9 @@ pub fn parse_line(line: &str) -> Option<MpcorbEntry> {
         designation,
         h: parse_f64(line, 8, 13),
         g: parse_f64(line, 14, 19),
+        uncertainty: field(line, 105, 106)
+            .and_then(|u| u.parse().ok())
+            .filter(|_| field(line, 123, 126).and_then(|n| n.parse::<u32>().ok()) >= Some(2)),
         elements,
     })
 }
@@ -506,13 +512,28 @@ const NATURAL_SATELLITE: i32 = 30;
 const COMETARY_TYPES: [i32; 4] = [10, 11, 14, 50];
 const MJD_TO_JD: f64 = 2_400_000.5;
 
+fn coefficients<'a>(json: &'a Document, block: &str) -> Option<HashMap<&'a str, f64>> {
+    let block = json.get_document(block).ok()?;
+    let names = block.get_array("coefficient_names").ok()?;
+    let values = block.get_array("coefficient_values").ok()?;
+    Some(
+        names
+            .iter()
+            .zip(values)
+            .filter_map(|(name, value)| Some((name.as_str()?, crate::utils::bson_number(value)?)))
+            .filter(|(_, value)| value.is_finite())
+            .collect(),
+    )
+}
+
 fn replicated_entry(
     row: &Document,
     numbers: &HashMap<String, String>,
 ) -> Option<(MpcorbEntry, bool)> {
-    let json = row.get_document("mpc_orb_jsonb").ok();
+    let json = row.get_document("mpc_orb_jsonb").ok()?;
     let object_type = json
-        .and_then(|j| j.get_document("categorization").ok())
+        .get_document("categorization")
+        .ok()
         .and_then(|c| c.get("object_type_int"))
         .and_then(crate::utils::bson_number)
         .map(|t| t as i32);
@@ -520,13 +541,19 @@ fn replicated_entry(
         return None;
     }
     let comet = object_type.is_some_and(|t| COMETARY_TYPES.contains(&t));
+    let oppositions = json
+        .get_document("orbit_fit_statistics")
+        .ok()
+        .and_then(|s| s.get("nopp"))
+        .and_then(crate::utils::bson_number);
     let provisional = row
         .get_str("unpacked_primary_provisional_designation")
         .ok()
         .map(str::trim)
         .filter(|p| !p.is_empty());
     let permid = json
-        .and_then(|j| j.get_document("designation_data").ok())
+        .get_document("designation_data")
+        .ok()
         .and_then(|d| d.get_str("permid").ok())
         .map(str::trim)
         .filter(|p| !p.is_empty())
@@ -543,13 +570,20 @@ fn replicated_entry(
             .and_then(crate::utils::bson_number)
             .filter(|v| v.is_finite())
     };
-    let epoch_jd = number("epoch_mjd")? + MJD_TO_JD;
-    let e = number("e")?;
-    let incl = number("i")?;
-    let node = number("node")?;
-    let peri = number("argperi")?;
+    let epoch_jd = json
+        .get_document("epoch_data")
+        .ok()?
+        .get("epoch")
+        .and_then(crate::utils::bson_number)?
+        + MJD_TO_JD;
+    let com = coefficients(json, "COM")?;
+    let q = *com.get("q")?;
+    let e = *com.get("e")?;
+    let incl = *com.get("i")?;
+    let node = *com.get("node")?;
+    let peri = *com.get("argperi")?;
+    let tp = *com.get("peri_time")? + MJD_TO_JD;
     let elements = if comet {
-        let q = number("q")?;
         if !(q > 0.0 && e >= 0.0) {
             return None;
         }
@@ -562,21 +596,36 @@ fn replicated_entry(
             peri,
             mean_anomaly: 0.0,
             q,
-            tp: number("peri_time")? + MJD_TO_JD,
+            tp,
         }
     } else {
-        let elements = OrbitalElements {
-            epoch_jd,
-            a: number("a")?,
-            e,
-            incl,
-            node,
-            peri,
-            mean_anomaly: number("mean_anomaly")?,
-            q: 0.0,
-            tp: 0.0,
-        }
-        .with_perihelion();
+        // The table's own a and mean_anomaly columns can belong to another epoch than the fit.
+        let elements = match coefficients(json, "KEP") {
+            Some(kep) => OrbitalElements::elliptical(
+                epoch_jd,
+                *kep.get("a")?,
+                *kep.get("e")?,
+                *kep.get("i")?,
+                *kep.get("node")?,
+                *kep.get("argperi")?,
+                *kep.get("mean_anomaly")?,
+            ),
+            None => {
+                let a = q / (1.0 - e);
+                let n = crate::utils::sso_geometry::GAUSS_K / a.powf(1.5);
+                OrbitalElements {
+                    epoch_jd,
+                    a,
+                    e,
+                    incl,
+                    node,
+                    peri,
+                    mean_anomaly: (n * (epoch_jd - tp)).to_degrees().rem_euclid(360.0),
+                    q,
+                    tp,
+                }
+            }
+        };
         let elliptical = elements.a > 0.0 && (0.0..1.0).contains(&elements.e);
         if !elliptical {
             return None;
@@ -589,6 +638,10 @@ fn replicated_entry(
             designation,
             h: number("h"),
             g: number("g"),
+            uncertainty: number("u_param")
+                .filter(|u| (0.0..=9.0).contains(u))
+                .filter(|_| oppositions >= Some(2.0))
+                .map(|u| u as u8),
             elements,
         },
         comet,
@@ -615,24 +668,28 @@ async fn replicated_numbers(
     Ok(numbers)
 }
 
-async fn replicated_into_staging(
+type ReplicatedEntries = HashMap<String, (i64, MpcorbEntry, bool)>;
+
+async fn replicated_entries(
     db: &mongodb::Database,
-    staging: Option<&mongodb::Collection<Document>>,
-    batch_size: usize,
-    now: f64,
-) -> Result<RefreshReport, RefreshError> {
-    tracing::info!("reading MPC orbits from {}", REPLICATED_ORBITS_COLLECTION);
-    let numbers = replicated_numbers(db).await?;
+    filter: Document,
+    numbers: &HashMap<String, String>,
+) -> Result<(ReplicatedEntries, RefreshReport), mongodb::error::Error> {
     let projection = doc! {
         "unpacked_primary_provisional_designation": 1,
-        "epoch_mjd": 1, "a": 1, "e": 1, "q": 1, "i": 1, "node": 1, "argperi": 1,
-        "mean_anomaly": 1, "peri_time": 1, "h": 1, "g": 1, "fitting_datetime": 1,
+        "h": 1, "g": 1, "u_param": 1, "fitting_datetime": 1,
+        "mpc_orb_jsonb.epoch_data.epoch": 1,
+        "mpc_orb_jsonb.COM.coefficient_names": 1,
+        "mpc_orb_jsonb.COM.coefficient_values": 1,
+        "mpc_orb_jsonb.KEP.coefficient_names": 1,
+        "mpc_orb_jsonb.KEP.coefficient_values": 1,
         "mpc_orb_jsonb.designation_data.permid": 1,
         "mpc_orb_jsonb.categorization.object_type_int": 1,
+        "mpc_orb_jsonb.orbit_fit_statistics.nopp": 1,
     };
     let mut cursor = db
         .collection::<Document>(REPLICATED_ORBITS_COLLECTION)
-        .find(doc! {})
+        .find(filter)
         .projection(projection)
         .await?;
 
@@ -644,10 +701,10 @@ async fn replicated_into_staging(
         rejected_samples: Vec::new(),
         source: REPLICATED_ORBITS_COLLECTION.to_string(),
     };
-    let mut entries: HashMap<String, (i64, MpcorbEntry, bool)> = HashMap::new();
+    let mut entries = ReplicatedEntries::new();
     while let Some(row) = cursor.try_next().await? {
         report.lines += 1;
-        let Some((entry, comet)) = replicated_entry(&row, &numbers) else {
+        let Some((entry, comet)) = replicated_entry(&row, numbers) else {
             report.skipped += 1;
             continue;
         };
@@ -666,6 +723,18 @@ async fn replicated_into_staging(
         }
         entries.insert(entry.designation.clone(), (fitted, entry, comet));
     }
+    Ok((entries, report))
+}
+
+async fn replicated_into_staging(
+    db: &mongodb::Database,
+    staging: Option<&mongodb::Collection<Document>>,
+    batch_size: usize,
+    now: f64,
+) -> Result<RefreshReport, RefreshError> {
+    tracing::info!("reading MPC orbits from {}", REPLICATED_ORBITS_COLLECTION);
+    let numbers = replicated_numbers(db).await?;
+    let (entries, mut report) = replicated_entries(db, doc! {}, &numbers).await?;
 
     report.comets = entries.values().filter(|(.., comet)| *comet).count() as u64;
     report.parsed = entries.len() as u64 - report.comets;
@@ -697,6 +766,84 @@ async fn replicated_into_staging(
     Ok(report)
 }
 
+/// Rows reach the replicated table some time after the update they are dated from.
+const REPLICATION_MAX_DELAY_SECS: f64 = 3600.0;
+
+pub async fn update_from_replicated(
+    db: &mongodb::Database,
+    since: Option<f64>,
+) -> Result<usize, mongodb::error::Error> {
+    use mongodb::options::{ReplaceOneModel, WriteModel};
+
+    let replicated = db.collection::<Document>(REPLICATED_ORBITS_COLLECTION);
+    if replicated.estimated_document_count().await? < MIN_PLAUSIBLE_ORBITS {
+        return Ok(0);
+    }
+    let orbits = db.collection::<Document>(ORBITS_COLLECTION);
+    let Some(refreshed_at) = orbits
+        .find_one(doc! {})
+        .await?
+        .and_then(|d| d.get_f64("updated_at").ok())
+    else {
+        return Ok(0);
+    };
+    replicated
+        .create_index(
+            mongodb::IndexModel::builder()
+                .keys(doc! { "updated_at": 1 })
+                .build(),
+        )
+        .await?;
+
+    let since = since.unwrap_or(refreshed_at) - REPLICATION_MAX_DELAY_SECS;
+    let since = mongodb::bson::DateTime::from_millis((since * 1000.0) as i64);
+    let filter = doc! { "updated_at": { "$gte": since } };
+    if replicated.find_one(filter.clone()).await?.is_none() {
+        return Ok(0);
+    }
+    let numbers = replicated_numbers(db).await?;
+    let (entries, _) = replicated_entries(db, filter, &numbers).await?;
+
+    let designations: Vec<&String> = entries.keys().collect();
+    let mut stored = HashMap::with_capacity(entries.len());
+    let mut cursor = orbits.find(doc! { "_id": { "$in": designations } }).await?;
+    while let Some(d) = cursor.try_next().await? {
+        if let Ok(designation) = d.get_str("_id") {
+            stored.insert(designation.to_string(), d);
+        }
+    }
+    let models: Vec<WriteModel> = entries
+        .iter()
+        .filter_map(|(designation, (_, entry, _))| {
+            // Stamped as the last full refresh, or this would put off the next one.
+            let replacement = to_document(entry, refreshed_at);
+            (stored.get(designation) != Some(&replacement)).then(|| {
+                WriteModel::ReplaceOne(
+                    ReplaceOneModel::builder()
+                        .namespace(orbits.namespace())
+                        .filter(doc! { "_id": designation })
+                        .replacement(replacement)
+                        .upsert(true)
+                        .build(),
+                )
+            })
+        })
+        .collect();
+    let changed = models.len();
+    if changed > 0 {
+        db.client().bulk_write(models).await?;
+        let renumbered: Vec<&String> = numbers
+            .iter()
+            .filter(|(_, number)| entries.contains_key(*number))
+            .map(|(provisional, _)| provisional)
+            .collect();
+        orbits
+            .delete_many(doc! { "_id": { "$in": renumbered } })
+            .await?;
+    }
+    Ok(changed)
+}
+
 /// Render one entry as the stored document. Kept next to the reader below so
 /// the two halves of this collection's schema cannot drift apart.
 pub fn to_document(entry: &MpcorbEntry, updated_at: f64) -> Document {
@@ -714,6 +861,7 @@ pub fn to_document(entry: &MpcorbEntry, updated_at: f64) -> Document {
         "tp": el.tp,
         "h": entry.h,
         "g": entry.g,
+        "u": entry.uncertainty.map(i32::from),
         "updated_at": updated_at,
     }
 }
@@ -744,11 +892,30 @@ pub async fn load_catalogue(
     db: &mongodb::Database,
     jd: f64,
 ) -> Result<Vec<crate::utils::identify::OrbitEntry>, mongodb::error::Error> {
-    let mut orbits = load_mpcorb(db).await?;
-    let Some(epoch) = nearest_epoch(db, jd).await? else {
-        return Ok(orbits);
+    let orbits = load_mpcorb(db).await?;
+    match nearest_epoch(db, jd).await? {
+        Some(epoch) => propagated_to(db, orbits, epoch).await,
+        None => Ok(orbits),
+    }
+}
+
+/// `orbits` with the elements N-body propagated to `epoch` in place of those
+/// propagated from the same source.
+pub async fn propagated_to(
+    db: &mongodb::Database,
+    mut orbits: Vec<crate::utils::identify::OrbitEntry>,
+    epoch: f64,
+) -> Result<Vec<crate::utils::identify::OrbitEntry>, mongodb::error::Error> {
+    let filter = if orbits.len() > MAX_ORBITS_BY_ID {
+        doc! { "epoch_jd": epoch }
+    } else {
+        let ids: Vec<String> = orbits
+            .iter()
+            .map(|o| propagated_id(epoch, &o.designation))
+            .collect();
+        doc! { "_id": { "$in": ids } }
     };
-    let propagated = load_epoch(db, epoch).await?;
+    let propagated = load_propagated(db, filter).await?;
     let mut replaced = 0usize;
     for orbit in &mut orbits {
         if let Some((source, elements)) = propagated.get(&orbit.designation) {
@@ -770,6 +937,12 @@ pub async fn load_catalogue(
 pub const PROPAGATED_COLLECTION: &str = "MPC_orbits_nbody";
 pub const EPOCHS_COLLECTION: &str = "MPC_orbits_epochs";
 pub const MAX_EPOCH_GAP_DAYS: f64 = 15.0;
+/// Keeps the query under MongoDB's 16 MB limit.
+const MAX_ORBITS_BY_ID: usize = 200_000;
+
+fn propagated_id(epoch: f64, designation: &str) -> String {
+    format!("{epoch}|{designation}")
+}
 
 async fn nearest_epoch(
     db: &mongodb::Database,
@@ -784,20 +957,30 @@ async fn nearest_epoch(
         .await?
         .try_collect()
         .await?;
-    Ok(epochs
+    let epochs: Vec<f64> = epochs
         .iter()
         .filter_map(|d| d.get_f64("_id").ok())
-        .min_by(|a, b| (a - jd).abs().total_cmp(&(b - jd).abs())))
+        .collect();
+    Ok(closest_epoch(&epochs, jd))
+}
+
+/// The epoch nearest `jd`, if one is within [`MAX_EPOCH_GAP_DAYS`].
+pub fn closest_epoch(epochs: &[f64], jd: f64) -> Option<f64> {
+    epochs
+        .iter()
+        .copied()
+        .filter(|epoch| (epoch - jd).abs() <= MAX_EPOCH_GAP_DAYS)
+        .min_by(|a, b| (a - jd).abs().total_cmp(&(b - jd).abs()))
 }
 
 /// `(source, propagated)` elements by designation.
-async fn load_epoch(
+async fn load_propagated(
     db: &mongodb::Database,
-    epoch: f64,
+    filter: Document,
 ) -> Result<HashMap<String, (OrbitalElements, OrbitalElements)>, mongodb::error::Error> {
     let mut cursor = db
         .collection::<Document>(PROPAGATED_COLLECTION)
-        .find(doc! { "epoch_jd": epoch })
+        .find(filter)
         .await?;
     let mut out = HashMap::new();
     while let Some(d) = cursor.try_next().await? {
@@ -845,7 +1028,7 @@ pub async fn stale_orbits(
     orbits: &[crate::utils::identify::OrbitEntry],
     epoch: f64,
 ) -> Result<Vec<crate::utils::identify::OrbitEntry>, mongodb::error::Error> {
-    let stored = load_epoch(db, epoch).await?;
+    let stored = load_propagated(db, doc! { "epoch_jd": epoch }).await?;
     Ok(orbits
         .iter()
         .filter(|o| {
@@ -855,6 +1038,35 @@ pub async fn stale_orbits(
         })
         .cloned()
         .collect())
+}
+
+/// Designations of the orbits propagated again since `since`, a Unix time.
+pub async fn changed_since(
+    db: &mongodb::Database,
+    since: f64,
+) -> Result<HashSet<String>, mongodb::error::Error> {
+    // The oldest epoch, because every orbit is new in one that was just added.
+    let oldest = db
+        .collection::<Document>(EPOCHS_COLLECTION)
+        .find_one(doc! {})
+        .sort(doc! { "_id": 1 })
+        .await?
+        .and_then(|d| d.get_f64("_id").ok());
+    let Some(oldest) = oldest else {
+        return Ok(HashSet::new());
+    };
+    let mut cursor = db
+        .collection::<Document>(PROPAGATED_COLLECTION)
+        .find(doc! { "epoch_jd": oldest, "updated_at": { "$gte": since } })
+        .projection(doc! { "designation": 1 })
+        .await?;
+    let mut changed = HashSet::new();
+    while let Some(d) = cursor.try_next().await? {
+        if let Ok(designation) = d.get_str("designation") {
+            changed.insert(designation.to_string());
+        }
+    }
+    Ok(changed)
 }
 
 pub async fn propagate_to_epochs<F, Fut>(
@@ -902,7 +1114,7 @@ where
         for (orbit, at_epochs) in chunk.iter().zip(&results) {
             for (epoch, elements) in epochs.iter().zip(at_epochs) {
                 let Some(elements) = elements else { continue };
-                let id = format!("{epoch}|{}", orbit.designation);
+                let id = propagated_id(*epoch, &orbit.designation);
                 let mut replacement = elements_document(elements);
                 replacement.insert("_id", id.as_str());
                 replacement.insert("epoch_jd", *epoch);
@@ -981,7 +1193,7 @@ pub async fn load_mpcorb(
 ) -> Result<Vec<crate::utils::identify::OrbitEntry>, mongodb::error::Error> {
     let projection = doc! {
         "epoch_jd": 1, "a": 1, "e": 1, "incl": 1, "node": 1, "peri": 1,
-        "mean_anomaly": 1, "q": 1, "tp": 1,
+        "mean_anomaly": 1, "q": 1, "tp": 1, "u": 1,
     };
     let mut cursor = db
         .collection::<Document>(ORBITS_COLLECTION)
@@ -997,6 +1209,7 @@ pub async fn load_mpcorb(
         orbits.push(crate::utils::identify::OrbitEntry {
             designation: designation.to_string(),
             elements,
+            uncertainty: d.get_i32("u").ok().and_then(|u| u8::try_from(u).ok()),
         });
     }
     Ok(orbits)
@@ -1374,6 +1587,33 @@ mod tests {
             unpack_designation("_QCzzzz").as_deref(),
             Some("2026 CL591673")
         );
+    }
+
+    #[test]
+    fn test_replicated_elements_come_from_the_fit() {
+        let row = mongodb::bson::doc! {
+            "unpacked_primary_provisional_designation": "2013 TO207",
+            "epoch_mjd": 59200.0,
+            "a": 2.327338160088331,
+            "mean_anomaly": 274.0720559165278,
+            "mpc_orb_jsonb": {
+                "categorization": { "object_type_int": 0 },
+                "epoch_data": { "epoch": 59200.0 },
+                "COM": {
+                    "coefficient_names": ["q", "e", "i", "node", "argperi", "peri_time"],
+                    "coefficient_values": [
+                        1.82469337136521, 0.215701863304264, 5.1665842355793,
+                        41.5686712207192, 280.169656300715, 59012.2827819279,
+                    ],
+                },
+            },
+        };
+        let (entry, comet) =
+            replicated_entry(&row, &std::collections::HashMap::new()).expect("asteroid row");
+        assert!(!comet);
+        assert_eq!(entry.designation, "2013 TO207");
+        assert!((entry.elements.a - 2.32653).abs() < 1e-5);
+        assert!((entry.elements.mean_anomaly - 52.1368).abs() < 1e-3);
     }
 
     #[test]

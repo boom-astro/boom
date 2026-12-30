@@ -8,7 +8,9 @@ use crate::catalogs::{types::Ps1Host, PS1_HOSTS_COLLECTION};
 use crate::conf::{arcsec_to_radians, CatalogXmatchConfig};
 use crate::utils::{enums::Survey, spatial::xmatch};
 
-use super::catalog::{add_spectroscopic_redshift, PHOTOMETRIC};
+use super::catalog::{
+    add_deep_field_redshift, add_spectroscopic_redshift, merge_duplicate_listings, PHOTOMETRIC,
+};
 use super::{
     associate_host, GalaxyCandidate, HostGalaxyAssociation, HostGalaxyConfig, Ps1FallbackConfig,
     Transient,
@@ -91,9 +93,11 @@ pub(super) async fn associate(
             if let Some(spectra) = xmatches.get(&config.desi_catalog) {
                 add_spectroscopic_redshift(&mut galaxy, spectra, config);
             }
+            add_deep_field_redshift(&mut galaxy, xmatches, config);
             galaxy
         })
         .collect::<Vec<_>>();
+    let galaxies = merge_duplicate_listings(galaxies, &HashMap::new(), config);
     let mut association_config = config.association_config();
     association_config.max_fractional_offset = cuts.max_dlr;
     let result = associate_host(&Transient::new(ra, dec), &galaxies, &association_config).ok()?;

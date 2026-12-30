@@ -12,6 +12,8 @@ use crate::utils::enums::Survey;
 pub struct SurveyHostConfig {
     pub p_unobserved: Option<f64>,
     pub require_host_over_none: Option<bool>,
+    /// Replaces the floor of the deep-field catalogs that set one.
+    pub min_r_half_arcsec: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,6 +52,31 @@ impl Ps1FallbackConfig {
                 .into(),
         )
     }
+}
+
+/// A deep-field galaxy catalog: many-band photo-z, and optionally sizes for
+/// galaxies too faint for Legacy Survey.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeepFieldCatalog {
+    /// Cross-match key.
+    pub catalog: String,
+    /// Column holding the redshift point estimate.
+    pub z: String,
+    /// Columns holding the lower and upper bounds of its interval; half the
+    /// width becomes the host's `z_err`.
+    pub z_low: String,
+    pub z_high: String,
+    /// Column holding a half-light radius in arcseconds. When set, a row that no
+    /// NED-LVS, Legacy or earlier deep-field galaxy covers (d_DLR <= 1) becomes a
+    /// circular candidate of that radius.
+    #[serde(default)]
+    pub r_half: Option<String>,
+    /// Floor on `r_half`, for a catalog whose radii have the PSF removed.
+    #[serde(default)]
+    pub min_r_half_arcsec: Option<f64>,
+    /// Column holding the candidate's magnitude, reported with it.
+    #[serde(default)]
+    pub mag: Option<String>,
 }
 
 /// Host-galaxy association, read from `config.yaml` under `host_galaxy`.
@@ -102,10 +129,26 @@ pub struct HostGalaxyConfig {
     pub desi_catalog: String,
     /// Largest offset between a spectrum and the galaxy centre, arcsec.
     pub spectrum_match_arcsec: f64,
+    /// Deep-field catalogs, best first. Their many-band redshifts replace a
+    /// galaxy's missing or photometric one (a spectroscopic one is kept), and
+    /// those with `r_half` add the galaxies too faint for Legacy Survey.
+    pub deep_fields: Vec<DeepFieldCatalog>,
+    /// Largest offset between a deep-field row and the galaxy centre, arcsec.
+    pub deep_field_match_arcsec: f64,
+    /// A listing centred within this d_DLR of a larger listing from the same
+    /// catalog is the same galaxy. NED-LVS duplicates sit within 0.2; members of
+    /// a pair are mostly further apart.
+    pub duplicate_max_dlr: f64,
+    /// Listings whose spectroscopic redshifts differ by more than this are
+    /// separate galaxies, however close their centres.
+    pub duplicate_max_dz: f64,
     /// Catalog whose `logM` is copied onto the best host, queried at its center.
     pub stellar_mass_catalog: Option<String>,
     /// Largest offset between a stellar-mass row and the galaxy center, arcsec.
     pub stellar_mass_match_arcsec: f64,
+    /// SED fits keyed by DESI `TARGETID`, whose mass and SFR come first for a host
+    /// with a DESI spectrum.
+    pub desi_sed_catalog: Option<String>,
     pub p_unobserved: f64,
     pub require_host_over_none: bool,
     pub surveys: HashMap<Survey, SurveyHostConfig>,
@@ -138,8 +181,13 @@ impl Default for HostGalaxyConfig {
             ps1_fallback: None,
             desi_catalog: "DESI_DR1".to_string(),
             spectrum_match_arcsec: 1.0,
+            deep_fields: Vec::new(),
+            deep_field_match_arcsec: 0.5,
+            duplicate_max_dlr: 0.5,
+            duplicate_max_dz: 0.005,
             stellar_mass_catalog: None,
             stellar_mass_match_arcsec: 2.0,
+            desi_sed_catalog: None,
             p_unobserved: prior::p_unobserved(),
             require_host_over_none: false,
             surveys: HashMap::new(),
@@ -155,8 +203,26 @@ impl HostGalaxyConfig {
             config.require_host_over_none = own
                 .require_host_over_none
                 .unwrap_or(self.require_host_over_none);
+            if let Some(floor) = own.min_r_half_arcsec {
+                for source in &mut config.deep_fields {
+                    source.min_r_half_arcsec = source.min_r_half_arcsec.map(|_| floor);
+                }
+            }
         }
         config
+    }
+
+    /// Around a deep-field host, a wider match would land on a brighter neighbor.
+    pub(super) fn host_match_arcsec(&self, catalog: Option<&str>, radius: f64) -> f64 {
+        let deep = self
+            .deep_fields
+            .iter()
+            .any(|d| catalog == Some(d.catalog.as_str()));
+        if deep {
+            radius.min(self.deep_field_match_arcsec)
+        } else {
+            radius
+        }
     }
 
     pub fn association_config(&self) -> AssociationConfig {
@@ -167,6 +233,7 @@ impl HostGalaxyConfig {
             use_absmag: false,
             p_unobserved: self.p_unobserved,
             require_host_over_none: self.require_host_over_none,
+            ..AssociationConfig::default()
         }
     }
 }

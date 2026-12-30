@@ -3,11 +3,13 @@ use serde::{Deserialize, Serialize};
 use super::dlr::{compute_dlr, DlrResult};
 use super::ellipse::Ellipse;
 use super::error::HostError;
-use super::likelihood::{absmag_likelihood, offset_likelihood};
+use super::likelihood::{absmag_likelihood, offset_likelihood_with, OFFSET_ALPHA, OFFSET_SCALE};
 use super::prior;
+use super::redshift::{redshift_likelihood, RedshiftTermConfig};
 use super::types::{GalaxyCandidate, HostCandidate, Transient};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AssociationConfig {
     /// Largest d_DLR still admitted as a candidate, deliberately looser than the
     /// cut a filter would apply so the posterior normalises over the full set.
@@ -18,6 +20,12 @@ pub struct AssociationConfig {
     pub use_absmag: bool,
     pub p_unobserved: f64,
     pub require_host_over_none: bool,
+    /// Exponent of the offset likelihood, x^(-alpha) exp(-x / scale).
+    pub offset_alpha: f64,
+    /// Scale of the offset likelihood, in directional light radii.
+    pub offset_scale: f64,
+    /// Redshift-agreement term; off by default.
+    pub redshift: RedshiftTermConfig,
 }
 
 impl Default for AssociationConfig {
@@ -29,6 +37,9 @@ impl Default for AssociationConfig {
             use_absmag: false,
             p_unobserved: prior::p_unobserved(),
             require_host_over_none: false,
+            offset_alpha: OFFSET_ALPHA,
+            offset_scale: OFFSET_SCALE,
+            redshift: RedshiftTermConfig::default(),
         }
     }
 }
@@ -52,6 +63,7 @@ struct Scored {
     dlr_rank: u32,
     posterior_offset: f64,
     posterior_absmag: f64,
+    posterior_redshift: f64,
     posterior: f64,
 }
 
@@ -95,10 +107,24 @@ pub fn associate_host(
         .enumerate()
         .map(|(rank, (index, dlr))| {
             let galaxy = &candidates[index];
-            let posterior_offset = offset_likelihood(dlr.fractional_offset)
-                * prior::offset_prior(dlr.fractional_offset, config.max_fractional_offset);
+            let posterior_offset =
+                offset_likelihood_with(
+                    dlr.fractional_offset,
+                    config.offset_alpha,
+                    config.offset_scale,
+                ) * prior::offset_prior(dlr.fractional_offset, config.max_fractional_offset);
             let posterior_absmag = if config.use_absmag {
                 absmag_likelihood(galaxy.mag, galaxy.mag_err, galaxy.redshift)
+            } else {
+                1.0
+            };
+            let posterior_redshift = if config.redshift.enabled {
+                redshift_likelihood(
+                    transient.redshift,
+                    transient.redshift_err,
+                    galaxy,
+                    &config.redshift,
+                )
             } else {
                 1.0
             };
@@ -108,7 +134,8 @@ pub fn associate_host(
                 dlr_rank: (rank + 1) as u32,
                 posterior_offset,
                 posterior_absmag,
-                posterior: posterior_offset * posterior_absmag,
+                posterior_redshift,
+                posterior: posterior_offset * posterior_absmag * posterior_redshift,
             }
         })
         .collect();
@@ -137,6 +164,7 @@ pub fn associate_host(
             },
             posterior_offset: s.posterior_offset,
             posterior_absmag: s.posterior_absmag,
+            posterior_redshift: s.posterior_redshift,
         })
         .collect();
 
@@ -260,6 +288,136 @@ mod tests {
         assert_eq!(result.candidates.len(), 1);
         assert_eq!(result.n_considered, 3);
         assert_close!(result.candidates[0].galaxy.a_arcsec, 5.0);
+    }
+
+    fn with_redshift(mut galaxy: GalaxyCandidate, z: f64, err: f64) -> GalaxyCandidate {
+        galaxy.redshift = Some(z);
+        galaxy.redshift_err = Some(err);
+        galaxy.redshift_type = Some("photometric".to_string());
+        galaxy.redshift_catalog = Some("LSDR10".to_string());
+        galaxy
+    }
+
+    fn redshift_config() -> AssociationConfig {
+        AssociationConfig {
+            redshift: RedshiftTermConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            ..AssociationConfig::default()
+        }
+    }
+
+    #[test]
+    fn test_default_config_ignores_redshift() {
+        let transient = Transient::new(180.0, 45.0).with_redshift(0.05, None);
+        let near = with_redshift(
+            make_galaxy(180.0, 45.0 + 1.0 / 3600.0, 5.0, 3.0, 0.0),
+            0.3,
+            0.01,
+        );
+        let far = with_redshift(
+            make_galaxy(180.0, 45.0 + 6.0 / 3600.0, 5.0, 3.0, 0.0),
+            0.05,
+            0.01,
+        );
+
+        let plain = Transient::new(180.0, 45.0);
+        let a = associate_host(
+            &transient,
+            &[near.clone(), far.clone()],
+            &AssociationConfig::default(),
+        )
+        .unwrap();
+        let b = associate_host(&plain, &[near, far], &AssociationConfig::default()).unwrap();
+
+        for (x, y) in a.candidates.iter().zip(&b.candidates) {
+            assert_eq!(x.posterior, y.posterior);
+            assert_close!(x.posterior_redshift, 1.0);
+        }
+        assert_eq!(a.p_none, b.p_none);
+    }
+
+    #[test]
+    fn test_redshift_term_without_transient_redshift_changes_nothing() {
+        let transient = Transient::new(180.0, 45.0);
+        let near = with_redshift(
+            make_galaxy(180.0, 45.0 + 1.0 / 3600.0, 5.0, 3.0, 0.0),
+            0.3,
+            0.01,
+        );
+        let far = with_redshift(
+            make_galaxy(180.0, 45.0 + 6.0 / 3600.0, 5.0, 3.0, 0.0),
+            0.05,
+            0.01,
+        );
+
+        let on =
+            associate_host(&transient, &[near.clone(), far.clone()], &redshift_config()).unwrap();
+        let off = associate_host(&transient, &[near, far], &AssociationConfig::default()).unwrap();
+
+        for (x, y) in on.candidates.iter().zip(&off.candidates) {
+            assert_eq!(x.posterior, y.posterior);
+        }
+    }
+
+    #[test]
+    fn test_redshift_agreement_can_overturn_the_offset_ranking() {
+        // The nearer galaxy is a background object at the wrong redshift.
+        let transient = Transient::new(180.0, 45.0).with_redshift(0.05, None);
+        let near_wrong = with_redshift(
+            make_galaxy(180.0, 45.0 + 1.0 / 3600.0, 5.0, 3.0, 0.0),
+            0.30,
+            0.01,
+        );
+        let far_right = with_redshift(
+            make_galaxy(180.0, 45.0 + 6.0 / 3600.0, 5.0, 3.0, 0.0),
+            0.05,
+            0.01,
+        );
+
+        let off = associate_host(
+            &transient,
+            &[near_wrong.clone(), far_right.clone()],
+            &AssociationConfig::default(),
+        )
+        .unwrap();
+        assert_close!(off.candidates[0].galaxy.redshift.unwrap(), 0.30);
+
+        let on = associate_host(&transient, &[near_wrong, far_right], &redshift_config()).unwrap();
+        assert_close!(on.candidates[0].galaxy.redshift.unwrap(), 0.05);
+        assert!(on.candidates[0].posterior_redshift > 1.0);
+        assert!(on.candidates[1].posterior_redshift < 0.1);
+        // Still a probability distribution together with the none mass.
+        let sum: f64 = on.candidates.iter().map(|c| c.posterior).sum::<f64>() + on.p_none;
+        assert_close!(sum, 1.0, epsilon = 1e-6);
+    }
+
+    #[test]
+    fn test_candidate_without_redshift_is_not_penalised() {
+        let transient = Transient::new(180.0, 45.0).with_redshift(0.05, None);
+        let bare = make_galaxy(180.0, 45.0 + 1.0 / 3600.0, 5.0, 3.0, 0.0);
+        let result = associate_host(&transient, &[bare], &redshift_config()).unwrap();
+        assert_close!(result.candidates[0].posterior_redshift, 1.0);
+    }
+
+    #[test]
+    fn test_offset_parameters_change_the_posterior() {
+        let transient = Transient::new(180.0, 45.0);
+        let galaxy = make_galaxy(180.0, 45.0 + 15.0 / 3600.0, 5.0, 3.0, 0.0);
+        let default =
+            associate_host(&transient, &[galaxy.clone()], &AssociationConfig::default()).unwrap();
+        let wide = associate_host(
+            &transient,
+            &[galaxy],
+            &AssociationConfig {
+                offset_scale: 2.0,
+                ..AssociationConfig::default()
+            },
+        )
+        .unwrap();
+        // A wider offset likelihood favours a galaxy the transient sits well outside of.
+        assert!(wide.candidates[0].posterior > default.candidates[0].posterior);
     }
 
     #[test]

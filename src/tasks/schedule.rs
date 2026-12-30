@@ -80,10 +80,25 @@ pub async fn fire(db: &Database, schedule: &Schedule, fire_time: i64) -> Result<
     {
         return Ok(Fired::StillActive);
     }
+    submit(
+        db,
+        schedule.run_id(fire_time),
+        schedule.task_type,
+        schedule.params.clone(),
+    )
+    .await
+}
+
+pub async fn submit(
+    db: &Database,
+    id: String,
+    task_type: &str,
+    params: serde_json::Value,
+) -> Result<Fired, QueueError> {
     let task = Task {
-        id: schedule.run_id(fire_time),
-        task_type: schedule.task_type.to_string(),
-        params: schedule.params.clone(),
+        id,
+        task_type: task_type.to_string(),
+        params,
         status: TaskStatus::Queued,
         actor: Actor::system(),
         trigger: Trigger::Schedule,

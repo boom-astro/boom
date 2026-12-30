@@ -1,14 +1,17 @@
 use super::context::TaskContext;
 use super::ledger::{MutationTarget, Operation};
 use super::TaskError;
+use crate::utils::discovery::with_ztf_images;
 use crate::utils::tracks::{
-    conic, expected_rms_arcsec, observed, track_flags, StoredOrbit, StoredTrack, TRACKS_COLLECTION,
+    conic, expected_rms_arcsec, observed, track_flags, StoredOrbit, StoredTrack, UpsertPlan,
+    TRACKS_COLLECTION,
 };
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
 use mongodb::options::{UpdateOneModel, WriteModel};
 use mongodb::{Client, Collection, Namespace};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use utoipa::ToSchema;
 
 pub const TASK_TYPE: &str = "backfill_track_elements";
@@ -25,6 +28,8 @@ pub struct BackfillTrackElementsParams {
     pub batch_size: usize,
     #[serde(default)]
     pub recompute_flags: bool,
+    #[serde(default)]
+    pub ztf_images: bool,
 }
 
 impl BackfillTrackElementsParams {
@@ -92,6 +97,7 @@ fn flags_update(namespace: &Namespace, track: &Document) -> Option<WriteModel> {
         &observed(&stored.member_keys(), &stored.epochs, &stored.itf),
         stored.rms_ratio,
         stored.mag_spread,
+        stored.ztf_images,
     );
     Some(WriteModel::UpdateOne(
         UpdateOneModel::builder()
@@ -188,6 +194,93 @@ async fn backfill(
     Ok(pass)
 }
 
+async fn backfill_ztf_images(
+    ctx: &TaskContext,
+    tracks: &Collection<Document>,
+) -> Result<Pass, TaskError> {
+    let db = ctx.db();
+    let ids: Vec<String> = tracks
+        .find(doc! {
+            "orbit": { "$type": "object" },
+            "designation": { "$exists": false },
+            "ztf_images": { "$exists": false },
+        })
+        .projection(doc! { "_id": 1 })
+        .await
+        .map_err(failed)?
+        .try_filter_map(|d| async move { Ok(d.get_str("_id").ok().map(str::to_string)) })
+        .try_collect()
+        .await
+        .map_err(failed)?;
+    let total = ids.len() as u64;
+    ctx.info(format!(
+        "{total} unidentified track(s) with an orbit and no ZTF image counts"
+    ));
+    let stored = db.collection::<StoredTrack>(TRACKS_COLLECTION);
+    let mut pass = Pass::default();
+    for id in ids {
+        pass.seen += 1;
+        let Some(track) = stored.find_one(doc! { "_id": &id }).await.map_err(failed)? else {
+            continue;
+        };
+        if track.epochs.len() != track.members.len() {
+            pass.unreadable += 1;
+            continue;
+        }
+        let plan = UpsertPlan::from(track.clone());
+        let Some(images) = with_ztf_images(db, plan, &HashMap::new(), &HashMap::new())
+            .await
+            .map_err(failed)?
+            .ztf_images
+        else {
+            pass.unreadable += 1;
+            continue;
+        };
+        let flags = track_flags(
+            &observed(&track.member_keys(), &track.epochs, &track.itf),
+            track.rms_ratio,
+            track.mag_spread,
+            Some(images),
+        );
+        let result = tracks
+            .update_one(
+                doc! { "_id": &id, "members": &track.members },
+                doc! { "$set": {
+                    "ztf_images": { "expected": images.expected, "seen": images.seen },
+                    "flags": flags,
+                } },
+            )
+            .await
+            .map_err(failed)?;
+        pass.written += result.modified_count;
+        if pass.seen % 100 == 0 {
+            ctx.progress(pass.seen, total, format!("{} written", pass.written))
+                .await;
+            if ctx.is_canceled() {
+                ctx.warn(format!(
+                    "canceled after {} track(s); re-running resumes from the ones \
+                     still missing them",
+                    pass.written
+                ));
+                return Err(TaskError::Canceled);
+            }
+        }
+    }
+    ctx.progress(
+        pass.seen,
+        total.max(pass.seen),
+        format!("{} written", pass.written),
+    )
+    .await;
+    if pass.unreadable > 0 {
+        ctx.warn(format!(
+            "{} track(s) had no ZTF image counts to write",
+            pass.unreadable
+        ));
+    }
+    Ok(pass)
+}
+
 pub async fn run(
     ctx: &TaskContext,
     params: BackfillTrackElementsParams,
@@ -230,8 +323,8 @@ pub async fn run(
             },
             doc! {
                 "members": 1, "member_surveys": 1, "epochs": 1, "itf": 1, "rms_ratio": 1,
-                "mag_spread": 1, "n_detections": 1, "n_nights": 1, "arc_days": 1,
-                "first_jd": 1, "last_jd": 1,
+                "mag_spread": 1, "ztf_images": 1, "n_detections": 1, "n_nights": 1,
+                "arc_days": 1, "first_jd": 1, "last_jd": 1,
             },
         ),
         flags_update,
@@ -244,7 +337,13 @@ pub async fn run(
     )
     .await?;
 
-    let written = elements.written + quality.written + flags.written;
+    let images = if params.ztf_images {
+        backfill_ztf_images(ctx, &tracks).await?
+    } else {
+        Pass::default()
+    };
+
+    let written = elements.written + quality.written + flags.written + images.written;
     if written > 0 {
         ctx.record_mutation(
             MutationTarget {
@@ -255,7 +354,9 @@ pub async fn run(
             },
             Operation::Recompute,
             doc! {
-                "fields": ["orbit.e", "orbit.q", "expected_rms_arcsec", "rms_ratio", "flags"],
+                "fields": [
+                    "orbit.e", "orbit.q", "expected_rms_arcsec", "rms_ratio", "flags", "ztf_images",
+                ],
                 "written": written as i64,
             },
         )
@@ -272,5 +373,8 @@ pub async fn run(
         "flags_tracks": flags.seen,
         "flags_written": flags.written,
         "flags_unreadable": flags.unreadable,
+        "ztf_images_tracks": images.seen,
+        "ztf_images_written": images.written,
+        "ztf_images_unreadable": images.unreadable,
     }))
 }

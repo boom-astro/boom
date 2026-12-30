@@ -6,8 +6,8 @@ use crate::{
     enrichment::{
         add_decam_match, create_decam_alert_pipeline, create_lsst_alert_pipeline,
         create_ztf_alert_pipeline, decam_alert_properties_without_sso, lsst_alert_properties,
-        ztf_alert_properties_without_sso, DecamAlertForEnrichment, EnrichmentWorkerError,
-        LsstAlertForEnrichment, ZtfAlertForEnrichment,
+        ztf_alert_properties_without_sso, ztf_fit_input, DecamAlertForEnrichment,
+        EnrichmentWorkerError, LsstAlertForEnrichment, ZtfAlertForEnrichment,
     },
     utils::{db::mongify, enums::Survey, lightcurve_fits, lightcurves::Band},
 };
@@ -124,9 +124,11 @@ fn enrich(survey: &Survey, document: Document) -> Result<Option<Document>, Simul
             match ztf_alert_properties_without_sso(&alert) {
                 Ok((properties, lightcurve)) => {
                     let mut fields = doc! { "properties": mongify(&properties) };
-                    if let Some(Some(fits)) = lightcurve_fits::fit_many(&[lightcurve]).pop() {
+                    let input = ztf_fit_input(&alert, lightcurve);
+                    if let Some(Some(fits)) = lightcurve_fits::fit_many(&[input]).pop() {
                         fields.insert("arnett_fit", mongify(&fits.arnett));
                         fields.insert("thermal_fit", mongify(&fits.thermal));
+                        fields.insert("kilonova_fit", fits.kilonova.as_ref().map(mongify));
                     }
                     Ok(Some(fields))
                 }

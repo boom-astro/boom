@@ -8,6 +8,7 @@ use crate::enrichment::{
     ztf::{ztf_detections, ztf_nondetections},
     EnrichmentWorker, EnrichmentWorkerError, ZtfMatch,
 };
+use crate::gcn::{ActiveGwLocalizations, GcnCollections, GwMatch};
 use crate::utils::db::mongify;
 use crate::utils::enums::Survey;
 use crate::utils::host::{HostGalaxyAssociation, HostSummary};
@@ -385,6 +386,10 @@ pub struct LsstAlertProperties {
     pub episode_history: Option<EpisodeHistory>,
     #[serde(default)]
     pub variability: Option<PerBandVariability>,
+    /// Significant GW events whose skymap holds the alert; see [`crate::gcn::matching`].
+    #[serde(default)]
+    #[avro(default = "[]")]
+    pub gw_matches: Vec<GwMatch>,
 }
 
 pub struct LsstEnrichmentWorker {
@@ -395,6 +400,7 @@ pub struct LsstEnrichmentWorker {
     alert_collection: mongodb::Collection<Document>,
     alert_pipeline: Vec<Document>,
     babamul: Option<Babamul>,
+    gw_localizations: ActiveGwLocalizations,
 }
 
 #[async_trait::async_trait]
@@ -447,6 +453,7 @@ impl EnrichmentWorker for LsstEnrichmentWorker {
         } else {
             None
         };
+        let gw_localizations = ActiveGwLocalizations::new(GcnCollections::new(&db));
 
         Ok(LsstEnrichmentWorker {
             input_queue,
@@ -456,6 +463,7 @@ impl EnrichmentWorker for LsstEnrichmentWorker {
             alert_collection,
             alert_pipeline: add_decam_match(create_lsst_alert_pipeline()),
             babamul,
+            gw_localizations,
         })
     }
 
@@ -496,6 +504,7 @@ impl EnrichmentWorker for LsstEnrichmentWorker {
         }
 
         let now = flare::Time::now().to_jd();
+        self.gw_localizations.refresh_if_stale().await;
 
         let mut associations = HashMap::new();
         if let Some(jd) = alerts
@@ -520,9 +529,14 @@ impl EnrichmentWorker for LsstEnrichmentWorker {
             let candid = alert.candid;
 
             // Compute numerical and boolean features from lightcurve and candidate analysis
-            let properties = self
+            let mut properties = self
                 .get_alert_properties(&alert, associations.remove(&candid))
                 .await?;
+            properties.gw_matches = self.gw_localizations.matches(
+                alert.candidate.dia_source.ra,
+                alert.candidate.dia_source.dec,
+                alert.candidate.jd,
+            );
 
             let update_alert_document = doc! {
                 "$set": {
@@ -789,6 +803,7 @@ pub fn lsst_alert_properties(
         multisurvey_detection_history: Some(multisurvey_detection_history),
         episode_history: Some(episode_history),
         variability: Some(variability),
+        gw_matches: Vec::new(),
     }
 }
 

@@ -829,6 +829,100 @@ impl super::arrow::FromRecordBatch for DesiDr1Dwarf {
 impl HasCoordinates for DesiDr1Dwarf {}
 
 // ---------------------------------------------------------------------------
+// DESI DR1 CIGALE -- parquet, converted from slices of the published FITS table
+// ---------------------------------------------------------------------------
+
+/// One CIGALE SED fit from the DESI DR1 "cigale" VAC (Siudek et al. 2024), at
+/// the spectrum's Redrock redshift. `_id` is the `TARGETID`, as in `DESI_DR1`.
+/// boompy drops failed fits, so every row has a mass.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DesiDr1Cigale {
+    #[serde(rename(serialize = "_id"))]
+    pub targetid: i64,
+    pub ra: f64,
+    pub dec: f64,
+    pub z: f64,
+    pub spectype: String,
+    /// Reduced chi-squared of the fit.
+    pub chi2: Option<f64>,
+    /// log10 stellar mass in solar masses, Chabrier IMF.
+    pub logm: f64,
+    pub logm_err: Option<f64>,
+    /// log10 SFR over the last 10 Myr, solar masses per year.
+    pub logsfr: Option<f64>,
+    pub logsfr_err: Option<f64>,
+    /// Fraction of the infrared luminosity from the AGN component.
+    pub agnfrac: Option<f64>,
+    /// Rest-frame U-V and V-J, AB.
+    pub uv: Option<f64>,
+    pub vj: Option<f64>,
+    /// Best-fit over likelihood-weighted mass and SFR; DESI calls 0.2 to 5 clean.
+    pub flag_masspdf: Option<f64>,
+    pub flag_sfrpdf: Option<f64>,
+    /// Bands with S/N >= 10 of g, r, z, and with S/N >= 3 of W1-W4.
+    pub flagoptical: Option<i64>,
+    pub flaginfrared: Option<i64>,
+}
+
+impl super::arrow::FromRecordBatch for DesiDr1Cigale {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column, string_column};
+
+        let targetid = i64_column(batch, "TARGETID")?;
+        let ra = f64_column(batch, "RA")?;
+        let dec = f64_column(batch, "DEC")?;
+        let z = f64_column(batch, "Z")?;
+        let spectype = string_column(batch, "SPECTYPE")?;
+        let chi2 = f64_column(batch, "CHI2")?;
+        let logm = f64_column(batch, "LOGM")?;
+        let logm_err = f64_column(batch, "LOGM_ERR")?;
+        let logsfr = f64_column(batch, "LOGSFR")?;
+        let logsfr_err = f64_column(batch, "LOGSFR_ERR")?;
+        let agnfrac = f64_column(batch, "AGNFRAC")?;
+        let uv = f64_column(batch, "UV")?;
+        let vj = f64_column(batch, "VJ")?;
+        let flag_masspdf = f64_column(batch, "FLAG_MASSPDF")?;
+        let flag_sfrpdf = f64_column(batch, "FLAG_SFRPDF")?;
+        let flagoptical = i64_column(batch, "FLAGOPTICAL")?;
+        let flaginfrared = i64_column(batch, "FLAGINFRARED")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(targetid), Some(ra), Some(dec), Some(z), Some(logm)) =
+                (targetid[i], ra[i], dec[i], z[i], logm[i])
+            else {
+                continue;
+            };
+            rows.push(DesiDr1Cigale {
+                targetid,
+                ra,
+                dec,
+                z,
+                spectype: spectype[i].clone().unwrap_or_default(),
+                chi2: chi2[i],
+                logm,
+                logm_err: logm_err[i],
+                logsfr: logsfr[i],
+                logsfr_err: logsfr_err[i],
+                agnfrac: agnfrac[i],
+                uv: uv[i],
+                vj: vj[i],
+                flag_masspdf: flag_masspdf[i],
+                flag_sfrpdf: flag_sfrpdf[i],
+                flagoptical: flagoptical[i],
+                flaginfrared: flaginfrared[i],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for DesiDr1Cigale {}
+
+// ---------------------------------------------------------------------------
 // CatWISE2020 -- parquet, converted from the published .tbl tables by boompy
 // ---------------------------------------------------------------------------
 
@@ -2275,7 +2369,9 @@ impl super::arrow::FromRecordBatch for EuclidSpe {
 impl HasCoordinates for EuclidSpe {}
 
 /// One Euclid DR1 galaxy photometric redshift, for rows with `phz_flags` 0
-/// that PHZ accepts as a galaxy and not as a star. Fluxes are in µJy.
+/// that PHZ accepts as a galaxy and not as a star. Fluxes are in µJy;
+/// `r_half_arcsec` is the MER morphology half-light radius and `mag_vis` the VIS
+/// flux as an AB magnitude.
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EuclidPhz {
@@ -2301,6 +2397,8 @@ pub struct EuclidPhz {
     pub flux_y_unif: Option<f64>,
     pub flux_j_unif: Option<f64>,
     pub flux_h_unif: Option<f64>,
+    pub r_half_arcsec: Option<f64>,
+    pub mag_vis: Option<f64>,
 }
 
 impl super::arrow::FromRecordBatch for EuclidPhz {
@@ -2330,6 +2428,8 @@ impl super::arrow::FromRecordBatch for EuclidPhz {
         let flux_y_unif = f64_column(batch, "flux_y_unif")?;
         let flux_j_unif = f64_column(batch, "flux_j_unif")?;
         let flux_h_unif = f64_column(batch, "flux_h_unif")?;
+        let r_half_arcsec = f64_column(batch, "r_half_arcsec")?;
+        let mag_vis = f64_column(batch, "mag_vis")?;
 
         let mut rows = Vec::with_capacity(batch.num_rows());
         for i in 0..batch.num_rows() {
@@ -2358,6 +2458,8 @@ impl super::arrow::FromRecordBatch for EuclidPhz {
                 flux_y_unif: flux_y_unif[i],
                 flux_j_unif: flux_j_unif[i],
                 flux_h_unif: flux_h_unif[i],
+                r_half_arcsec: r_half_arcsec[i],
+                mag_vis: mag_vis[i],
             });
         }
         Ok(rows)
@@ -2365,6 +2467,144 @@ impl super::arrow::FromRecordBatch for EuclidPhz {
 }
 
 impl HasCoordinates for EuclidPhz {}
+
+// ---------------------------------------------------------------------------
+// COSMOS deep fields -- parquet written by boompy
+// ---------------------------------------------------------------------------
+
+/// One clean COSMOS2020 Classic galaxy. Masses and SFRs are log10 (Msun,
+/// Msun/yr); `r_half_arcsec` is `flux_radius` in arcseconds.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Cosmos2020 {
+    #[serde(rename(serialize = "_id"))]
+    pub id: i64,
+    pub ra: f64,
+    pub dec: f64,
+    pub lp_zpdf: Option<f64>,
+    pub lp_zpdf_l68: Option<f64>,
+    pub lp_zpdf_u68: Option<f64>,
+    pub lp_mass_med: Option<f64>,
+    pub lp_sfr_med: Option<f64>,
+    pub hsc_i_mag_auto: Option<f64>,
+    pub uvista_ks_mag_auto: Option<f64>,
+    pub r_half_arcsec: Option<f64>,
+}
+
+impl super::arrow::FromRecordBatch for Cosmos2020 {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column};
+
+        let id = i64_column(batch, "id")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let lp_zpdf = f64_column(batch, "lp_zpdf")?;
+        let lp_zpdf_l68 = f64_column(batch, "lp_zpdf_l68")?;
+        let lp_zpdf_u68 = f64_column(batch, "lp_zpdf_u68")?;
+        let lp_mass_med = f64_column(batch, "lp_mass_med")?;
+        let lp_sfr_med = f64_column(batch, "lp_sfr_med")?;
+        let hsc_i_mag_auto = f64_column(batch, "hsc_i_mag_auto")?;
+        let uvista_ks_mag_auto = f64_column(batch, "uvista_ks_mag_auto")?;
+        let r_half_arcsec = f64_column(batch, "r_half_arcsec")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(id), Some(ra), Some(dec)) = (id[i], ra[i], dec[i]) else {
+                continue;
+            };
+            rows.push(Cosmos2020 {
+                id,
+                ra,
+                dec,
+                lp_zpdf: lp_zpdf[i],
+                lp_zpdf_l68: lp_zpdf_l68[i],
+                lp_zpdf_u68: lp_zpdf_u68[i],
+                lp_mass_med: lp_mass_med[i],
+                lp_sfr_med: lp_sfr_med[i],
+                hsc_i_mag_auto: hsc_i_mag_auto[i],
+                uvista_ks_mag_auto: uvista_ks_mag_auto[i],
+                r_half_arcsec: r_half_arcsec[i],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for Cosmos2020 {}
+
+/// One clean COSMOS-Web DR1 galaxy. Masses and SFRs are log10; magnitudes are
+/// Sersic-model AB; `r_half_arcsec` is the Sersic half-light radius circularised
+/// by `sqrt(axratio_sersic)`.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CosmosWeb {
+    #[serde(rename(serialize = "_id"))]
+    pub id: i64,
+    pub ra: f64,
+    pub dec: f64,
+    pub zfinal: Option<f64>,
+    pub zpdf_med: Option<f64>,
+    pub zpdf_l68: Option<f64>,
+    pub zpdf_u68: Option<f64>,
+    pub mass_med: Option<f64>,
+    pub sfr_med: Option<f64>,
+    pub mag_model_f277w: Option<f64>,
+    pub mag_model_f444w: Option<f64>,
+    pub radius_sersic_arcsec: Option<f64>,
+    pub axratio_sersic: Option<f64>,
+    pub r_half_arcsec: Option<f64>,
+}
+
+impl super::arrow::FromRecordBatch for CosmosWeb {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{f64_column, i64_column};
+
+        let id = i64_column(batch, "id")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let zfinal = f64_column(batch, "zfinal")?;
+        let zpdf_med = f64_column(batch, "zpdf_med")?;
+        let zpdf_l68 = f64_column(batch, "zpdf_l68")?;
+        let zpdf_u68 = f64_column(batch, "zpdf_u68")?;
+        let mass_med = f64_column(batch, "mass_med")?;
+        let sfr_med = f64_column(batch, "sfr_med")?;
+        let mag_model_f277w = f64_column(batch, "mag_model_f277w")?;
+        let mag_model_f444w = f64_column(batch, "mag_model_f444w")?;
+        let radius_sersic_arcsec = f64_column(batch, "radius_sersic_arcsec")?;
+        let axratio_sersic = f64_column(batch, "axratio_sersic")?;
+        let r_half_arcsec = f64_column(batch, "r_half_arcsec")?;
+
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(id), Some(ra), Some(dec)) = (id[i], ra[i], dec[i]) else {
+                continue;
+            };
+            rows.push(CosmosWeb {
+                id,
+                ra,
+                dec,
+                zfinal: zfinal[i],
+                zpdf_med: zpdf_med[i],
+                zpdf_l68: zpdf_l68[i],
+                zpdf_u68: zpdf_u68[i],
+                mass_med: mass_med[i],
+                sfr_med: sfr_med[i],
+                mag_model_f277w: mag_model_f277w[i],
+                mag_model_f444w: mag_model_f444w[i],
+                radius_sersic_arcsec: radius_sersic_arcsec[i],
+                axratio_sersic: axratio_sersic[i],
+                r_half_arcsec: r_half_arcsec[i],
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for CosmosWeb {}
 
 // ---------------------------------------------------------------------------
 // ZTF SCoPe -- parquet from Zenodo record 20057104 archives
@@ -3373,8 +3613,51 @@ mod tests {
                         "flux_y_unif",
                         "flux_j_unif",
                         "flux_h_unif",
+                        "r_half_arcsec",
+                        "mag_vis",
                     ],
                     &["survey"],
+                )),
+            ),
+            (
+                "COSMOS2020_Classic",
+                first::<Cosmos2020>(one_row(
+                    &["id"],
+                    &[
+                        "ra",
+                        "dec",
+                        "lp_zpdf",
+                        "lp_zpdf_l68",
+                        "lp_zpdf_u68",
+                        "lp_mass_med",
+                        "lp_sfr_med",
+                        "hsc_i_mag_auto",
+                        "uvista_ks_mag_auto",
+                        "r_half_arcsec",
+                    ],
+                    &[],
+                )),
+            ),
+            (
+                "COSMOS_Web_DR1",
+                first::<CosmosWeb>(one_row(
+                    &["id"],
+                    &[
+                        "ra",
+                        "dec",
+                        "zfinal",
+                        "zpdf_med",
+                        "zpdf_l68",
+                        "zpdf_u68",
+                        "mass_med",
+                        "sfr_med",
+                        "mag_model_f277w",
+                        "mag_model_f444w",
+                        "radius_sersic_arcsec",
+                        "axratio_sersic",
+                        "r_half_arcsec",
+                    ],
+                    &[],
                 )),
             ),
         ];
@@ -3439,6 +3722,66 @@ mod tests {
             "these record types do not serialize an _id, so a resumed ingest \
              would duplicate every row: {missing:?}"
         );
+    }
+
+    #[test]
+    fn desi_cigale_reads_the_column_types_the_fits_conversion_writes() {
+        use ::arrow::array::{ArrayRef, Float64Array, Int64Array, RecordBatch, StringArray};
+        use ::arrow::datatypes::{DataType, Field, Schema};
+        use std::sync::Arc;
+
+        use crate::catalogs::arrow::FromRecordBatch;
+
+        let mut fields = vec![
+            Field::new("TARGETID", DataType::Int64, false),
+            Field::new("SPECTYPE", DataType::Utf8, false),
+            Field::new("FLAGOPTICAL", DataType::Int64, false),
+            Field::new("FLAGINFRARED", DataType::Int64, false),
+        ];
+        let mut columns: Vec<ArrayRef> = vec![
+            Arc::new(Int64Array::from(vec![39627357526427438, 39627397439430768])),
+            Arc::new(StringArray::from(vec!["GALAXY ", "QSO"])),
+            Arc::new(Int64Array::from(vec![3, 3])),
+            Arc::new(Int64Array::from(vec![4, 2])),
+        ];
+        let doubles = [
+            ("RA", 51.21),
+            ("DEC", -18.07),
+            ("Z", 0.7565),
+            ("CHI2", 2.26),
+            ("LOGM", 10.79),
+            ("LOGM_ERR", 0.28),
+            ("LOGSFR", 1.82),
+            ("LOGSFR_ERR", 2.09),
+            ("AGNFRAC", 0.18),
+            ("UV", 0.36),
+            ("VJ", 1.11),
+            ("FLAG_MASSPDF", 1.08),
+            ("FLAG_SFRPDF", 2.63),
+        ];
+        for (name, value) in doubles {
+            fields.push(Field::new(name, DataType::Float64, true));
+            // FITS has no null, so a value the fit did not produce arrives as NaN.
+            let second = if name == "LOGM" || name == "AGNFRAC" {
+                f64::NAN
+            } else {
+                value
+            };
+            columns.push(Arc::new(Float64Array::from(vec![value, second])));
+        }
+        let batch =
+            RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).expect("valid batch");
+
+        let rows = DesiDr1Cigale::from_batch(&batch).expect("every column is present");
+        assert_eq!(rows.len(), 1, "a row without a mass is not stored");
+        let doc = mongodb::bson::to_document(&rows[0]).expect("serializes");
+        assert_eq!(doc.get_i64("_id").unwrap(), 39627357526427438);
+        assert_eq!(doc.get_str("spectype").unwrap(), "GALAXY");
+        assert_eq!(doc.get_f64("logm").unwrap(), 10.79);
+        assert_eq!(doc.get_f64("logsfr").unwrap(), 1.82);
+        assert_eq!(doc.get_f64("flag_masspdf").unwrap(), 1.08);
+        assert_eq!(doc.get_i64("flaginfrared").unwrap(), 4);
+        assert!(!doc.contains_key("targetid") && !doc.contains_key("LOGM"));
     }
 
     #[test]

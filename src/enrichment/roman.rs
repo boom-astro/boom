@@ -1,8 +1,12 @@
 use crate::alert::{RomanCandidate, RomanSsMatch};
 use crate::conf::AppConfig;
-use crate::enrichment::{fetch_alerts, EnrichmentWorker, EnrichmentWorkerError};
+use crate::enrichment::babamul::{Babamul, BabamulRomanAlert};
+use crate::enrichment::{
+    fetch_alerts, EnrichmentWorker, EnrichmentWorkerError, LsstMatch, ZtfMatch,
+};
 use crate::utils::db::mongify;
 use crate::utils::enums::Survey;
+use crate::utils::host::HostGalaxyAssociation;
 use crate::utils::lightcurves::{
     analyze_photometry, prepare_photometry, Band, PerBandProperties, PhotometryMag,
 };
@@ -11,7 +15,7 @@ use apache_avro_derive::AvroSchema;
 use apache_avro_macros::serdavro;
 use mongodb::bson::{doc, Document};
 use mongodb::options::{UpdateOneModel, WriteModel};
-use tracing::{instrument, warn};
+use tracing::{error, instrument, warn};
 
 #[serdavro]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -70,6 +74,22 @@ pub fn create_roman_alert_pipeline() -> Vec<Document> {
             }
         },
         doc! {
+            "$lookup": {
+                "from": "ZTF_alerts_aux",
+                "localField": "aux.aliases.ZTF.0",
+                "foreignField": "_id",
+                "as": "ztf_aux"
+            }
+        },
+        doc! {
+            "$lookup": {
+                "from": "LSST_alerts_aux",
+                "localField": "aux.aliases.LSST.0",
+                "foreignField": "_id",
+                "as": "lsst_aux"
+            }
+        },
+        doc! {
             "$project": {
                 "objectId": 1,
                 "candidate": 1,
@@ -77,9 +97,51 @@ pub fn create_roman_alert_pipeline() -> Vec<Document> {
                 "prv_candidates": "$aux.prv_candidates",
                 "fp_hists": "$aux.fp_hists",
                 "cross_matches": "$aux.cross_matches",
+                "host_galaxy": "$aux.host_galaxy",
+                "survey_matches": {
+                    "ztf": {
+                        "$cond": {
+                            "if": { "$gt": [ { "$size": "$ztf_aux" }, 0 ] },
+                            "then": {
+                                "objectId": { "$arrayElemAt": [ "$ztf_aux._id", 0 ] },
+                                "prv_candidates": { "$arrayElemAt": [ "$ztf_aux.prv_candidates", 0 ] },
+                                "prv_nondetections": { "$arrayElemAt": [ "$ztf_aux.prv_nondetections", 0 ] },
+                                "fp_hists": { "$arrayElemAt": [ "$ztf_aux.fp_hists", 0 ] },
+                                "ra": { "$add": [
+                                    { "$arrayElemAt": [{ "$arrayElemAt": [ "$ztf_aux.coordinates.radec_geojson.coordinates", 0 ] }, 0]},
+                                    180
+                                ]},
+                                "dec": { "$arrayElemAt": [{ "$arrayElemAt": [ "$ztf_aux.coordinates.radec_geojson.coordinates", 0 ] }, 1]},
+                            },
+                            "else": null
+                        }
+                    },
+                    "lsst": {
+                        "$cond": {
+                            "if": { "$gt": [ { "$size": "$lsst_aux" }, 0 ] },
+                            "then": {
+                                "objectId": { "$arrayElemAt": [ "$lsst_aux._id", 0 ] },
+                                "prv_candidates": { "$arrayElemAt": [ "$lsst_aux.prv_candidates", 0 ] },
+                                "fp_hists": { "$arrayElemAt": [ "$lsst_aux.fp_hists", 0 ] },
+                                "ra": { "$add": [
+                                    { "$arrayElemAt": [{ "$arrayElemAt": [ "$lsst_aux.coordinates.radec_geojson.coordinates", 0 ] }, 0]},
+                                    180
+                                ]},
+                                "dec": { "$arrayElemAt": [{ "$arrayElemAt": [ "$lsst_aux.coordinates.radec_geojson.coordinates", 0 ] }, 1]},
+                            },
+                            "else": null
+                        }
+                    }
+                }
             }
         },
     ]
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct RomanSurveyMatches {
+    pub ztf: Option<ZtfMatch>,
+    pub lsst: Option<LsstMatch>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -96,6 +158,10 @@ pub struct RomanAlertForEnrichment {
     #[serde(default)]
     pub fp_hists: Vec<RomanPhotometry>,
     pub cross_matches: Option<std::collections::HashMap<String, Vec<serde_json::Value>>>,
+    #[serde(default)]
+    pub host_galaxy: Option<HostGalaxyAssociation>,
+    #[serde(default)]
+    pub survey_matches: Option<RomanSurveyMatches>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize, AvroSchema, utoipa::ToSchema)]
@@ -127,6 +193,7 @@ pub struct RomanEnrichmentWorker {
     client: mongodb::Client,
     alert_collection: mongodb::Collection<Document>,
     alert_pipeline: Vec<Document>,
+    babamul: Option<Babamul>,
 }
 
 #[async_trait::async_trait]
@@ -151,6 +218,7 @@ impl EnrichmentWorker for RomanEnrichmentWorker {
             client,
             alert_collection,
             alert_pipeline: create_roman_alert_pipeline(),
+            babamul: config.babamul.enabled.then(|| Babamul::new(&config)),
         })
     }
 
@@ -158,7 +226,9 @@ impl EnrichmentWorker for RomanEnrichmentWorker {
         Survey::Roman
     }
 
-    fn disable_babamul(&mut self) {}
+    fn disable_babamul(&mut self) {
+        self.babamul = None;
+    }
 
     fn input_queue_name(&self) -> String {
         self.input_queue.clone()
@@ -202,6 +272,7 @@ impl EnrichmentWorker for RomanEnrichmentWorker {
 
         let mut updates = Vec::new();
         let mut processed_alerts = Vec::new();
+        let mut babamul_alerts = Vec::new();
         for alert in alerts {
             let candid = alert.candid;
 
@@ -226,9 +297,21 @@ impl EnrichmentWorker for RomanEnrichmentWorker {
 
             updates.push(update);
             processed_alerts.push(format!("{}", candid));
+
+            if self.babamul.is_some() {
+                babamul_alerts.push(BabamulRomanAlert::from_alert_and_properties(
+                    alert, properties,
+                ));
+            }
         }
 
         let _ = self.client.bulk_write(updates).await?.modified_count;
+
+        if let Some(babamul) = self.babamul.as_ref() {
+            if let Err(e) = babamul.process_roman_alerts(babamul_alerts).await {
+                error!("Failed to process enriched alerts in Babamul: {}", e);
+            }
+        }
 
         Ok(processed_alerts)
     }

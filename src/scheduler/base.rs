@@ -278,15 +278,12 @@ impl ThreadPool {
                 {
                     state.history.pop_front();
                 }
-            }
-
-            if alive {
-                // A worker that has run cleanly long enough for its restart
-                // history to clear earns a fresh budget.
-                let state = &mut self.restart_states[i];
                 if state.history.is_empty() {
                     state.given_up = false;
                 }
+            }
+
+            if alive {
                 continue;
             }
 
@@ -300,7 +297,7 @@ impl ThreadPool {
                     slot = i,
                     restarts = MAX_RESTARTS_PER_WINDOW,
                     window_secs = RESTART_WINDOW.as_secs(),
-                    "worker exhausted its restart budget; leaving slot dead so the pool stays degraded and alerts"
+                    "worker exhausted its restart budget; leaving slot dead until the window has passed"
                 );
                 continue;
             }

@@ -958,6 +958,9 @@ async fn run_catalog_driven(
             &label,
         )
         .await?;
+        if ctx.is_canceled() {
+            return Ok(());
+        }
         set_reprocess_state(&db, &state_id, doc! { "status": STATUS_COMMITTING }).await?;
     }
 

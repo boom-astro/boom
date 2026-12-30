@@ -2,7 +2,7 @@ import { type ReactNode } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { AvroSchema } from "@/lib/api";
-import { SURVEYS, ZTF, type Survey } from "@/lib/constants";
+import { LSST, SURVEYS, ZTF, type Survey } from "@/lib/constants";
 import { SchemaViewer } from "@/components/SchemaViewer";
 
 const getFieldDescriptions = (survey: Survey): Record<string, ReactNode> => ({
@@ -34,7 +34,7 @@ const getFieldDescriptions = (survey: Survey): Record<string, ReactNode> => ({
         <br/>- <code className="text-chart-2">True</code> if <code>sgscore1</code> = 0.5, <code>distpsnr1</code> &lt; 0.5 arcsec and any of <code>sgmag1</code>/<code>srmag1</code>/<code>simag1</code> &lt; 17.0.
       </>
     ),
-  } : {
+  } : survey === LSST ? {
     rock: (
       <>
         <code className="text-chart-2">True</code> if the alert has an <code>ss_object_id</code> (Solar System object identifier).
@@ -56,6 +56,12 @@ const getFieldDescriptions = (survey: Survey): Record<string, ReactNode> => ({
         <br/>- <code className="text-destructive">None</code> if outside the LSST footprint.
       </>
     ),
+  } : {
+    rock: (
+      <>
+        <code className="text-chart-2">True</code> if the alert matches a known Solar System object, or RAPID flags it as a moving-object candidate.
+      </>
+    ),
   },
   best_host: "Most probable host galaxy.",
   dist_mpc: "Host distance in Mpc.",
@@ -64,6 +70,8 @@ const getFieldDescriptions = (survey: Survey): Record<string, ReactNode> => ({
   multisurvey_photstats: "Same statistics recomputed from the combined light curve when a cross-survey match exists.",
   multisurvey_detection_history: "First detection in any linked survey and the latest non-detection before it.",
   variability: "Per-band variability statistics on the forced photometry flux, as defined in SCOPE. Null below 3 points.",
+  gw_matches: "Significant LVK events of the last 31 days whose latest skymap holds the alert in its 95% credible region.",
+  credible_level: "Smallest credible region of the skymap that contains the alert: 0.9 or less means inside the 90% region.",
   n: "Forced photometry points used.",
   chi2red: "Reduced chi-squared against a constant flux, about 1 when constant.",
   inv_vonneumannratio: "Inverse time-weighted von Neumann ratio: high for a smooth trend, about 0.5 for random scatter.",
@@ -96,7 +104,7 @@ export default function KafkaSchemas({ schemas }: { schemas: Record<string, Avro
 
   return (
     <Tabs defaultValue="lsst">
-      <TabsList className="grid w-full grid-cols-3">
+      <TabsList className="grid w-full grid-cols-4">
         {SURVEYS.filter((s) => schemas[s]).map((s) => (
           <TabsTrigger key={s} value={s}>{s.toUpperCase()}</TabsTrigger>
         ))}

@@ -55,7 +55,7 @@ export function unwrapData<T>(body: unknown, fallback: T): T {
   return body === null || body === undefined ? fallback : (body as T);
 }
 
-async function ensureOk(res: Response, action: string): Promise<void> {
+export async function ensureOk(res: Response, action: string): Promise<void> {
   if (res.ok) return;
   const text = await res.text().catch(() => "");
   let body: unknown = null;

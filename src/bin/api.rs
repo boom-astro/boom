@@ -1,6 +1,6 @@
 #![recursion_limit = "512"] // for large bson docs and CutoutStorage's s3 client
 use actix_web::middleware::from_fn;
-use actix_web::{middleware::Logger, web, App, HttpServer};
+use actix_web::{middleware::Logger, web, App, HttpMessage, HttpServer};
 use boom::api::analytics::AnalyticsClient;
 use boom::api::auth::{auth_middleware, babamul_auth_middleware, get_auth};
 use boom::api::db::build_db_api;
@@ -8,6 +8,8 @@ use boom::api::docs::{ApiDoc, BabamulApiDoc};
 use boom::api::email::EmailService;
 use boom::api::observability::request_metrics_middleware;
 use boom::api::routes;
+use boom::api::routes::babamul::BabamulUser;
+use boom::api::routes::users::User;
 use boom::conf::{load_dotenv, AppConfig};
 use boom::milvus::MilvusClient;
 use boom::utils::cutouts::CutoutStorage;
@@ -286,7 +288,23 @@ async fn main() -> std::io::Result<()> {
                             }
                         }),
                 )
-                .wrap(Logger::default()),
+                .wrap(
+                    Logger::new(
+                        r#"%a "%r" %s %b "%{Referer}i" "%{User-Agent}i" %T user=%{user}xo"#,
+                    )
+                    .custom_response_replace("user", |res| {
+                        let extensions = res.request().extensions();
+                        extensions
+                            .get::<User>()
+                            .map(|user| user.username.clone())
+                            .or_else(|| {
+                                extensions
+                                    .get::<BabamulUser>()
+                                    .map(|user| format!("babamul:{}", user.username))
+                            })
+                            .unwrap_or_else(|| "-".to_string())
+                    }),
+                ),
         )
     })
     .bind(("0.0.0.0", port))?

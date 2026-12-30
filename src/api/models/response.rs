@@ -38,8 +38,10 @@ pub fn not_found(message: &str) -> HttpResponse {
     HttpResponse::NotFound().json(ApiResponseBody::error(message))
 }
 
+/// Logs `message`; the client only gets a generic error.
 pub fn internal_error(message: &str) -> HttpResponse {
-    HttpResponse::InternalServerError().json(ApiResponseBody::error(message))
+    tracing::error!("{}", message);
+    HttpResponse::InternalServerError().json(ApiResponseBody::error("Internal server error"))
 }
 
 pub fn bad_request(message: &str) -> HttpResponse {

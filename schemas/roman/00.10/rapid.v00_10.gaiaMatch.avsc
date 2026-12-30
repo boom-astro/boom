@@ -1,0 +1,205 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "gaiaMatch",
+    "doc": "Gaia DR3 source near the triggering source, at its epoch",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "sourceId",
+            "type": "long",
+            "doc": "Gaia DR3 source_id (stable within DR3; changes between releases)"
+        },
+        {
+            "name": "ra",
+            "type": "double",
+            "doc": "Right ascension of the source at the triggering source's epoch; ICRS [deg]"
+        },
+        {
+            "name": "dec",
+            "type": "double",
+            "doc": "Declination of the source at the triggering source's epoch; ICRS [deg]"
+        },
+        {
+            "name": "sep",
+            "type": "float",
+            "doc": "Angular separation from the triggering source position, at its epoch [arcsec]"
+        },
+        {
+            "name": "pa",
+            "type": "float",
+            "doc": "Position angle from the triggering source to the Gaia source, East of North [deg]"
+        },
+        {
+            "name": "pmRa",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Proper motion in right ascension, pmra*cos(dec) [mas/yr]"
+        },
+        {
+            "name": "pmDec",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Proper motion in declination [mas/yr]"
+        },
+        {
+            "name": "parallax",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Parallax [mas]"
+        },
+        {
+            "name": "parallaxErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in parallax [mas]"
+        },
+        {
+            "name": "ruwe",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Renormalized unit weight error of the astrometric fit"
+        },
+        {
+            "name": "magG",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Mean G magnitude, Vega [mag]"
+        },
+        {
+            "name": "magBP",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Mean integrated BP magnitude, Vega [mag]"
+        },
+        {
+            "name": "magRP",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Mean integrated RP magnitude, Vega [mag]"
+        },
+        {
+            "name": "bpRp",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "BP - RP colour [mag]"
+        },
+        {
+            "name": "fluxOverErrG",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Mean G flux divided by its error"
+        },
+        {
+            "name": "photVariableFlag",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
+            "doc": "Gaia phot_variable_flag is VARIABLE (false=any other value: not analyzed, or not variable)"
+        },
+        {
+            "name": "nonSingleStar",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
+            "doc": "Gaia non_single_star binary flags (1=astrometric, 2=spectroscopic, 4=eclipsing)"
+        },
+        {
+            "name": "inQsoCandidates",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
+            "doc": "Source is in Gaia's quasar-candidates table"
+        },
+        {
+            "name": "inGalaxyCandidates",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
+            "doc": "Source is in Gaia's galaxy-candidates table"
+        },
+        {
+            "name": "probStar",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "DSC combined-model probability that the source is a star"
+        },
+        {
+            "name": "probGalaxy",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "DSC combined-model probability that the source is a galaxy"
+        },
+        {
+            "name": "probQuasar",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "DSC combined-model probability that the source is a quasar"
+        },
+        {
+            "name": "duplicatedSource",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
+            "doc": "Gaia removed another source within ~2 arcsec during processing"
+        },
+        {
+            "name": "ipdFracMultiPeak",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
+            "doc": "Percentage of Gaia image windows with more than one peak"
+        }
+    ]
+}

@@ -16,7 +16,7 @@ use crate::utils::orbit_fit::{
 };
 use crate::utils::outburst::{hg12, DEFAULT_G12};
 use crate::utils::sso_geometry::{
-    dot, earth_position_utc, norm, OrbitalElements, Site, PARABOLIC_TOLERANCE, ZTF,
+    dot, earth_position_utc, norm, viewpoint, OrbitalElements, Site, PARABOLIC_TOLERANCE, ZTF,
 };
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -309,10 +309,10 @@ fn cross(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// Earth's heliocentric velocity, au/day, by central difference.
-fn earth_velocity(jd: f64) -> [f64; 3] {
-    let a = earth_position_utc(jd - EARTH_DERIV_STEP);
-    let b = earth_position_utc(jd + EARTH_DERIV_STEP);
+/// Heliocentric velocity of a [`viewpoint`], au/day, by central difference.
+fn viewpoint_velocity(jd: f64, site: Option<&Site>) -> [f64; 3] {
+    let a = viewpoint(jd - EARTH_DERIV_STEP, site);
+    let b = viewpoint(jd + EARTH_DERIV_STEP, site);
     let d = 2.0 * EARTH_DERIV_STEP;
     [(b[0] - a[0]) / d, (b[1] - a[1]) / d, (b[2] - a[2]) / d]
 }
@@ -320,8 +320,8 @@ fn earth_velocity(jd: f64) -> [f64; 3] {
 struct Sight {
     rho: [f64; 3],
     rho_dot: [f64; 3],
-    earth: [f64; 3],
-    earth_vel: [f64; 3],
+    observer: [f64; 3],
+    observer_vel: [f64; 3],
 }
 
 impl Sight {
@@ -329,8 +329,8 @@ impl Sight {
         Sight {
             rho: unit_vector(t.ra_ref, t.dec_ref),
             rho_dot: unit_vector_rate(t),
-            earth: earth_position_utc(t.jd_ref),
-            earth_vel: earth_velocity(t.jd_ref),
+            observer: viewpoint(t.jd_ref, t.site.as_ref()),
+            observer_vel: viewpoint_velocity(t.jd_ref, t.site.as_ref()),
         }
     }
 
@@ -341,7 +341,8 @@ impl Sight {
     /// a sphere of radius `r_au`; the range rate then follows from requiring the
     /// heliocentric radial velocity.
     fn state(&self, r_au: f64, rdot_au_per_day: f64) -> Option<State> {
-        let (rho, rho_dot, e_pos, e_vel) = (&self.rho, &self.rho_dot, &self.earth, &self.earth_vel);
+        let (rho, rho_dot, e_pos, e_vel) =
+            (&self.rho, &self.rho_dot, &self.observer, &self.observer_vel);
         // |E + d rho| = r, taking the root in front of the observer.
         let b = dot(e_pos, rho);
         let c = dot(e_pos, e_pos) - r_au * r_au;
@@ -662,7 +663,7 @@ pub fn propagate_position(state: &State, epoch_jd: f64, jd: f64) -> Option<[f64;
 const MAX_NIGHT_MAG_SPREAD: f64 = 3.0;
 
 /// MPC offsets taking a band to V, so nights observed in different bands compare.
-fn v_offset(band: Option<char>) -> f64 {
+pub fn v_offset(band: Option<char>) -> f64 {
     match band {
         Some('g') => -0.35,
         Some('r') => 0.14,
@@ -678,6 +679,19 @@ fn v_offset(band: Option<char>) -> f64 {
     }
 }
 
+pub fn magnitude_term(state: &State, epoch_jd: f64, jd: f64) -> Option<f64> {
+    let p = propagate_position(state, epoch_jd, jd)?;
+    let e = earth_position_utc(jd);
+    let to_object = [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
+    let (r, delta) = (norm(&p), norm(&to_object));
+    let phase_deg = (dot(&p, &to_object) / (r * delta))
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees()
+        .min(150.0);
+    Some(5.0 * (r * delta).log10() + hg12(phase_deg, DEFAULT_G12))
+}
+
 pub fn night_magnitude_spread(
     state: &State,
     epoch_jd: f64,
@@ -685,20 +699,13 @@ pub fn night_magnitude_spread(
 ) -> Option<f64> {
     let mut by_night: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
     for d in detections {
-        let (Some(mag), Some(p)) = (d.mag, propagate_position(state, epoch_jd, d.jd)) else {
+        let (Some(mag), Some(term)) = (d.mag, magnitude_term(state, epoch_jd, d.jd)) else {
             continue;
         };
-        let e = earth_position_utc(d.jd);
-        let to_object = [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
-        let (r, delta) = (norm(&p), norm(&to_object));
-        let phase_deg = (dot(&p, &to_object) / (r * delta))
-            .clamp(-1.0, 1.0)
-            .acos()
-            .to_degrees()
-            .min(150.0);
-        by_night.entry(d.night()).or_default().push(
-            mag + v_offset(d.band) - 5.0 * (r * delta).log10() - hg12(phase_deg, DEFAULT_G12),
-        );
+        by_night
+            .entry(d.night())
+            .or_default()
+            .push(mag + v_offset(d.band) - term);
     }
     let medians: Vec<f64> = by_night
         .into_values()
@@ -733,16 +740,21 @@ fn photometry_agrees(
         .is_none_or(|spread| spread <= MAX_NIGHT_MAG_SPREAD)
 }
 
-/// Where `state` appears on the sky at each of `jds`, degrees.
+/// Where `state` appears on the sky from `site` at each of `jds`, degrees.
 ///
 /// `None` if the orbit cannot be propagated to one of them, since a test orbit
 /// with a gap in its track cannot anchor a co-moving frame.
-pub fn sky_track(state: &State, epoch_jd: f64, jds: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+pub fn sky_track(
+    state: &State,
+    epoch_jd: f64,
+    jds: &[f64],
+    site: Option<&Site>,
+) -> Option<(Vec<f64>, Vec<f64>)> {
     let mut ras = Vec::with_capacity(jds.len());
     let mut decs = Vec::with_capacity(jds.len());
     for &jd in jds {
         let p = propagate_position(state, epoch_jd, jd)?;
-        let e = earth_position_utc(jd);
+        let e = viewpoint(jd, site);
         let (ra, dec) = radec_from_ecliptic(&[p[0] - e[0], p[1] - e[1], p[2] - e[2]]);
         ras.push(ra);
         decs.push(dec);
@@ -837,7 +849,7 @@ pub fn unbound_test_orbits(
     let east = [east[0] / n, east[1] / n, east[2] / n];
     let north = cross(&look, &east);
     let earth = earth_position_utc(epoch_jd);
-    let earth_vel = earth_velocity(epoch_jd);
+    let earth_vel = viewpoint_velocity(epoch_jd, None);
     let along = dot(&earth, &look);
     let range = |r_au: f64| -along + (along * along - dot(&earth, &earth) + r_au * r_au).sqrt();
     let (near, far) = (range(UNBOUND_TRIAL_AU.0), range(UNBOUND_TRIAL_AU.1));
@@ -1798,7 +1810,7 @@ pub fn deduplicate(tracks: Vec<Track>) -> Vec<Track> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::sso_geometry::{heliocentric_position, TT_MINUS_UTC_DAYS};
+    use crate::utils::sso_geometry::{heliocentric_position, ROMAN, TT_MINUS_UTC_DAYS};
 
     /// Angular separation, degrees.
     fn angular_gap(ra1: f64, dec1: f64, ra2: f64, dec2: f64) -> f64 {
@@ -1966,7 +1978,7 @@ mod tests {
     fn test_sky_track_follows_the_orbit() {
         let jds: Vec<f64> = (0..5).map(|k| 2460000.5 + k as f64).collect();
         let (state, _) = test_orbits(100.0, 20.0, 2460000.5, &[2.5]).remove(0);
-        let (ras, decs) = sky_track(&state, 2460000.5, &jds).expect("a track");
+        let (ras, decs) = sky_track(&state, 2460000.5, &jds, None).expect("a track");
         assert_eq!(ras.len(), jds.len());
         // A main-belt body moves under a degree a day near opposition.
         for k in 1..ras.len() {
@@ -2061,10 +2073,14 @@ mod tests {
 
     /// The tracklet an object would produce at `jd`, from its true ephemeris.
     fn tracklet_for(elements: &OrbitalElements, jd: f64) -> Tracklet {
+        tracklet_from(elements, jd, None)
+    }
+
+    fn tracklet_from(elements: &OrbitalElements, jd: f64, site: Option<Site>) -> Tracklet {
         let step = 0.02;
         let at = |t: f64| {
             let helio = heliocentric_position(elements, t + TT_MINUS_UTC_DAYS);
-            let earth = earth_position_utc(t);
+            let earth = viewpoint(t, site.as_ref());
             let topo = [
                 helio[0] - earth[0],
                 helio[1] - earth[1],
@@ -2084,7 +2100,7 @@ mod tests {
         let (ra, dec) = at(jd);
         let (ra_a, dec_a) = at(jd - step / 2.0);
         let (ra_b, dec_b) = at(jd + step / 2.0);
-        Tracklet::from_motion(
+        let mut tracklet = Tracklet::from_motion(
             vec![jd as i64],
             jd,
             ra,
@@ -2092,7 +2108,9 @@ mod tests {
             ((ra_b - ra_a + 540.0).rem_euclid(360.0) - 180.0) / step * dec.to_radians().cos(),
             (dec_b - dec_a) / step,
             0.0,
-        )
+        );
+        tracklet.site = site;
+        tracklet
     }
 
     /// Every trial orbit THOR searches with can be propagated.
@@ -2118,7 +2136,7 @@ mod tests {
                         + (here[2] - state.pos[2]).powi(2))
                     .sqrt();
                     assert!(off < 1e-9, "{r_au} au toward {ra},{dec} moves {off} au");
-                    let (ras, decs) = sky_track(&state, jd, &[jd - 3.0, jd, jd + 3.0])
+                    let (ras, decs) = sky_track(&state, jd, &[jd - 3.0, jd, jd + 3.0], None)
                         .unwrap_or_else(|| panic!("{r_au} au toward {ra},{dec} has no track"));
                     assert!(ras.iter().chain(&decs).all(|c| c.is_finite()));
                 }
@@ -2895,16 +2913,23 @@ mod tests {
     /// Tracklets a week either side of the reference epoch propagate back to the hypothesis state.
     #[test]
     fn test_a_hypothesis_holds_at_the_reference_epoch() {
-        for (el, mid) in [
+        for (el, mid, site) in [
             (
                 OrbitalElements::elliptical(2460012.0, 2.5, 0.1, 5.0, 40.0, 60.0, 30.0),
                 2460012.0,
+                None,
             ),
             (
                 OrbitalElements::elliptical(2460012.0, 1.3, 0.4, 8.0, 40.0, 60.0, 45.0),
                 2460012.0,
+                None,
             ),
-            (borisov(), 2458753.5),
+            (
+                OrbitalElements::elliptical(2461320.0, 2.5, 0.1, 5.0, 40.0, 60.0, 30.0),
+                2461320.0,
+                Some(ROMAN),
+            ),
+            (borisov(), 2458753.5, None),
         ] {
             let at = |jd: f64| heliocentric_position(&el, jd + TT_MINUS_UTC_DAYS);
             let (pos, a, b) = (at(mid), at(mid - 0.01), at(mid + 0.01));
@@ -2918,7 +2943,7 @@ mod tests {
                 rdot_au_per_day: dot(&pos, &vel) / norm(&pos),
             };
             for dt in [-7.0, -3.0, 3.0, 7.0] {
-                let sight = Sight::of(&tracklet_for(&el, mid + dt));
+                let sight = Sight::of(&tracklet_from(&el, mid + dt, site));
                 let back = sight
                     .state_under(&h, dt)
                     .and_then(|s| propagate(&s, mid + dt, mid))
@@ -3050,6 +3075,39 @@ mod tests {
                 track.residual_arcsec
             );
         }
+    }
+
+    /// One object seen in turn from Palomar and from Roman is one cluster.
+    #[test]
+    fn test_thor_joins_what_roman_and_the_ground_saw() {
+        use crate::utils::discovery::{thor_clusters, ThorSearch};
+        use crate::utils::identify::predict_radec_from;
+
+        let el = OrbitalElements::elliptical(2461320.0, 2.6, 0.02, 3.0, 40.0, 60.0, 280.0);
+        let detections: Vec<Detection> = (0..6)
+            .map(|n| {
+                let site = if n % 2 == 0 { ZTF } else { ROMAN };
+                let jd = 2461317.75 + n as f64;
+                let (ra, dec) = predict_radec_from(&el, jd, &site);
+                Detection {
+                    id: n,
+                    jd,
+                    ra,
+                    dec,
+                    mag: Some(19.0),
+                    mag_err: Some(0.1),
+                    band: Some('r'),
+                    site: (n % 2 == 1).then_some(ROMAN),
+                }
+            })
+            .collect();
+        let found = thor_clusters(&detections, &ThorSearch::default());
+        assert!(
+            found
+                .iter()
+                .any(|(c, v)| c.ids.len() == 6 && v.residual().is_some_and(|r| r < 0.5)),
+            "{found:?}"
+        );
     }
 
     #[test]

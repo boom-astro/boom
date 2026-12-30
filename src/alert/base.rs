@@ -26,7 +26,7 @@ use crate::{
 use std::collections::HashSet;
 use std::{collections::HashMap, fmt::Debug, future::Future, io::Read, sync::LazyLock};
 
-use apache_avro::{from_avro_datum, from_value, Schema};
+use apache_avro::{from_avro_datum, from_value, types::Value, Schema};
 use futures::{future::join_all, TryStreamExt};
 use mongodb::{
     bson::{doc, Bson, Document},
@@ -658,6 +658,13 @@ impl SchemaCache {
         &mut self,
         avro_bytes: &[u8],
     ) -> Result<T, AlertError> {
+        let value = self.value_from_avro_bytes(avro_bytes)?;
+        let alert: T = from_value::<T>(&value).inspect_err(as_error!())?;
+        Ok(alert)
+    }
+
+    #[instrument(skip_all, err)]
+    pub fn value_from_avro_bytes(&mut self, avro_bytes: &[u8]) -> Result<Value, AlertError> {
         // the header ends with the size of the data block, a variable-length integer whose
         // width depends on the size of the alert, so the start index cannot be cached
         let (schema_json, start_idx) =
@@ -673,9 +680,7 @@ impl SchemaCache {
         let value = from_avro_datum(schema, &mut &avro_bytes[start_idx..], None)
             .inspect_err(as_error!())?;
 
-        let alert: T = from_value::<T>(&value).inspect_err(as_error!())?;
-
-        Ok(alert)
+        Ok(value)
     }
 }
 
@@ -1612,20 +1617,44 @@ pub async fn recover_temp_queue(
     input_queue_name: &str,
 ) -> Result<usize, AlertWorkerError> {
     let temp_queue_name = alert_temp_queue_name(input_queue_name);
-    let pending: usize = con.llen(&temp_queue_name).await?;
+    let temp_queue = temp_queue_name.as_str();
+    let pending: usize = retry_transient(
+        "valkey_llen",
+        DEFAULT_MAX_RETRIES,
+        DEFAULT_BASE_BACKOFF,
+        is_transient_redis_error,
+        || {},
+        || {
+            let mut con = con.clone();
+            async move { con.llen(temp_queue).await }
+        },
+    )
+    .await?;
     let mut recovered = 0;
     // Onto the tail the worker pops next, the earliest-popped packet last, so
     // they are retried first and in their original order.
     for _ in 0..pending {
-        let moved: Option<Vec<u8>> = con
-            .lmove(
-                &temp_queue_name,
-                input_queue_name,
-                redis::Direction::Left,
-                redis::Direction::Right,
-            )
-            .await
-            .inspect_err(as_error!("failed to requeue an alert from the temp queue"))?;
+        let moved: Option<Vec<u8>> = retry_transient(
+            "valkey_lmove",
+            DEFAULT_MAX_RETRIES,
+            DEFAULT_BASE_BACKOFF,
+            is_transient_redis_error,
+            || {},
+            || {
+                let mut con = con.clone();
+                async move {
+                    con.lmove(
+                        temp_queue,
+                        input_queue_name,
+                        redis::Direction::Left,
+                        redis::Direction::Right,
+                    )
+                    .await
+                }
+            },
+        )
+        .await
+        .inspect_err(as_error!("failed to requeue an alert from the temp queue"))?;
         if moved.is_none() {
             break;
         }
@@ -1722,6 +1751,28 @@ async fn handle_process_result(
         }
         Ok(ProcessAlertStatus::Exists(candid)) => {
             debug!(?candid, "alert already exists");
+            remove_from_temp_queue(con, survey, temp_queue_name, &avro_bytes).await?;
+        }
+        Err(
+            error @ (AlertError::Avro(_)
+            | AlertError::DecodeError(_)
+            | AlertError::MagicBytesError
+            | AlertError::MissingObjectId
+            | AlertError::AmbiguousObjectId(..)
+            | AlertError::MissingCutout
+            | AlertError::MissingFluxPSF
+            | AlertError::MissingFluxPSFError
+            | AlertError::NonFiniteFluxPSF
+            | AlertError::MissingFluxAperture
+            | AlertError::MissingFluxApertureError
+            | AlertError::MissingMagZPSci
+            | AlertError::UnknownFid(_)
+            | AlertError::DarkFrame
+            | AlertError::MissingDiffmaglim
+            | AlertError::InvalidDiffmaglim(_)
+            | AlertError::InvalidTimeseriesInput(_)),
+        ) => {
+            log_error!(WARN, error, "invalid alert, dropping");
             remove_from_temp_queue(con, survey, temp_queue_name, &avro_bytes).await?;
         }
         Err(error) => {

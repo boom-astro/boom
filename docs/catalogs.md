@@ -151,6 +151,7 @@ still resolves to the same catalog definition.
 | `milliquas` | `milliquas_v8` | parquet, from FITS | 1 | Quasars and candidates with redshifts and radio/X-ray associations. |
 | `desi-dr1` | `DESI_DR1` | parquet, from FITS | 1 | Spectroscopic redshifts from the iron zcatalog, filtered to the primary spectrum per science target. |
 | `desi-dr1-dwarfs` | `DESI_DR1_dwarfs` | parquet, from FITS, **staged** | 1 | Dwarf galaxies from DESI DR1 with stellar masses, distances and half-light radii, one row per galaxy. The DESIRT compilation, which is not published: stage `desi_dr1_dwarf_catalog.fits` at `<catalog data path>/staged/desi-dr1-dwarfs/`. Not the public DR1 dwarf value-added catalog. |
+| `desi-dr1-cigale` | `DESI_DR1_CIGALE` | parquet, from slices of one FITS table | 35 slices of 500,000 rows | Stellar masses, SFRs and rest-frame colors from CIGALE SED fits to 17.1 million DESI DR1 galaxy and QSO spectra ([Siudek et al. 2024](https://arxiv.org/abs/2409.19066)), keyed by `TARGETID`. See below. |
 | `catwise2020` | `CatWISE2020` | parquet, from IPAC tables | ~700 files | Mid-infrared W1/W2 photometry and proper motions. |
 | `gaia-dr3` | `Gaia_DR3` | gzipped CSV | ~3400 files | Astrometry, parallaxes, proper motions and G/BP/RP photometry for 1.8 billion sources. |
 | `gaia-dr4` | `Gaia_DR4` | parquet | 2,813 files | Astrometry, G/BP/RP photometry, variability flags and DSC quasar/galaxy/star probabilities for 2.0 billion sources, from ESA's bulk download. Each chunk reads only the stored columns, about a quarter of the file, through the bucket's S3 API. Positions are at epoch J2017.5, DR3's at J2016.0. |
@@ -167,7 +168,9 @@ still resolves to the same catalog definition.
 | `4fgl-dr4` | `4FGL_DR4` | parquet, from FITS | 1 | Fermi-LAT 14-year catalog, 7,195 gamma-ray sources with 95% error ellipses, fluxes, variability and associations. |
 | `regalade` | `REGALADE_v2` | parquet, from slices of one FITS table | 72 slices of 1M rows | 71.5 million galaxies within 2000 Mpc with distance, redshift, size and stellar mass, compiled for transient host identification ([Tranin et al. 2026](https://arxiv.org/abs/2508.13267)). The mass is copied onto an alert's best host. See below. |
 | `euclid-dr1-spe` | `Euclid_DR1_SPE` | parquet, joined from IRSA's HATS tables | 23 classification partitions (13 Wide, 10 Deep) | Euclid NISP grism redshifts for galaxies and QSOs, reliable ones only. See below. |
-| `euclid-dr1-phz` | `Euclid_DR1_PHZ` | parquet, from IRSA's HATS mirror | 91 Deep partitions | Euclid photometric redshifts and VIS/NISP fluxes for galaxies, Deep fields only for now. See below. |
+| `euclid-dr1-phz` | `Euclid_DR1_PHZ` | parquet, from IRSA's HATS mirror | 91 Deep partitions | Euclid photometric redshifts, VIS/NISP fluxes and half-light radii for galaxies, Deep fields only for now. See below. |
+| `cosmos2020` | `COSMOS2020_Classic` | CSV from IRSA's TAP table `cosmos2020c`, to parquet | 14 declination strips of 0.1 deg | Clean COSMOS2020 Classic galaxies (Weaver et al. 2022; [IRSA](https://irsa.ipac.caltech.edu/data/COSMOS/tables/cosmos2020/)) with 30-band LePhare photo-z, stellar mass, SFR and half-light radius. See below. |
+| `cosmos-web` | `COSMOS_Web_DR1` | FITS, **staged** | 100,000-row slices | Clean COSMOS-Web DR1 (COSMOS2025) galaxies ([Shuntov et al. 2025](https://arxiv.org/abs/2506.03243)) with LePhare photo-z, stellar mass, SFR and Sersic radius. See below. |
 | `scope` | `SCoPe` | parquet, in zips | 24 RA-hour archives | ZTF Source Classification Project (SCoPe) DNN and XGBoost classifications across 44 variability classes for ~1.43 billion light curves in 637 ZTF fields ([Zenodo 20057104](https://zenodo.org/records/20057104)). Rows missing a class score are dropped. |
 | `ned-objectdir` | `NED_ObjectDir` | parquet, HATS, **staged** | one per HEALPix partition (264 in release 36.1) | Every NED object, 1.1 billion of them, with its preferred name, type, redshift and redshift flag. NED shares it on request rather than publishing it: stage the HATS directory (the one holding `partition_info.csv`) at `<catalog data path>/staged/ned-objectdir/`. Empty types and flags are left out of the documents. |
 
@@ -246,6 +249,35 @@ file. In a sample of 20,000 rows, 9 galaxies had two. The lookup is on when
 `host_galaxy.stellar_mass_catalog` names the collection; each production
 `overrides.yaml` sets it to `null` until the catalog is ingested there.
 
+### DESI DR1 CIGALE
+
+The DESI DR1 [physical properties VAC](https://data.desi.lbl.gov/doc/releases/dr1/vac/cigale/),
+v1.2: CIGALE fits with an AGN component to Legacy Survey g, r, z and WISE
+W1-W4 photometry at each spectrum's Redrock redshift, on a Chabrier IMF. It is
+one 7.3 GB FITS table, fetched in slices of rows the way REGALADE is; the DESI
+server refuses concurrent requests, and the ingest makes one at a time.
+
+`_id` is the `TARGETID`, the same id as `DESI_DR1`, so an alert's DESI match
+and its fit join on `_id`. Rows whose fit failed (`LOGM` 0 or -99, about 9%
+of the file and more above z = 0.5) are dropped. Stored, under the published
+names in lower case: `ra`, `dec`, `z`, `spectype`, `chi2`, `logm` and
+`logm_err` (log10 solar masses), `logsfr` and `logsfr_err` (log10 solar masses
+per year, over 10 Myr), `agnfrac`, the rest-frame colors `uv` and `vj`, and
+the quality flags `flag_masspdf`, `flag_sfrpdf` (best fit over
+likelihood-weighted value; DESI calls 0.2 to 5 clean), `flagoptical` and
+`flaginfrared`.
+
+It is in the alert crossmatch alongside `DESI_DR1`, with the same 30 kpc
+projected radius. Host association takes the fit of the best host's DESI
+spectrum (the one its redshift came from, or a galaxy spectrum within 1" of
+its center) as its `log_mstar` and `log_sfr`, ahead of the Legacy relations
+and the catalog masses. Each value is used only when its flag is in the clean
+range, and is moved onto FrankenBlast's scale by its median offset on the 147
+supernova hosts with a fit: +0.16 dex for mass and -0.38 dex for SFR (the
+star-forming hosts' offset). The lookup is on when `host_galaxy.desi_sed_catalog`
+names the collection; each production `overrides.yaml` sets it, and the
+crossmatch entries, to `null` until the catalog is ingested there.
+
 ### Euclid DR1
 
 Both come from IRSA's HATS copy of DR1-Foundation in the public
@@ -269,7 +301,13 @@ a kept Deep object is dropped (`TWIN_ARCSEC`), keeping the Deep redshift.
 **PHZ.** Rows with `phz_flags` 0 that PHZ accepts as a galaxy and not a star,
 with the median, 70% and 90% intervals, both modes, `phz_weight` and the
 unified VIS/Y/J/H fluxes in µJy. The `fluxerr_*_unif` columns are all zero in
-DR1 and are left out. IRSA has not published the Wide photo-z as HATS yet; once
+DR1 and are left out. Each row also carries `r_half_arcsec`, the MER morphology
+`flux_radius` (a half-light radius in 0.1" pixels) in arcseconds, and `mag_vis`,
+the VIS flux as an AB magnitude. The morphology table is partitioned more
+coarsely than PHZ (14 partitions against 91), so each chunk reads the rows of
+the overlapping morphology partitions inside its own HEALPix pixel. On one Deep
+partition every galaxy had a radius (median 0.19") and `mag_vis` ran from 24 to
+27 between the 10th and 90th percentiles. IRSA has not published the Wide photo-z as HATS yet; once
 it has, add it to `SURVEYS` in `euclid_dr1_phz.py` and drop its Deep twins as
 SPE does.
 
@@ -281,6 +319,55 @@ overrides until ingested.
 `data/filters/lsst_euclid_nuclear.json` is a starting point for nuclear
 transients with a Euclid redshift: LSST alerts within 0.5" of a reliable SPE
 object, annotated with that object.
+
+### COSMOS deep fields
+
+Both keep LePhare galaxies with a clean flag and store what host association
+reads: position, photo-z with its 68% bounds, log stellar mass and SFR, one
+total magnitude and a half-light radius in arcseconds, `r_half_arcsec`.
+
+**COSMOS2020 Classic.** IRSA serves it as one 4.2 GB gzipped FITS file and as
+the TAP table `cosmos2020c`, so each chunk is a TAP query for one 0.1 deg
+declination strip, with `lp_type` 0 and `flag_combined` 0 (clean and inside
+UltraVISTA, about 712,000 galaxies between dec 1.60 and 2.82). The TAP table
+repeats 841 rows of the FITS file, so each strip is deduplicated on `id`.
+`r_half_arcsec` is SExtractor's `flux_radius` on the 0.15" PSF-homogenised
+detection image, so it includes the seeing.
+
+**COSMOS-Web DR1.** The master catalog, `COSMOSWeb_mastercatalog_v1.1.fits`, is
+downloaded through a form at <https://cosmos2025.iap.fr/>, so it is staged:
+put it in `<catalog data path>/staged/cosmos-web/`. Extension 1 holds positions,
+photometry and Sersic shapes, extension 2 (`LEPHARE`) the photo-z, mass and SFR,
+row for row. Kept: `type` 0, `warn_flag` 0, `flag_star_hsc` 0 and a positive
+`zpdf_med`, the clean cut of the release tutorial. `r_half_arcsec` is
+`radius_sersic` circularised by `sqrt(axratio_sersic)`, because the release
+does not state the convention of `angle_sersic`. Missing magnitudes, masses and
+SFRs, which the release writes as 998, 999 or -99.9, are left out.
+
+Both are crossmatched within 4", like Euclid.
+
+### Deep-field host galaxies
+
+`host_galaxy.deep_fields` lists deep-field catalogs, best first: COSMOS-Web,
+COSMOS2020, then Euclid DR1 PHZ. For each galaxy NED-LVS or Legacy supplies, the
+first of them with a row within `deep_field_match_arcsec` (0.5") of its centre
+replaces a missing or Legacy/PS1/NED photo-z with its own; a spectroscopic
+redshift is kept. Half the 68% interval (70% for Euclid) becomes `z_err`, which
+the gravitational-wave credible-level search spans.
+
+Catalogs with an `r_half` column also add the galaxies too faint for Legacy
+Survey: a row that no earlier candidate covers (d_DLR <= 1) becomes a circular
+candidate with its half-light radius, photo-z and magnitude. All three have
+one, so this covers COSMOS and the Euclid Deep Fields, EDF-South among them.
+Its spectroscopic redshift, photometry and stellar mass only come from rows
+within `deep_field_match_arcsec` of it. Deep-field rows do not enter the
+fallback redshift list of the credible-level search, which takes the best
+level over every catalogued galaxy near an alert without a reliable host:
+COSMOS-Web averages about six galaxies within 4".
+
+COSMOS-Web radii have the PSF removed and are about five times smaller than
+COSMOS2020's, so `min_r_half_arcsec` raises them to at least 0.2", or 0.4" for
+Roman (`host_galaxy.surveys.roman`).
 
 ### The two Legacy Survey releases
 

@@ -67,6 +67,8 @@ pub enum Reader {
     DesiDr1,
     /// DESI DR1 dwarf galaxies, converted from a staged FITS table.
     DesiDr1Dwarfs,
+    /// DESI DR1 CIGALE SED fits, converted from slices of the published FITS table.
+    DesiDr1Cigale,
     /// CatWISE2020, converted from the published IPAC tables.
     CatWise2020,
     /// Gaia DR3, read straight from the published gzipped CSV.
@@ -97,6 +99,10 @@ pub enum Reader {
     Regalade,
     EuclidSpe,
     EuclidPhz,
+    /// COSMOS2020 Classic galaxies, queried from IRSA's TAP table by boompy.
+    Cosmos2020,
+    /// COSMOS-Web DR1 galaxies, cut from the staged master catalog by boompy.
+    CosmosWeb,
     /// ZTF SCoPe variable-source classifications, from Zenodo parquet zips.
     Scope,
     NedObjectDir,
@@ -205,6 +211,18 @@ pub const CATALOGS: &[CatalogDef] = &[
                       is not published: stage the FITS file by hand, see docs/catalogs.md.",
         reader: Reader::DesiDr1Dwarfs,
         source: Source::Staged,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "desi-dr1-cigale",
+        collection: "DESI_DR1_CIGALE",
+        title: "DESI DR1 CIGALE stellar masses and SFRs",
+        description: "Stellar masses, SFRs and rest-frame colors from CIGALE SED fits to \
+                      17 million DESI DR1 spectra at their redshifts (v1.2 VAC), keyed by \
+                      TARGETID; failed fits are left out. One FITS table, fetched in slices \
+                      of rows.",
+        reader: Reader::DesiDr1Cigale,
+        source: Source::Fetched,
         aliases: &[],
     },
     CatalogDef {
@@ -415,11 +433,33 @@ pub const CATALOGS: &[CatalogDef] = &[
         id: "euclid-dr1-phz",
         collection: "Euclid_DR1_PHZ",
         title: "Euclid DR1 photometric redshifts",
-        description: "Photo-z summaries and VIS/NISP fluxes for unflagged galaxies in the \
-                      Euclid Deep Fields, from IRSA's HATS mirror. Wide follows once IRSA \
-                      publishes it.",
+        description: "Photo-z summaries, VIS/NISP fluxes and MER half-light radii for \
+                      unflagged galaxies in the Euclid Deep Fields, from IRSA's HATS mirror. \
+                      Wide follows once IRSA publishes it.",
         reader: Reader::EuclidPhz,
         source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "cosmos2020",
+        collection: "COSMOS2020_Classic",
+        title: "COSMOS2020 Classic",
+        description: "Clean LePhare galaxies (lp_type 0, FLAG_COMBINED 0) of COSMOS2020 Classic, \
+                      with 30-band photo-z, stellar mass, SFR and half-light radius, from \
+                      IRSA's TAP table in 0.1 deg declination strips.",
+        reader: Reader::Cosmos2020,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "cosmos-web",
+        collection: "COSMOS_Web_DR1",
+        title: "COSMOS-Web DR1",
+        description: "Clean LePhare galaxies of the COSMOS-Web DR1 (COSMOS2025) master \
+                      catalog, with photo-z, stellar mass, SFR and Sersic radius. Downloaded \
+                      through a form, so staged.",
+        reader: Reader::CosmosWeb,
+        source: Source::Staged,
         aliases: &[],
     },
     CatalogDef {
@@ -1019,6 +1059,9 @@ async fn ingest_file(
         Reader::DesiDr1Dwarfs => {
             Ok(arrow::ingest_parquet::<types::DesiDr1Dwarf>(inserter, path).await?)
         }
+        Reader::DesiDr1Cigale => {
+            Ok(arrow::ingest_parquet::<types::DesiDr1Cigale>(inserter, path).await?)
+        }
         Reader::CatWise2020 => {
             Ok(arrow::ingest_parquet::<types::CatWise2020>(inserter, path).await?)
         }
@@ -1047,6 +1090,8 @@ async fn ingest_file(
         Reader::Regalade => Ok(arrow::ingest_parquet::<types::Regalade>(inserter, path).await?),
         Reader::EuclidSpe => Ok(arrow::ingest_parquet::<types::EuclidSpe>(inserter, path).await?),
         Reader::EuclidPhz => Ok(arrow::ingest_parquet::<types::EuclidPhz>(inserter, path).await?),
+        Reader::Cosmos2020 => Ok(arrow::ingest_parquet::<types::Cosmos2020>(inserter, path).await?),
+        Reader::CosmosWeb => Ok(arrow::ingest_parquet::<types::CosmosWeb>(inserter, path).await?),
         Reader::Scope => Ok(arrow::ingest_parquet::<types::Scope>(inserter, path).await?),
         Reader::NedObjectDir => {
             Ok(arrow::ingest_parquet::<types::NedObjectDir>(inserter, path).await?)
@@ -1855,6 +1900,7 @@ mod source_tests {
                 "archival-repeat-rv",
                 "archival-spectrum-objects",
                 "archival-spectrum-visits",
+                "cosmos-web",
                 "ned-objectdir"
             ]
         );

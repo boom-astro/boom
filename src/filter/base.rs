@@ -757,7 +757,9 @@ pub fn validate_filter_pipeline(filter_pipeline: &[serde_json::Value]) -> Result
                             excludes_object_id = true;
                         }
                     } else if key == "_id" {
-                        if value == &serde_json::Value::Number(0.into()) {
+                        if value != &serde_json::Value::Number(1.into())
+                            && value != &serde_json::Value::Bool(true)
+                        {
                             excludes_id = true;
                         }
                     } else if value == &serde_json::Value::Number(0.into()) {
@@ -768,7 +770,7 @@ pub fn validate_filter_pipeline(filter_pipeline: &[serde_json::Value]) -> Result
             // make sure that _id is never excluded
             if excludes_id {
                 return Err(FilterError::InvalidFilterPipeline(
-                    "_id field cannot be excluded".to_string(),
+                    "_id field cannot be excluded or changed".to_string(),
                 ));
             }
             // if it's an exclude, make sure that objectId is not excluded
@@ -783,6 +785,17 @@ pub fn validate_filter_pipeline(filter_pipeline: &[serde_json::Value]) -> Result
                     "objectId field must be included".to_string(),
                 ));
             }
+        }
+
+        if ["$set", "$addFields"].iter().any(|name| {
+            stage
+                .get(*name)
+                .and_then(|fields| fields.as_object())
+                .is_some_and(|fields| fields.contains_key("_id"))
+        }) {
+            return Err(FilterError::InvalidFilterPipeline(
+                "_id field cannot be excluded or changed".to_string(),
+            ));
         }
 
         // check for unset stages

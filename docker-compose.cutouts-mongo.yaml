@@ -72,6 +72,8 @@ services:
     <<: *mongo_cutouts_env
   consumer-decam:
     <<: *mongo_cutouts_env
+  consumer-roman:
+    <<: *mongo_cutouts_env
   scheduler-ztf:
     <<: *mongo_cutouts_env
   scheduler-lsst:

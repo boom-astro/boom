@@ -8,12 +8,13 @@
 //! say how far away it was.
 
 use crate::utils::orbit_fit::C_AU_PER_DAY;
+use crate::utils::roman_orbit;
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::LazyLock;
 
 /// Gaussian gravitational constant, rad/day.
-const GAUSS_K: f64 = 0.017_202_098_95;
+pub(crate) const GAUSS_K: f64 = 0.017_202_098_95;
 /// Obliquity is not applied: everything here stays in the ecliptic frame.
 const KEPLER_TOLERANCE: f64 = 1e-12;
 /// Where both the elliptical and hyperbolic solutions go numerically unusable.
@@ -192,7 +193,7 @@ const OBLIQUITY_DEG: f64 = 23.439_281;
 /// Constant since the leap second of 2017 January 1.
 pub const TT_MINUS_UTC_DAYS: f64 = 69.184 / 86_400.0;
 /// Earth's equatorial radius, au. The unit the MPC tabulates sites in.
-const EARTH_RADIUS_AU: f64 = 4.263_521e-5;
+pub const EARTH_RADIUS_AU: f64 = 4.263_521e-5;
 
 /// An observing site, in the parallax constants the MPC publishes for it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -296,6 +297,19 @@ pub const WINTER: Site = Site {
     mpc_code: "675",
 };
 
+/// The Roman Space Telescope, MPC code 289, which [`roman_orbit`] places. The
+/// longitude only starts its nights at 12h UTC.
+pub const ROMAN: Site = Site {
+    longitude_deg: 0.0,
+    rho_cos_phi: 0.0,
+    rho_sin_phi: 0.0,
+    astrometric_sigma_arcsec: 0.1,
+    mpc_code: "289",
+};
+
+/// The Sun-Earth L2 point's distance from the Earth, over the Earth's from the Sun.
+const L2_DISTANCE: f64 = 0.01;
+
 impl Site {
     /// The site an MPC observatory code names, for astrometry that says where it
     /// was taken rather than being assumed to come from one telescope.
@@ -311,6 +325,7 @@ impl Site {
             "E12" => SIDING_SPRING,
             "W84" => DECAM,
             "675" => WINTER,
+            "289" => ROMAN,
             _ => return OBSERVATORIES.get(code).copied(),
         })
     }
@@ -345,22 +360,43 @@ static OBSERVATORIES: LazyLock<HashMap<&'static str, Site>> = LazyLock::new(|| {
 /// centre. The offset is only an Earth radius, but against a main-belt asteroid
 /// a couple of au away that is still several arcseconds -- comparable to the
 /// error everything else in this module is trying to avoid.
+///
+/// Roman is taken to be at L2 where its orbit is not tabulated.
 pub fn observer_position(jd: f64, site: &Site) -> [f64; 3] {
+    let earth = earth_position_utc(jd);
+    if site.mpc_code == ROMAN.mpc_code {
+        return roman_orbit::geocentric(jd).map_or_else(
+            || earth.map(|v| v * (1.0 + L2_DISTANCE)),
+            |roman| offset_from(&earth, roman),
+        );
+    }
     // Greenwich mean sidereal time, degrees. Good to well under a second of
     // time over the decades a survey archive spans.
     let d = jd - 2_451_545.0;
     let gmst = (280.460_618_37 + 360.985_647_366_29 * d).rem_euclid(360.0);
     let lst = (gmst + site.longitude_deg).to_radians();
 
-    // Geocentric, equatorial, in au.
-    let (x, y, z) = (
-        site.rho_cos_phi * lst.cos() * EARTH_RADIUS_AU,
-        site.rho_cos_phi * lst.sin() * EARTH_RADIUS_AU,
-        site.rho_sin_phi * EARTH_RADIUS_AU,
-    );
-    // Equatorial to ecliptic, then onto the Earth's own position.
+    offset_from(
+        &earth,
+        [
+            site.rho_cos_phi * lst.cos() * EARTH_RADIUS_AU,
+            site.rho_cos_phi * lst.sin() * EARTH_RADIUS_AU,
+            site.rho_sin_phi * EARTH_RADIUS_AU,
+        ],
+    )
+}
+
+/// Where a search that ignores the size of the Earth places the observer.
+pub fn viewpoint(jd: f64, site: Option<&Site>) -> [f64; 3] {
+    match site {
+        Some(site) if site.mpc_code == ROMAN.mpc_code => observer_position(jd, site),
+        _ => earth_position_utc(jd),
+    }
+}
+
+/// An ecliptic position moved by an equatorial offset.
+fn offset_from(earth: &[f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
     let (s, c) = OBLIQUITY_DEG.to_radians().sin_cos();
-    let earth = earth_position_utc(jd);
     [
         earth[0] + x,
         earth[1] + c * y + s * z,

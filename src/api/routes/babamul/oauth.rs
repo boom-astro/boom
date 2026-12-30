@@ -978,7 +978,7 @@ pub async fn post_oauth_complete(
             &config.babamul.webapp_url,
         ) {
             tracing::error!("Failed to send confirmation email to {}: {}", email, e);
-            return response::internal_error(
+            return response::service_unavailable(
                 "Could not send the confirmation email. Please try again.",
             );
         }

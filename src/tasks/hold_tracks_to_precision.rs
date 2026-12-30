@@ -3,24 +3,25 @@ use super::ledger::{MutationTarget, Operation};
 use super::TaskError;
 use crate::utils::discovery::{
     fails_two_night_rule, held_to_precision, hold_to_precision, load_positions, with_mag_spread,
+    with_ztf_images, WELL_KNOWN_UNCERTAINTY,
 };
 use crate::utils::enums::Survey;
-use crate::utils::heliolinc::LinkConfig;
-use crate::utils::identify::{predict_radec_from, KnownRule};
-use crate::utils::linking::{angular_separation_deg, Detection, TrackletConfig};
+use crate::utils::heliolinc::{night_magnitude_spread, LinkConfig, State};
+use crate::utils::identify::{nbody_separations, KnownRule};
+use crate::utils::linking::{Detection, TrackletConfig};
 use crate::utils::mpcorb::{elements_from_document, ORBITS_COLLECTION};
-use crate::utils::nbody::{load_planets, propagate_all};
+use crate::utils::nbody::load_planets;
 use crate::utils::sso_geometry::{OrbitalElements, ZTF};
 use crate::utils::tracks::{
-    acquire_lock, alerts_by_survey, commit_upsert, delete_track, detection_id, observed,
-    release_lock, renew_lock, stamp_members, summarise, Member, StoredTrack, TracksLock,
-    UpsertPlan, COUNTERS_COLLECTION, LOCK_RENEW_EVERY, TRACKS_COLLECTION,
+    acquire_lock, alerts_by_survey, bridged, commit_upsert, delete_track, detection_id, observed,
+    release_lock, renew_lock, stamp_members, summarise, within_reach, Member, StoredTrack,
+    TracksLock, UpsertPlan, COUNTERS_COLLECTION, LOCK_RENEW_EVERY, TRACKS_COLLECTION,
 };
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
 use mongodb::Database;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 use utoipa::ToSchema;
 
@@ -28,7 +29,8 @@ pub const TASK_TYPE: &str = "hold_tracks_to_precision";
 
 const MAX_BATCH_SIZE: usize = 1_000;
 const LOCK_RETRY: Duration = Duration::from_secs(30);
-const ON_KNOWN_ORBIT_ARCSEC: f64 = 5.0;
+pub const ON_KNOWN_ORBIT_ARCSEC: f64 = 5.0;
+const MIN_BRIDGED_GAP_DAYS: f64 = 7.0;
 
 fn default_batch_size() -> usize {
     100
@@ -68,6 +70,8 @@ struct Counts {
     known_objects_dropped: u64,
     #[serde(default)]
     renamed: u64,
+    #[serde(default)]
+    cleaned_beyond_arc: u64,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -103,10 +107,12 @@ enum Outcome {
     Deleted(&'static str),
 }
 
+#[derive(Clone, Copy)]
 enum Against {
     Fit,
     KnownOrbit,
     KnownObjects,
+    BeyondArc,
 }
 
 fn failed(e: impl std::fmt::Display) -> TaskError {
@@ -120,7 +126,7 @@ fn after(last_id: &Option<String>) -> Document {
     }
 }
 
-fn surveys_of(members: &[Member]) -> String {
+pub(super) fn surveys_of(members: &[Member]) -> String {
     let mut surveys: Vec<&str> = members.iter().map(|(survey, _)| survey.as_str()).collect();
     surveys.sort_unstable();
     surveys.dedup();
@@ -198,6 +204,52 @@ fn known_identity<'a>(
     }
 }
 
+fn beyond_arc(track: &StoredTrack, positions: &HashMap<i64, Detection>) -> Vec<Member> {
+    let Some(orbit) = track.orbit else {
+        return Vec::new();
+    };
+    let found: Vec<(Member, &Detection)> = track
+        .member_keys()
+        .into_iter()
+        .filter_map(|m| {
+            let d = positions.get(&detection_id(&m.0, m.1))?;
+            Some((m, d))
+        })
+        .collect();
+    let all: Vec<&Detection> = found.iter().map(|(_, d)| *d).collect();
+    let nights: BTreeSet<i64> = all.iter().map(|d| d.night()).collect();
+    if nights.len() < 3 {
+        return Vec::new();
+    }
+    let state = State {
+        pos: orbit.pos,
+        vel: orbit.vel,
+    };
+    let spread = night_magnitude_spread(&state, orbit.epoch_jd, &all);
+    let mut gone = Vec::new();
+    for night in [nights.first(), nights.last()].into_iter().flatten() {
+        let (lone, rest): (Vec<&(Member, &Detection)>, Vec<_>) =
+            found.iter().partition(|(_, d)| d.night() == *night);
+        let own: Vec<f64> = rest.iter().map(|(_, d)| d.jd).collect();
+        let (first, last) = own
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), &j| (lo.min(j), hi.max(j)));
+        let gap = |jd: f64| (first - jd).max(jd - last);
+        let Some(jd) = lone
+            .iter()
+            .map(|(_, d)| d.jd)
+            .min_by(|a, b| gap(*a).total_cmp(&gap(*b)))
+        else {
+            continue;
+        };
+        if gap(jd) >= MIN_BRIDGED_GAP_DAYS && !within_reach(&own, jd) && !bridged(&own, jd, spread)
+        {
+            gone.extend(lone.into_iter().map(|(m, _)| m.clone()));
+        }
+    }
+    gone
+}
+
 fn without(plan: UpsertPlan, gone: &[Member]) -> UpsertPlan {
     let (mut members, mut epochs, mut dropped) = (Vec::new(), Vec::new(), plan.dropped.clone());
     for (member, epoch) in plan.members.iter().zip(&plan.epochs) {
@@ -230,6 +282,7 @@ async fn settle(
     against: Against,
 ) -> Result<Outcome, mongodb::error::Error> {
     let plan = with_mag_spread(db, plan, &HashMap::new(), positions).await?;
+    let plan = with_ztf_images(db, plan, &HashMap::new(), positions).await?;
     if !plan.meets(
         TrackletConfig::default().min_detections,
         LinkConfig::default().min_nights,
@@ -265,8 +318,23 @@ async fn vet(
     if let Some(designation) = identity.renamed {
         plan.designation = Some(designation.to_string());
     }
-    if !identity.others.is_empty() {
-        let gone: Vec<Member> = identity.others.iter().map(|(m, _)| m.clone()).collect();
+    let mut far = beyond_arc(track, positions);
+    if let (false, Some(designation)) = (far.is_empty(), plan.designation.as_deref()) {
+        if let Some((elements, _)) = known_orbit(db, designation).await? {
+            if let Some(on) = on_known_orbit(&elements, &plan.members, positions) {
+                if 2 * on.iter().filter(|&&on| on).count() > on.len() {
+                    far.retain(|m| !plan.members.iter().zip(&on).any(|(k, &on)| on && k == m));
+                }
+            }
+        }
+    }
+    let gone: Vec<Member> = identity
+        .others
+        .iter()
+        .map(|(m, _)| m.clone())
+        .chain(far.iter().cloned())
+        .collect();
+    if !gone.is_empty() {
         plan = without(plan, &gone);
         if !plan.meets(
             TrackletConfig::default().min_detections,
@@ -275,11 +343,16 @@ async fn vet(
             return Ok(Outcome::Deleted("too few detections or nights left"));
         }
     }
-    let changed = identity.renamed.is_some() || !identity.others.is_empty();
+    let against = if far.is_empty() {
+        Against::KnownObjects
+    } else {
+        Against::BeyondArc
+    };
+    let changed = identity.renamed.is_some() || !gone.is_empty();
     Ok(
-        match check(db, plan.clone(), positions, identity.others.len()).await? {
+        match check(db, plan.clone(), positions, gone.len(), against).await? {
             Outcome::Unchanged | Outcome::NotChecked if changed => {
-                settle(db, plan, positions, Against::KnownObjects).await?
+                settle(db, plan, positions, against).await?
             }
             outcome => outcome,
         },
@@ -290,15 +363,18 @@ async fn check(
     db: &Database,
     plan: UpsertPlan,
     positions: &HashMap<i64, Detection>,
-    others: usize,
+    already: usize,
+    against_already: Against,
 ) -> Result<Outcome, mongodb::error::Error> {
     if !held_to_precision(&plan) {
         return Ok(Outcome::NotChecked);
     }
     let run = HashMap::new();
     if let Some(designation) = plan.designation.as_deref() {
-        if let Some(elements) = known_orbit(db, designation).await? {
-            if let Some(on) = on_known_orbit(&elements, &plan.members, positions) {
+        if let Some((elements, well_known)) = known_orbit(db, designation).await? {
+            if let Some(on) = on_known_orbit(&elements, &plan.members, positions)
+                .filter(|on| well_known || on.iter().all(|&on| on))
+            {
                 if let Some(outcome) = keep_on_known_orbit(db, &plan, &on, &run, positions).await? {
                     return Ok(outcome);
                 }
@@ -313,8 +389,8 @@ async fn check(
     if plan.dropped.is_empty() {
         return Ok(Outcome::Unchanged);
     }
-    let against = if plan.dropped.len() == others {
-        Against::KnownObjects
+    let against = if plan.dropped.len() == already {
+        against_already
     } else {
         Against::Fit
     };
@@ -324,13 +400,17 @@ async fn check(
 async fn known_orbit(
     db: &Database,
     designation: &str,
-) -> Result<Option<OrbitalElements>, mongodb::error::Error> {
-    Ok(db
+) -> Result<Option<(OrbitalElements, bool)>, mongodb::error::Error> {
+    let orbit = db
         .collection::<Document>(ORBITS_COLLECTION)
         .find_one(doc! { "_id": designation })
-        .await?
-        .as_ref()
-        .and_then(elements_from_document))
+        .await?;
+    Ok(orbit.and_then(|doc| {
+        let well_known = doc
+            .get_i32("u")
+            .is_ok_and(|u| u <= i32::from(WELL_KNOWN_UNCERTAINTY));
+        Some((elements_from_document(&doc)?, well_known))
+    }))
 }
 
 fn on_known_orbit(
@@ -342,22 +422,9 @@ fn on_known_orbit(
         .iter()
         .map(|(survey, id)| positions.get(&detection_id(survey, *id)))
         .collect::<Option<_>>()?;
-    let mut epochs: Vec<f64> = detections.iter().map(|d| d.jd).collect();
-    epochs.sort_by(f64::total_cmp);
-    epochs.dedup();
-    let propagated = propagate_all(std::slice::from_ref(elements), &epochs, 0)
-        .ok()?
-        .pop()?;
-    detections
-        .iter()
-        .map(|d| {
-            let at = propagated
-                .get(epochs.partition_point(|&jd| jd < d.jd))
-                .copied()
-                .flatten()?;
-            let (ra, dec) = predict_radec_from(&at, d.jd, &d.site.unwrap_or(ZTF));
-            Some(angular_separation_deg(ra, dec, d.ra, d.dec) * 3600.0 <= ON_KNOWN_ORBIT_ARCSEC)
-        })
+    nbody_separations(&detections, elements, &ZTF)?
+        .into_iter()
+        .map(|separation| Some(separation? <= ON_KNOWN_ORBIT_ARCSEC))
         .collect()
 }
 
@@ -383,6 +450,7 @@ async fn keep_on_known_orbit(
         .map(|(member, _)| member.clone())
         .collect();
     let plan = with_mag_spread(db, without(plan.clone(), &gone), run, positions).await?;
+    let plan = with_ztf_images(db, plan, run, positions).await?;
     if !plan.meets(
         TrackletConfig::default().min_detections,
         LinkConfig::default().min_nights,
@@ -392,7 +460,7 @@ async fn keep_on_known_orbit(
     Ok(Some(Outcome::Cleaned(plan, Against::KnownOrbit)))
 }
 
-async fn take_lock(ctx: &TaskContext, db: &Database) -> Result<TracksLock, TaskError> {
+pub(super) async fn take_lock(ctx: &TaskContext, db: &Database) -> Result<TracksLock, TaskError> {
     loop {
         if let Some(lock) = acquire_lock(db).await.map_err(failed)? {
             return Ok(lock);
@@ -449,6 +517,7 @@ async fn apply(
                 ),
                 Against::KnownOrbit => "off its catalog orbit".to_string(),
                 Against::KnownObjects => "dropped".to_string(),
+                Against::BeyondArc => "on a night beyond its arc".to_string(),
             };
             ctx.info(format!(
                 "{} {} ({name}): {dropped} of {} detections {detail}{known_note}",
@@ -470,6 +539,9 @@ async fn apply(
             counts.cleaned += 1;
             if matches!(against, Against::KnownOrbit) {
                 counts.cleaned_on_known_orbit += 1;
+            }
+            if matches!(against, Against::BeyondArc) {
+                counts.cleaned_beyond_arc += 1;
             }
             counts.detections_dropped += dropped;
             counts.known_objects_dropped += identity.others.len() as u64;

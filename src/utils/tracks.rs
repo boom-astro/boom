@@ -14,7 +14,7 @@ use crate::utils::db::is_duplicate_key;
 use crate::utils::enums::Survey;
 use crate::utils::heliolinc::MU;
 use crate::utils::linking::{night_at, Detection};
-use crate::utils::sso_geometry::{dot, norm, Site, DECAM, RUBIN, WINTER, ZTF};
+use crate::utils::sso_geometry::{dot, norm, Site, DECAM, ROMAN, RUBIN, WINTER, ZTF};
 use mongodb::bson::{doc, Document};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -142,14 +142,16 @@ pub struct StoredTrack {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rms_ratio: Option<f64>,
     /// Reasons to look again before believing the track: `to_confirm`,
-    /// `photometry` or `long_gap`. Nothing is dropped for them. Absent on
-    /// tracks written before it.
+    /// `photometry`, `long_gap` or `unseen`. Nothing is dropped for them. Absent
+    /// on tracks written before it.
     #[serde(default)]
     pub flags: Vec<String>,
     /// Spread of the nightly median magnitudes, reduced under the stored orbit
     /// and taken to V.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mag_spread: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ztf_images: Option<ZtfImages>,
     pub n_detections: i32,
     pub n_nights: i32,
     pub arc_days: f64,
@@ -177,6 +179,12 @@ pub struct StoredTrack {
     pub trail_angle_offset_sigma: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub itf: Vec<ItfObservation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ZtfImages {
+    pub expected: i32,
+    pub seen: i32,
 }
 
 /// Kept beside a track's members, since no alert carries it.
@@ -400,6 +408,7 @@ pub fn site_survey(site: Option<&Site>) -> Option<Survey> {
         Some("X05") => Some(Survey::Lsst),
         Some("W84") => Some(Survey::Decam),
         Some("675") => Some(Survey::Winter),
+        Some("289") => Some(Survey::Roman),
         _ => None,
     }
 }
@@ -439,12 +448,13 @@ fn legacy_member(id: i64) -> Member {
 /// `None` for ZTF, the default site of every fit.
 pub fn survey_site(survey: &Survey) -> Option<Site> {
     match survey {
-        Survey::Ztf | Survey::Askap | Survey::Argus | Survey::Roman => None,
+        Survey::Ztf | Survey::Askap | Survey::Argus => None,
         // Spectra never enter tracks; they carry no site.
         Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => None,
         Survey::Lsst => Some(RUBIN),
         Survey::Decam => Some(DECAM),
         Survey::Winter => Some(WINTER),
+        Survey::Roman => Some(ROMAN),
     }
 }
 
@@ -477,12 +487,20 @@ pub fn observed(members: &[Member], epochs: &[f64], itf: &[ItfObservation]) -> V
 }
 
 pub fn within_reach(own: &[f64], jd: f64) -> bool {
+    within_arcs(own, jd, 1.0)
+}
+
+fn within_arcs(own: &[f64], jd: f64, arcs: f64) -> bool {
     let nights: HashSet<i64> = own.iter().map(|&j| night_at(j, None)).collect();
     let (first, last) = own
         .iter()
         .fold((f64::MAX, f64::MIN), |(lo, hi), &j| (lo.min(j), hi.max(j)));
-    let arc = last - first;
-    nights.len() >= 2 && (first - arc..=last + arc).contains(&jd)
+    let reach = arcs * (last - first);
+    nights.len() >= 2 && (first - reach..=last + reach).contains(&jd)
+}
+
+pub fn bridged(own: &[f64], jd: f64, mag_spread: Option<f64>) -> bool {
+    within_arcs(own, jd, MAX_BRIDGED_ARCS) && mag_spread.is_none_or(|s| s <= MAX_BRIDGED_MAG_SPREAD)
 }
 
 /// Flag for a track whose detections cannot pin an orbit down.
@@ -491,9 +509,12 @@ pub const TO_CONFIRM: &str = "to_confirm";
 pub const PHOTOMETRY: &str = "photometry";
 /// Flag for a track bridging a long gap without the residual to back it.
 pub const LONG_GAP: &str = "long_gap";
+pub const UNSEEN: &str = "unseen";
 
 pub const MAX_TWO_NIGHT_RMS_RATIO: f64 = 3.0;
 pub const MAX_TWO_NIGHT_MAG_SPREAD: f64 = 1.0;
+const MAX_BRIDGED_ARCS: f64 = 10.0;
+const MAX_BRIDGED_MAG_SPREAD: f64 = 1.0;
 
 /// Above a rotating elongated asteroid or the calibration offset between two
 /// surveys, under the 3 mag the linker rejects at. A comet in outburst can still
@@ -502,6 +523,8 @@ const FLAGGED_MAG_SPREAD: f64 = 2.0;
 const LONG_GAP_DAYS: f64 = 30.0;
 const LONG_GAP_MAX_RMS_RATIO: f64 = 5.0;
 const LONE_NIGHT_GAP_DAYS: f64 = 90.0;
+const MIN_EXPECTED_IMAGES: i32 = 5;
+const MAX_SEEN_FRACTION: f64 = 0.3;
 
 pub fn constrained(observed: &[Observed]) -> bool {
     let mut per_night: HashMap<i64, usize> = HashMap::new();
@@ -536,6 +559,7 @@ pub fn track_flags(
     observed: &[Observed],
     rms_ratio: Option<f64>,
     mag_spread: Option<f64>,
+    ztf_images: Option<ZtfImages>,
 ) -> Vec<String> {
     let jds: Vec<f64> = observed.iter().map(|(_, jd)| *jd).collect();
     let mut flags = Vec::new();
@@ -549,6 +573,12 @@ pub fn track_flags(
         rms_ratio.is_some_and(|r| r > LONG_GAP_MAX_RMS_RATIO) && longest_gap(&jds) > LONG_GAP_DAYS;
     if loose || lone_night_across_gap(observed) {
         flags.push(LONG_GAP.to_string());
+    }
+    if ztf_images.is_some_and(|i| {
+        i.expected >= MIN_EXPECTED_IMAGES
+            && f64::from(i.seen) < MAX_SEEN_FRACTION * f64::from(i.expected)
+    }) {
+        flags.push(UNSEEN.to_string());
     }
     flags
 }
@@ -752,6 +782,7 @@ pub struct UpsertPlan {
     pub orbit: Option<StoredOrbit>,
     pub seeds: Vec<(StoredOrbit, Option<f64>)>,
     pub mag_spread: Option<f64>,
+    pub ztf_images: Option<ZtfImages>,
     pub designation: Option<String>,
     pub kind: Option<String>,
     pub near_planet: Option<String>,
@@ -901,6 +932,7 @@ impl From<StoredTrack> for UpsertPlan {
             orbit: track.orbit,
             seeds: Vec::new(),
             mag_spread: track.mag_spread,
+            ztf_images: track.ztf_images,
             designation: track.designation,
             kind: track.kind,
             near_planet: track.near_planet,
@@ -1095,6 +1127,7 @@ pub async fn plan_upsert(
         orbit,
         seeds,
         mag_spread: None,
+        ztf_images: None,
         designation,
         kind,
         near_planet,
@@ -1123,6 +1156,7 @@ pub async fn commit_upsert(
         &observed(&plan.members, &plan.epochs, &plan.itf),
         rms_ratio,
         plan.mag_spread,
+        plan.ztf_images,
     );
     let (member_surveys, members): (Vec<Survey>, Vec<i64>) = plan.members.into_iter().unzip();
     let stored = StoredTrack {
@@ -1137,6 +1171,7 @@ pub async fn commit_upsert(
         rms_ratio,
         flags,
         mag_spread: plan.mag_spread,
+        ztf_images: plan.ztf_images,
         n_detections: plan.n_detections,
         n_nights: plan.n_nights,
         arc_days: plan.arc_days,
@@ -1324,10 +1359,12 @@ pub fn restrict_to(track: &StoredTrack, keep: &HashSet<Member>) -> Option<Stored
     let observations = observed(&kept, &epochs, &track.itf);
     let (n_detections, n_nights, arc_days, first_jd, last_jd) = summarise(&observations);
     let orbit = track.orbit.filter(|_| kept.len() == track.members.len());
-    let flags = track_flags(&observations, track.rms_ratio, track.mag_spread);
+    let ztf_images = track.ztf_images.filter(|_| orbit.is_some());
+    let flags = track_flags(&observations, track.rms_ratio, track.mag_spread, ztf_images);
     let (member_surveys, members): (Vec<Survey>, Vec<i64>) = kept.into_iter().unzip();
     Some(StoredTrack {
         orbit,
+        ztf_images,
         flags,
         members,
         member_surveys,
@@ -1485,6 +1522,7 @@ pub(crate) mod tests {
             rms_ratio: None,
             flags: Vec::new(),
             mag_spread: None,
+            ztf_images: None,
             n_detections: members.len() as i32,
             n_nights: 2,
             arc_days: 1.0,
@@ -1513,7 +1551,7 @@ pub(crate) mod tests {
         };
         let (m, j) = nights(&[1, 1, 1]);
         assert_eq!(
-            track_flags(&observed(&m, &j, &[]), None, None),
+            track_flags(&observed(&m, &j, &[]), None, None, None),
             vec![TO_CONFIRM.to_string()]
         );
         let (m, j) = nights(&[2, 1, 1]);
@@ -1527,7 +1565,7 @@ pub(crate) mod tests {
         let (m, j) = nights(&[2, 1, 1, 1]);
         assert!(constrained(&observed(&m, &j, &[])));
         let (m, j) = nights(&[1, 1, 1, 1, 1, 1]);
-        assert!(track_flags(&observed(&m, &j, &[]), None, None).is_empty());
+        assert!(track_flags(&observed(&m, &j, &[]), None, None, None).is_empty());
     }
 
     #[test]
@@ -1537,9 +1575,9 @@ pub(crate) mod tests {
             2460000.0, 2460000.02, 2460001.0, 2460001.02, 2460365.0, 2460365.02, 2460366.0,
             2460366.02,
         ];
-        assert!(track_flags(&observed(&members, &jds, &[]), Some(1.0), Some(0.5)).is_empty());
+        assert!(track_flags(&observed(&members, &jds, &[]), Some(1.0), Some(0.5), None).is_empty());
         assert_eq!(
-            track_flags(&observed(&members, &jds, &[]), Some(8.0), Some(4.0)),
+            track_flags(&observed(&members, &jds, &[]), Some(8.0), Some(4.0), None),
             vec![PHOTOMETRY.to_string(), LONG_GAP.to_string()]
         );
         let jds = [
@@ -1547,7 +1585,7 @@ pub(crate) mod tests {
             2460367.02,
         ];
         assert_eq!(
-            track_flags(&observed(&members, &jds, &[]), Some(1.0), Some(0.5)),
+            track_flags(&observed(&members, &jds, &[]), Some(1.0), Some(0.5), None),
             vec![LONG_GAP.to_string()]
         );
     }
@@ -1656,6 +1694,7 @@ pub(crate) mod tests {
             orbit: None,
             seeds: Vec::new(),
             mag_spread: None,
+            ztf_images: None,
             designation: None,
             kind: None,
             near_planet: None,
