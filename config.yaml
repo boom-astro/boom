@@ -383,7 +383,7 @@ workers:
 # block, so their shape columns reach the match documents. Field names are the
 # ones the ingest writes, not always the source column names (Legacy `type` is
 # stored as `objtype`):
-#   NED      -> Diam, Diam_ba, Diam_pa, Diam_survey, DistMpc, DistMpc_method, z
+#   NED      -> Diam, Diam_ra, Diam_dec, Diam_ba, Diam_pa, Diam_survey, DistMpc, DistMpc_method, z
 #   LSDR10   -> shape_r, shape_e1, shape_e2, objtype, flux_r, and where the
 #               ingest provides them sersic, flux_{g,i,z,w1}, flux_ivar_{r,g,i,z,w1},
 #               fracflux_{r,g,i,z,w1}, nobs_{g,r,i,z}, ebv
@@ -632,6 +632,8 @@ crossmatch:
         Diam_ba: 1
         Diam_pa: 1
         Diam_survey: 1
+        Diam_ra: 1
+        Diam_dec: 1
         DistMpc_method: 1
     2MASS_PSC:
       radius: 2.0
@@ -1335,6 +1337,8 @@ crossmatch:
         Diam_ba: 1
         Diam_pa: 1
         Diam_survey: 1
+        Diam_ra: 1
+        Diam_dec: 1
         DistMpc_method: 1
     2MASS_PSC:
       radius: 2.0
@@ -2038,6 +2042,8 @@ crossmatch:
         Diam_ba: 1
         Diam_pa: 1
         Diam_survey: 1
+        Diam_ra: 1
+        Diam_dec: 1
         DistMpc_method: 1
     2MASS_PSC:
       radius: 2.0
@@ -2636,6 +2642,8 @@ crossmatch:
         Diam_ba: 1
         Diam_pa: 1
         Diam_survey: 1
+        Diam_ra: 1
+        Diam_dec: 1
         DistMpc_method: 1
     2MASS_PSC:
       radius: 2.0
@@ -3221,6 +3229,8 @@ crossmatch:
         Diam_ba: 1
         Diam_pa: 1
         Diam_survey: 1
+        Diam_ra: 1
+        Diam_dec: 1
         DistMpc_method: 1
     2MASS_PSC:
       radius: 2.0
@@ -3835,6 +3845,8 @@ crossmatch:
         Diam_ba: 1
         Diam_pa: 1
         Diam_survey: 1
+        Diam_ra: 1
+        Diam_dec: 1
         DistMpc_method: 1
     2MASS_PSC:
       radius: 3.0

@@ -97,7 +97,7 @@ pub(super) async fn associate(
             galaxy
         })
         .collect::<Vec<_>>();
-    let galaxies = merge_duplicate_listings(galaxies, &[], config);
+    let galaxies = merge_duplicate_listings(galaxies, &HashMap::new(), config);
     let mut association_config = config.association_config();
     association_config.max_fractional_offset = cuts.max_dlr;
     let result = associate_host(&Transient::new(ra, dec), &galaxies, &association_config).ok()?;
