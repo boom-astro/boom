@@ -433,6 +433,7 @@ host_galaxy:
       z_low: zpdf_l68
       z_high: zpdf_u68
       r_half: r_half_arcsec
+      min_r_half_arcsec: 0.2 # its radii have the PSF removed
       mag: mag_model_f444w
     - catalog: COSMOS2020_Classic
       z: lp_zpdf
@@ -452,6 +453,7 @@ host_galaxy:
     roman: # far deeper than Legacy, so its hosts are often missing from it
       p_unobserved: 0.05
       require_host_over_none: true
+      min_r_half_arcsec: 0.4 # COSMOS-Web's floor
   ps1_fallback: {}
 # Moving-object discovery, run once each ZTF night is over by the linker-ztf
 # service, which deploys with the rest of the prod profile.

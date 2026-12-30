@@ -12,6 +12,8 @@ use crate::utils::enums::Survey;
 pub struct SurveyHostConfig {
     pub p_unobserved: Option<f64>,
     pub require_host_over_none: Option<bool>,
+    /// Replaces the floor of the deep-field catalogs that set one.
+    pub min_r_half_arcsec: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +71,9 @@ pub struct DeepFieldCatalog {
     /// circular candidate of that radius.
     #[serde(default)]
     pub r_half: Option<String>,
+    /// Floor on `r_half`, for a catalog whose radii have the PSF removed.
+    #[serde(default)]
+    pub min_r_half_arcsec: Option<f64>,
     /// Column holding the candidate's magnitude, reported with it.
     #[serde(default)]
     pub mag: Option<String>,
@@ -198,6 +203,11 @@ impl HostGalaxyConfig {
             config.require_host_over_none = own
                 .require_host_over_none
                 .unwrap_or(self.require_host_over_none);
+            if let Some(floor) = own.min_r_half_arcsec {
+                for source in &mut config.deep_fields {
+                    source.min_r_half_arcsec = source.min_r_half_arcsec.map(|_| floor);
+                }
+            }
         }
         config
     }
