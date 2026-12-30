@@ -3821,6 +3821,35 @@ mod tests {
                     &[],
                 )),
             ),
+            (
+                "Euclid_DR1_Lenses",
+                first::<EuclidLens>(one_row(
+                    &["MER_object_id", "large_system_warning"],
+                    &["RA_obj", "DEC_obj", "Expert_Score", "desi_deflector_specz"],
+                    &[
+                        "Unique_Identifier",
+                        "euclj_name",
+                        "Expert_Grade",
+                        "earliest_publication",
+                    ],
+                )),
+            ),
+            (
+                "Roman_Lenses",
+                first::<RomanLens>(one_row(
+                    &["n_probable", "n_possible", "n_no"],
+                    &["ra", "dec"],
+                    &["name", "grade", "prior_publication"],
+                )),
+            ),
+            (
+                "Gaia_DR4_Lenses",
+                first::<GaiaLens>(one_row(
+                    &["source_id_1", "source_id_2"],
+                    &["ra", "dec", "plens", "time_delay", "time_delay_err"],
+                    &["name"],
+                )),
+            ),
         ];
 
         let config =

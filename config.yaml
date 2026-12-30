@@ -1231,6 +1231,44 @@ crossmatch:
         z_bibcode: 1
         uncmaja: 1
         n_ref: 1
+    Euclid_DR1_Lenses:
+      radius: 10.0 # images of a group-scale lens are several arcseconds out
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        euclj_name: 1
+        expert_grade: 1
+        expert_score: 1
+        mer_object_id: 1
+        desi_deflector_specz: 1
+        large_system_warning: 1
+        earliest_publication: 1
+    Roman_Lenses:
+      radius: 10.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        grade: 1
+        n_probable: 1
+        n_possible: 1
+        n_no: 1
+        prior_publication: 1
+    Gaia_DR4_Lenses:
+      radius: 10.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        source_id_1: 1
+        source_id_2: 1
+        plens: 1
+        time_delay: 1
+        time_delay_err: 1
   lsst:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -1936,6 +1974,44 @@ crossmatch:
         z_bibcode: 1
         uncmaja: 1
         n_ref: 1
+    Euclid_DR1_Lenses:
+      radius: 10.0 # images of a group-scale lens are several arcseconds out
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        euclj_name: 1
+        expert_grade: 1
+        expert_score: 1
+        mer_object_id: 1
+        desi_deflector_specz: 1
+        large_system_warning: 1
+        earliest_publication: 1
+    Roman_Lenses:
+      radius: 10.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        grade: 1
+        n_probable: 1
+        n_possible: 1
+        n_no: 1
+        prior_publication: 1
+    Gaia_DR4_Lenses:
+      radius: 10.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        source_id_1: 1
+        source_id_2: 1
+        plens: 1
+        time_delay: 1
+        time_delay_err: 1
   decam:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -2538,6 +2614,44 @@ crossmatch:
         z_bibcode: 1
         uncmaja: 1
         n_ref: 1
+    Euclid_DR1_Lenses:
+      radius: 10.0 # images of a group-scale lens are several arcseconds out
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        euclj_name: 1
+        expert_grade: 1
+        expert_score: 1
+        mer_object_id: 1
+        desi_deflector_specz: 1
+        large_system_warning: 1
+        earliest_publication: 1
+    Roman_Lenses:
+      radius: 10.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        grade: 1
+        n_probable: 1
+        n_possible: 1
+        n_no: 1
+        prior_publication: 1
+    Gaia_DR4_Lenses:
+      radius: 10.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        source_id_1: 1
+        source_id_2: 1
+        plens: 1
+        time_delay: 1
+        time_delay_err: 1
   argus: {}
   roman:
     LSPSC:
@@ -3133,6 +3247,44 @@ crossmatch:
         z_bibcode: 1
         uncmaja: 1
         n_ref: 1
+    Euclid_DR1_Lenses:
+      radius: 10.0 # images of a group-scale lens are several arcseconds out
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        euclj_name: 1
+        expert_grade: 1
+        expert_score: 1
+        mer_object_id: 1
+        desi_deflector_specz: 1
+        large_system_warning: 1
+        earliest_publication: 1
+    Roman_Lenses:
+      radius: 10.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        grade: 1
+        n_probable: 1
+        n_possible: 1
+        n_no: 1
+        prior_publication: 1
+    Gaia_DR4_Lenses:
+      radius: 10.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        source_id_1: 1
+        source_id_2: 1
+        plens: 1
+        time_delay: 1
+        time_delay_err: 1
   winter:
     Gaia_DR3:
       radius: 2.0 # 2 arcseconds
@@ -3725,6 +3877,44 @@ crossmatch:
         z_bibcode: 1
         uncmaja: 1
         n_ref: 1
+    Euclid_DR1_Lenses:
+      radius: 10.0 # images of a group-scale lens are several arcseconds out
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        euclj_name: 1
+        expert_grade: 1
+        expert_score: 1
+        mer_object_id: 1
+        desi_deflector_specz: 1
+        large_system_warning: 1
+        earliest_publication: 1
+    Roman_Lenses:
+      radius: 10.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        grade: 1
+        n_probable: 1
+        n_possible: 1
+        n_no: 1
+        prior_publication: 1
+    Gaia_DR4_Lenses:
+      radius: 10.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        source_id_1: 1
+        source_id_2: 1
+        plens: 1
+        time_delay: 1
+        time_delay_err: 1
     watchlist_wtp:
       radius: 2.75 # 2.75 arcseconds, one WISE pixel
       use_distance: false
@@ -4341,6 +4531,44 @@ crossmatch:
         z_bibcode: 1
         uncmaja: 1
         n_ref: 1
+    Euclid_DR1_Lenses:
+      radius: 10.0 # images of a group-scale lens are several arcseconds out
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        euclj_name: 1
+        expert_grade: 1
+        expert_score: 1
+        mer_object_id: 1
+        desi_deflector_specz: 1
+        large_system_warning: 1
+        earliest_publication: 1
+    Roman_Lenses:
+      radius: 10.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        grade: 1
+        n_probable: 1
+        n_possible: 1
+        n_no: 1
+        prior_publication: 1
+    Gaia_DR4_Lenses:
+      radius: 10.0
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        source_id_1: 1
+        source_id_2: 1
+        plens: 1
+        time_delay: 1
+        time_delay_err: 1
   fritz:
     Gaia_DR3:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds
