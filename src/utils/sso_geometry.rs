@@ -8,7 +8,7 @@
 //! say how far away it was.
 
 use crate::utils::orbit_fit::C_AU_PER_DAY;
-use crate::utils::roman_orbit;
+use crate::utils::spacecraft;
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::LazyLock;
@@ -297,7 +297,7 @@ pub const WINTER: Site = Site {
     mpc_code: "675",
 };
 
-/// The Roman Space Telescope, MPC code 289, which [`roman_orbit`] places. The
+/// The Roman Space Telescope, MPC code 289, which [`spacecraft`] places. The
 /// longitude only starts its nights at 12h UTC.
 pub const ROMAN: Site = Site {
     longitude_deg: 0.0,
@@ -305,6 +305,15 @@ pub const ROMAN: Site = Site {
     rho_sin_phi: 0.0,
     astrometric_sigma_arcsec: 0.1,
     mpc_code: "289",
+};
+
+/// The James Webb Space Telescope, MPC code 274, placed as [`ROMAN`] is.
+pub const JWST: Site = Site {
+    longitude_deg: 0.0,
+    rho_cos_phi: 0.0,
+    rho_sin_phi: 0.0,
+    astrometric_sigma_arcsec: 0.03,
+    mpc_code: "274",
 };
 
 /// The Sun-Earth L2 point's distance from the Earth, over the Earth's from the Sun.
@@ -326,6 +335,7 @@ impl Site {
             "W84" => DECAM,
             "675" => WINTER,
             "289" => ROMAN,
+            "274" => JWST,
             _ => return OBSERVATORIES.get(code).copied(),
         })
     }
@@ -361,13 +371,13 @@ static OBSERVATORIES: LazyLock<HashMap<&'static str, Site>> = LazyLock::new(|| {
 /// a couple of au away that is still several arcseconds -- comparable to the
 /// error everything else in this module is trying to avoid.
 ///
-/// Roman is taken to be at L2 where its orbit is not tabulated.
+/// A telescope in space is taken to be at L2 where its orbit is not tabulated.
 pub fn observer_position(jd: f64, site: &Site) -> [f64; 3] {
     let earth = earth_position_utc(jd);
-    if site.mpc_code == ROMAN.mpc_code {
-        return roman_orbit::geocentric(jd).map_or_else(
+    if let Some(code) = spacecraft::code(Some(site)) {
+        return spacecraft::geocentric(code, jd).map_or_else(
             || earth.map(|v| v * (1.0 + L2_DISTANCE)),
-            |roman| offset_from(&earth, roman),
+            |position| offset_from(&earth, position),
         );
     }
     // Greenwich mean sidereal time, degrees. Good to well under a second of
@@ -389,7 +399,7 @@ pub fn observer_position(jd: f64, site: &Site) -> [f64; 3] {
 /// Where a search that ignores the size of the Earth places the observer.
 pub fn viewpoint(jd: f64, site: Option<&Site>) -> [f64; 3] {
     match site {
-        Some(site) if site.mpc_code == ROMAN.mpc_code => observer_position(jd, site),
+        Some(site) if spacecraft::code(Some(site)).is_some() => observer_position(jd, site),
         _ => earth_position_utc(jd),
     }
 }

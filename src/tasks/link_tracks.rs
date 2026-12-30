@@ -31,7 +31,9 @@ use crate::utils::discovery::{
 };
 use crate::utils::heliolinc::{default_hypotheses, link_tracklets, Conics, LinkConfig, Track};
 use crate::utils::identify::{IdentifyConfig, KnownRule};
-use crate::utils::linking::{find_tracklets, night_of, Detection, Tracklet, TrackletConfig};
+use crate::utils::linking::{find_tracklets, night_of, Detection, Rate, Tracklet, TrackletConfig};
+use crate::utils::sso_geometry::Site;
+use crate::utils::stacks::{self, StackConfig, StackTrack, Stacked};
 use crate::utils::tracks::BoundFit;
 use mongodb::bson::doc;
 use serde::{Deserialize, Serialize};
@@ -147,6 +149,14 @@ pub struct LinkTracksParams {
     // old name still deserialize.
     #[serde(default = "d_max_poor_residual", alias = "max_unbound_residual")]
     pub max_poor_residual: f64,
+    /// Link detections that carry their own rate, as stacked exposures give
+    /// them, on paths beyond the giant planets. Needs `input`, and stores
+    /// nothing: `out_tracks` takes the result.
+    #[serde(default)]
+    pub stacks: bool,
+    /// Nearest and farthest distance a stacked track may have, au.
+    #[serde(default = "d_stack_distances")]
+    pub stack_distances: [f64; 2],
     /// Identify the detections against stored tracks instead of linking.
     #[serde(default)]
     pub identify: bool,
@@ -237,6 +247,10 @@ fn d_thor_distances() -> Vec<f64> {
 fn d_thor_min_nights() -> usize {
     3
 }
+fn d_stack_distances() -> [f64; 2] {
+    let (near, far) = StackConfig::default().distances_au;
+    [near, far]
+}
 fn d_max_poor_residual() -> f64 {
     10.0
 }
@@ -294,6 +308,24 @@ impl LinkTracksParams {
         }
         if self.persist && self.dry_run {
             return Err("persist and dry_run are opposites; pick one".to_string());
+        }
+        if self.stacks {
+            if self.input.is_none() {
+                return Err("stacks needs input: alerts carry no rates".to_string());
+            }
+            if self.persist || self.dry_run {
+                return Err("stacked tracks are not stored; use out_tracks".to_string());
+            }
+            if self.thor || self.identify {
+                return Err("stacks, thor and identify are separate searches; pick one".to_string());
+            }
+            let [near, far] = self.stack_distances;
+            if !(near > 1.5 && near < far) {
+                return Err(
+                    "stack_distances must be two distances beyond 1.5 au, nearest first"
+                        .to_string(),
+                );
+            }
         }
         // The binary never needed these checked, because clap only ever handed
         // it the declared defaults. A task takes whatever JSON a client sends,
@@ -374,6 +406,53 @@ struct DumpRow {
     sigmapsf: Option<f64>,
     #[serde(default)]
     fid: Option<i32>,
+    /// Observatory the position was measured from, the survey's own if absent.
+    #[serde(default)]
+    mpc_code: Option<String>,
+    /// Error of this position along each axis, arcseconds.
+    #[serde(default)]
+    position_sigma: Option<f64>,
+    /// Degrees/day along a great circle, with the error along each axis.
+    #[serde(default)]
+    ra_rate: Option<f64>,
+    #[serde(default)]
+    dec_rate: Option<f64>,
+    #[serde(default)]
+    rate_sigma: Option<f64>,
+}
+
+impl DumpRow {
+    fn site(&self) -> Result<Option<Site>, String> {
+        let site = match &self.mpc_code {
+            Some(code) => {
+                Some(Site::from_mpc_code(code).ok_or(format!("unknown observatory {code}"))?)
+            }
+            None => None,
+        };
+        let Some(sigma) = self.position_sigma else {
+            return Ok(site);
+        };
+        if !(sigma > 0.0 && sigma.is_finite()) {
+            return Err(format!("position_sigma of {} is not positive", self.id));
+        }
+        Ok(Some(Site {
+            astrometric_sigma_arcsec: sigma,
+            ..site.unwrap_or(crate::utils::sso_geometry::ZTF)
+        }))
+    }
+
+    fn rate(&self) -> Result<Option<Rate>, String> {
+        match (self.ra_rate, self.dec_rate, self.rate_sigma) {
+            (Some(ra), Some(dec), Some(sigma)) if sigma > 0.0 && sigma.is_finite() => {
+                Ok(Some(Rate { ra, dec, sigma }))
+            }
+            (None, None, None) => Ok(None),
+            _ => Err(format!(
+                "{} needs ra_rate, dec_rate and a positive rate_sigma together",
+                self.id
+            )),
+        }
+    }
 }
 
 /// Detections, and the `ssnamenr` label for those that carry one.
@@ -382,22 +461,27 @@ struct DumpRow {
 /// detections rather than being looked up again later.
 type Labelled = (Vec<Detection>, HashMap<i64, String>);
 
-/// Detections from a JSONL dump, with labels where the rows carry them.
-fn load_file(path: &str) -> Result<Labelled, Box<dyn std::error::Error>> {
+/// Detections from a JSONL dump, with labels and rates where the rows carry
+/// them.
+fn load_file(path: &str) -> Result<(Labelled, HashMap<i64, Rate>), Box<dyn std::error::Error>> {
     let text = std::fs::read_to_string(path)?;
     let mut detections = Vec::new();
     let mut labels = HashMap::new();
+    let mut rates = HashMap::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let row: DumpRow = serde_json::from_str(line)?;
         let id: i64 = row.id.parse()?;
+        let site = row.site()?;
+        if let Some(rate) = row.rate()? {
+            rates.insert(id, rate);
+        }
         if let Some(name) = row.ssnamenr {
             labels.insert(id, name);
         }
         detections.push(Detection {
             id,
-            // The dump is this survey's own rows, which is what `None` means:
-            // `persist_tracks` reads it as the default site.
-            site: None,
+            // `None` is the survey's own site to `persist_tracks`.
+            site,
             jd: row.jd,
             ra: row.ra,
             dec: row.dec,
@@ -406,7 +490,7 @@ fn load_file(path: &str) -> Result<Labelled, Box<dyn std::error::Error>> {
             band: ztf_band(row.fid),
         });
     }
-    Ok((detections, labels))
+    Ok(((detections, labels), rates))
 }
 
 /// How well the tracklets reproduce the `ssnamenr` labels.
@@ -551,11 +635,127 @@ fn dump_clusters(
     Ok(clusters.len())
 }
 
+/// Write each stacked track as a JSON line, mirroring `dump_tracks`.
+fn dump_stacks(
+    path: &str,
+    tracks: &[StackTrack],
+    stacked: &[Stacked],
+    known: &[Option<String>],
+) -> Result<usize, Box<dyn std::error::Error>> {
+    use std::io::Write;
+    let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    for (i, track) in tracks.iter().enumerate() {
+        let epochs: Vec<serde_json::Value> = track
+            .members
+            .iter()
+            .map(|&m| {
+                let Stacked { detection: d, rate } = &stacked[m];
+                serde_json::json!({
+                    "candid": d.id.to_string(),
+                    "jd": d.jd,
+                    "ra": d.ra,
+                    "dec": d.dec,
+                    "mag": d.mag,
+                    "ra_rate": rate.ra,
+                    "dec_rate": rate.dec,
+                })
+            })
+            .collect();
+        let line = serde_json::json!({
+            "track_id": format!("boom_stack_{i:06}"),
+            "n_detections": track.members.len(),
+            "chi2": track.chi2,
+            "degrees_of_freedom": track.degrees_of_freedom,
+            "excess": track.excess(),
+            "neighbors": track.neighbors,
+            "distance_au": track.distance_au,
+            "distance_sigma_au": track.distance_sigma_au,
+            "epoch_jd": track.epoch_jd,
+            "orbit": track.orbit.as_ref().map(|fit| fit.elements),
+            "orbit_residual_arcsec": track.orbit.as_ref().map(|fit| fit.rms_arcsec),
+            "known_designation": known.get(i).cloned().flatten(),
+            "epochs": epochs,
+        });
+        writeln!(file, "{line}")?;
+    }
+    file.flush()?;
+    Ok(tracks.len())
+}
+
+/// Link stacked detections, which bring a rate each.
+async fn run_stacks(
+    ctx: &TaskContext,
+    params: &LinkTracksParams,
+    detections: &[Detection],
+    rates: &HashMap<i64, Rate>,
+    db: &mongodb::Database,
+) -> serde_json::Value {
+    let stacked: Vec<Stacked> = detections
+        .iter()
+        .filter_map(|&detection| {
+            let rate = *rates.get(&detection.id)?;
+            Some(Stacked { detection, rate })
+        })
+        .collect();
+    if stacked.len() < detections.len() {
+        ctx.warn(format!(
+            "{} detection(s) without a rate are left out",
+            detections.len() - stacked.len()
+        ));
+    }
+    let [near, far] = params.stack_distances;
+    let cfg = StackConfig {
+        distances_au: (near, far),
+        min_nights: params.min_nights,
+        min_detections: params.min_detections.max(3),
+        ..Default::default()
+    };
+    let tracks = stacks::link(&stacked, &cfg);
+    ctx.info(format!(
+        "{} track(s) from {} stacked detection(s)",
+        tracks.len(),
+        stacked.len()
+    ));
+    let known = if params.match_known {
+        let ids = |t: &StackTrack| t.members.iter().map(|&m| stacked[m].detection.id).collect();
+        let groups: Vec<Vec<i64>> = tracks.iter().map(ids).collect();
+        match_known(ctx, db, &groups, detections, params).await
+    } else {
+        Vec::new()
+    };
+    let mut result = serde_json::json!({
+        "mode": "stacks",
+        "detections": stacked.len(),
+        "tracks": tracks.len(),
+        "catalogued": known.iter().filter(|k| k.is_some()).count(),
+    });
+    if let Some(name) = &params.out_tracks {
+        if let Some(path) = write_dump(ctx, name, |path| {
+            dump_stacks(path, &tracks, &stacked, &known)
+        }) {
+            result["written_to"] = serde_json::json!(path);
+        }
+    }
+    for t in tracks.iter().take(params.show) {
+        info!(
+            "stacked n={} r={:.2} au chi2={:.1}/{} neighbors={}",
+            t.members.len(),
+            t.distance_au,
+            t.chi2,
+            t.degrees_of_freedom,
+            t.neighbors
+        );
+    }
+    result
+}
+
 /// Recover objects without tracklets, in the manner of THOR.
+#[allow(clippy::too_many_arguments)]
 async fn run_thor(
     ctx: &TaskContext,
     params: &LinkTracksParams,
     detections: &[Detection],
+    rates: &HashMap<i64, Rate>,
     labels: &HashMap<i64, String>,
     db: &mongodb::Database,
     stop: &Stop,
@@ -589,6 +789,7 @@ async fn run_thor(
         // costs about thirty times as much, so it belongs behind a parameter
         // of its own rather than arriving silently with a merge.
         conics: Conics::Bound,
+        rates: rates.clone(),
     };
     let cfg = &search.config;
     let kept: Vec<(thor::Cluster, Verdict)> = thor_clusters(detections, &search);
@@ -1051,7 +1252,7 @@ pub async fn run(
         .map_err(super::TaskError::InvalidParams)?;
     let db = ctx.db().clone();
 
-    let (detections, labels) = match &params.input {
+    let ((detections, labels), rates) = match &params.input {
         Some(name) => {
             let path = staged_dir().join(name);
             ctx.info(format!("reading staged detections from {}", path.display()));
@@ -1075,9 +1276,10 @@ pub async fn run(
                     ""
                 }
             ));
-            load_window(&db, jd_start, params.span, params.drb, params.known, region)
+            let loaded = load_window(&db, jd_start, params.span, params.drb, params.known, region)
                 .await
-                .map_err(failed)?
+                .map_err(failed)?;
+            (loaded, HashMap::new())
         }
     };
     ctx.info(format!(
@@ -1106,8 +1308,16 @@ pub async fn run(
     let watcher = watch_for_cancel(ctx, stop.clone());
     let _guard = AbortOnDrop(watcher);
 
+    if params.stacks {
+        let result = run_stacks(ctx, &params, &detections, &rates, &db).await;
+        return if ctx.is_canceled() {
+            Err(super::TaskError::Canceled)
+        } else {
+            Ok(result)
+        };
+    }
     if params.thor {
-        let result = run_thor(ctx, &params, &detections, &labels, &db, &stop).await;
+        let result = run_thor(ctx, &params, &detections, &rates, &labels, &db, &stop).await;
         return if ctx.is_canceled() {
             Err(super::TaskError::Canceled)
         } else {
@@ -1293,6 +1503,34 @@ pub async fn run(
 mod tests {
     use super::*;
 
+    /// Id, time, place, and rates in arcseconds a day.
+    const STAGED: [(&str, f64, f64, f64, f64, f64); 3] = [
+        (
+            "165639",
+            2459969.63000345,
+            209.456376102,
+            -10.955542892,
+            9.65026,
+            -1.79803,
+        ),
+        (
+            "165923",
+            2459974.12439648,
+            209.464168771,
+            -10.956593619,
+            2.86390,
+            0.28722,
+        ),
+        (
+            "166282",
+            2459980.21416713,
+            209.461647772,
+            -10.953402463,
+            -5.82162,
+            3.77468,
+        ),
+    ];
+
     fn params() -> LinkTracksParams {
         serde_json::from_value(serde_json::json!({})).expect("every field has a default")
     }
@@ -1355,6 +1593,87 @@ mod tests {
         p.persist = true;
         p.dry_run = true;
         assert!(p.validate_params().is_err());
+    }
+
+    #[test]
+    fn stacked_tracks_are_never_stored() {
+        let mut p = params();
+        p.stacks = true;
+        assert!(p.validate_params().is_err(), "alerts have no rates to link");
+        p.input = Some("jwst.jsonl".to_string());
+        assert!(p.validate_params().is_ok());
+        p.persist = true;
+        assert!(p.validate_params().is_err());
+        p.persist = false;
+        p.stack_distances = [150.0, 22.0];
+        assert!(p.validate_params().is_err());
+    }
+
+    #[test]
+    fn a_staged_row_brings_its_own_site_error_and_rate() {
+        let row = |extra: serde_json::Value| -> DumpRow {
+            let mut v =
+                serde_json::json!({ "id": "7", "jd": 2459970.0, "ra": 209.4, "dec": -10.8 });
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(v).unwrap()
+        };
+        let plain = row(serde_json::json!({}));
+        assert_eq!((plain.site(), plain.rate()), (Ok(None), Ok(None)));
+        let jwst = row(serde_json::json!({
+            "mpc_code": "274", "position_sigma": 0.012,
+            "ra_rate": -0.001, "dec_rate": 0.0002, "rate_sigma": 0.00005,
+        }));
+        let site = jwst.site().unwrap().unwrap();
+        assert_eq!(
+            (site.mpc_code, site.astrometric_sigma_arcsec),
+            ("274", 0.012)
+        );
+        assert_eq!(jwst.rate().unwrap().unwrap().ra, -0.001);
+        assert!(row(serde_json::json!({ "ra_rate": 0.1 })).rate().is_err());
+        assert!(row(serde_json::json!({ "mpc_code": "nowhere" }))
+            .site()
+            .is_err());
+    }
+
+    #[test]
+    fn a_staged_file_comes_back_as_tracks() {
+        let dir = std::env::temp_dir().join(format!("boom_stacks_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (staged, written) = (dir.join("in.jsonl"), dir.join("out.jsonl"));
+        // One object of the 2023 JWST field, seen on three nights.
+        let rows = STAGED.map(|(id, jd, ra, dec, ra_rate, dec_rate)| {
+            serde_json::json!({
+                "id": id, "jd": jd, "ra": ra, "dec": dec, "mpc_code": "274",
+                "position_sigma": 0.0105, "ra_rate": ra_rate / 3600.0,
+                "dec_rate": dec_rate / 3600.0, "rate_sigma": 0.25 / 3600.0,
+                "magpsf": 26.7, "sigmapsf": 0.02,
+            })
+            .to_string()
+        });
+        std::fs::write(&staged, rows.join("\n")).unwrap();
+        let ((detections, _), rates) = load_file(staged.to_str().unwrap()).unwrap();
+        let stacked: Vec<Stacked> = detections
+            .iter()
+            .map(|&detection| Stacked {
+                detection,
+                rate: rates[&detection.id],
+            })
+            .collect();
+        let tracks = stacks::link(&stacked, &StackConfig::default());
+        dump_stacks(written.to_str().unwrap(), &tracks, &stacked, &[]).unwrap();
+        let text = std::fs::read_to_string(&written).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let rows: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["epochs"].as_array().unwrap().len(), 3);
+        // 41.07 au in the published list.
+        assert!((rows[0]["distance_au"].as_f64().unwrap() - 41.07).abs() < 0.05);
+        assert!((rows[0]["orbit"]["incl"].as_f64().unwrap() - 1.1).abs() < 0.2);
     }
 
     #[test]

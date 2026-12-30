@@ -5,9 +5,8 @@ use crate::utils::linking::{angular_separation_deg, night_of, Detection};
 use crate::utils::orbit_fit::{
     fit_within, predict_radec, predict_radec_seen_from, within_sigmas, Observation, OrbitFit,
 };
-use crate::utils::sso_geometry::{
-    norm, observer_position, viewpoint, Site, EARTH_RADIUS_AU, ROMAN,
-};
+use crate::utils::spacecraft;
+use crate::utils::sso_geometry::{norm, observer_position, viewpoint, Site, EARTH_RADIUS_AU};
 use crate::utils::tracks::{bridged, member_of, within_reach};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -193,20 +192,20 @@ impl Night {
 }
 
 pub struct Pool {
-    nights: BTreeMap<(i64, bool), Night>,
+    nights: BTreeMap<(i64, Option<&'static str>), Night>,
     taken: HashSet<i64>,
 }
 
 impl Pool {
     pub fn new(detections: impl IntoIterator<Item = Detection>, site: &Site) -> Self {
         let mut observers: HashMap<(u64, Option<&str>), [f64; 3]> = HashMap::new();
-        let mut nights: BTreeMap<(i64, bool), Vec<(Detection, [f64; 3])>> = BTreeMap::new();
+        let mut nights: BTreeMap<_, Vec<(Detection, [f64; 3])>> = BTreeMap::new();
         for d in detections {
             let observer = *observers
                 .entry((d.jd.to_bits(), d.site.map(|s| s.mpc_code)))
                 .or_insert_with(|| observer_of(&d, site));
             nights
-                .entry((d.night(), d.site == Some(ROMAN)))
+                .entry((d.night(), spacecraft::code(d.site.as_ref())))
                 .or_default()
                 .push((d, observer));
         }
@@ -399,7 +398,7 @@ mod tests {
     use crate::utils::identify::predict_radec_from;
     use crate::utils::orbit_fit::fit_orbit;
     use crate::utils::sso_geometry::{
-        earth_position_utc, heliocentric_position, OrbitalElements, ZTF,
+        earth_position_utc, heliocentric_position, OrbitalElements, ROMAN, ZTF,
     };
 
     fn object(mean_anomaly: f64) -> OrbitalElements {

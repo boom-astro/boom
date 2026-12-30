@@ -11,9 +11,10 @@ use crate::utils::linking::{angular_separation_deg, tangent_plane, Detection, Tr
 use crate::utils::mpcorb::is_comet_designation;
 use crate::utils::orbit_fit::C_AU_PER_DAY;
 pub use crate::utils::outburst::median;
+use crate::utils::spacecraft;
 use crate::utils::sso_geometry::{
     earth_position_utc, heliocentric_position, observer_position, viewpoint, OrbitalElements, Site,
-    ROMAN, TT_MINUS_UTC_DAYS, ZTF,
+    TT_MINUS_UTC_DAYS, ZTF,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -267,16 +268,16 @@ pub fn identify(
     orbits: &[OrbitEntry],
     cfg: &IdentifyConfig,
 ) -> Vec<Match> {
-    let mut by_night: HashMap<(i64, bool), Vec<&Detection>> = HashMap::new();
+    let mut by_night: HashMap<_, Vec<&Detection>> = HashMap::new();
     for d in detections {
         by_night
-            .entry((d.night(), d.site == Some(ROMAN)))
+            .entry((d.night(), spacecraft::code(d.site.as_ref())))
             .or_default()
             .push(d);
     }
 
     // Sorted, since a HashMap's order would carry into `matches`.
-    let mut nights: Vec<((i64, bool), Vec<&Detection>)> = by_night.into_iter().collect();
+    let mut nights: Vec<_> = by_night.into_iter().collect();
     nights.sort_by_key(|(night, _)| *night);
 
     let mut matches = Vec::new();
@@ -493,10 +494,10 @@ pub fn known_tracklets(
     rule: &MotionRule,
 ) -> Vec<Option<String>> {
     let by_id: HashMap<i64, &Detection> = detections.iter().map(|d| (d.id, d)).collect();
-    let mut by_night: HashMap<(i64, bool), Vec<usize>> = HashMap::new();
+    let mut by_night: HashMap<_, Vec<usize>> = HashMap::new();
     for (k, t) in tracklets.iter().enumerate() {
         by_night
-            .entry((t.night(), t.site == Some(ROMAN)))
+            .entry((t.night(), spacecraft::code(t.site.as_ref())))
             .or_default()
             .push(k);
     }

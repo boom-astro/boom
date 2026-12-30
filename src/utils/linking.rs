@@ -77,6 +77,15 @@ impl Detection {
     }
 }
 
+/// A rate measured in one detection, degrees/day along a great circle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rate {
+    pub ra: f64,
+    pub dec: f64,
+    /// Along each axis.
+    pub sigma: f64,
+}
+
 /// Bounds a tracklet must satisfy to be believable.
 #[derive(Debug, Clone)]
 pub struct TrackletConfig {

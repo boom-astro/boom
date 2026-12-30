@@ -15,8 +15,9 @@
 //! it is self-contained enough to move into its own crate alongside
 //! `villar-pso` when the kernels are written.
 
-use crate::utils::linking::{tangent_plane, Detection};
+use crate::utils::linking::{tangent_plane, Detection, Rate};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Where the test orbit appears, at each epoch the detections were taken.
 ///
@@ -116,6 +117,12 @@ pub struct Cluster {
     pub nights: usize,
 }
 
+/// Step a measured rate is carried into the co-moving frame over, days.
+const RATE_STEP_DAYS: f64 = 0.01;
+
+/// How far a measured rate may be from a trial drift, sigma.
+const RATE_SIGMAS: f64 = 3.5;
+
 /// A detection projected into the co-moving frame, degrees.
 #[derive(Debug, Clone, Copy)]
 pub struct Projected {
@@ -124,13 +131,33 @@ pub struct Projected {
     pub night: i64,
     pub x: f64,
     pub y: f64,
+    /// Its own drift in the frame, where it was measured.
+    pub drift: Option<Rate>,
 }
 
 /// Project every detection into the frame co-moving with the test orbit.
 ///
 /// Detections outside `max_offset_deg` of the test orbit are dropped, since a
 /// test orbit only speaks for its own neighbourhood.
-pub fn project(detections: &[Detection], track: &TestOrbitTrack, cfg: &Config) -> Vec<Projected> {
+pub fn project(
+    detections: &[Detection],
+    rates: &HashMap<i64, Rate>,
+    track: &TestOrbitTrack,
+    cfg: &Config,
+) -> Vec<Projected> {
+    let drift = |d: &Detection, rate: &Rate| -> Option<Rate> {
+        let at = |dt: f64| {
+            let (ra0, dec0) = track.at(d.jd + dt)?;
+            let ra = d.ra + rate.ra * dt / d.dec.to_radians().cos().max(1e-6);
+            tangent_plane(ra, d.dec + rate.dec * dt, ra0, dec0)
+        };
+        let (a, b) = (at(-RATE_STEP_DAYS)?, at(RATE_STEP_DAYS)?);
+        Some(Rate {
+            ra: (b.0 - a.0) / (2.0 * RATE_STEP_DAYS),
+            dec: (b.1 - a.1) / (2.0 * RATE_STEP_DAYS),
+            sigma: rate.sigma,
+        })
+    };
     detections
         .iter()
         .filter_map(|d| {
@@ -142,6 +169,7 @@ pub fn project(detections: &[Detection], track: &TestOrbitTrack, cfg: &Config) -
                 night: d.night(),
                 x,
                 y,
+                drift: rates.get(&d.id).and_then(|rate| drift(d, rate)),
             })
         })
         .collect()
@@ -159,24 +187,33 @@ pub fn cluster(projected: &[Projected], cfg: &Config) -> Vec<Cluster> {
     let cell = cfg.cluster_radius_arcsec / 3600.0;
     let steps = cfg.rate_steps.max(1);
     let span = cfg.max_residual_rate_deg_per_day;
+    let step = 2.0 * span / (steps - 1).max(1) as f64;
 
     let mut found: Vec<Cluster> = Vec::new();
     for ix in 0..steps {
         let vx = rate_at(ix, steps, span);
         for iy in 0..steps {
             let vy = rate_at(iy, steps, span);
+            // A detection that measured its own rate only joins drifts like it.
+            let moving: Vec<usize> = (0..projected.len())
+                .filter(|&k| {
+                    projected[k].drift.is_none_or(|rate| {
+                        (rate.ra - vx).hypot(rate.dec - vy) <= RATE_SIGMAS * rate.sigma + step
+                    })
+                })
+                .collect();
             // Shift every detection by the trial drift, then group what lands
             // together. Cells only shortlist neighbours: membership is decided
             // on distance, so a cluster straddling a boundary stays whole.
-            let shifted: Vec<(f64, f64)> = projected
+            let shifted: Vec<(f64, f64)> = moving
                 .iter()
-                .map(|p| {
+                .map(|&k| {
+                    let p = &projected[k];
                     let dt = p.jd - t0;
                     (p.x - vx * dt, p.y - vy * dt)
                 })
                 .collect();
-            let mut grid: std::collections::HashMap<(i64, i64), Vec<usize>> =
-                std::collections::HashMap::new();
+            let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
             for (k, (x, y)) in shifted.iter().enumerate() {
                 grid.entry(((x / cell).floor() as i64, (y / cell).floor() as i64))
                     .or_default()
@@ -217,6 +254,7 @@ pub fn cluster(projected: &[Projected], cfg: &Config) -> Vec<Cluster> {
                         }
                     }
                 }
+                members.iter_mut().for_each(|m| *m = moving[*m]);
                 members.sort_unstable();
                 groups.push(members);
             }
@@ -313,7 +351,7 @@ fn summarise(members: &[usize], projected: &[Projected], vx: f64, vy: f64) -> Cl
 
 /// Project and cluster in one call.
 pub fn recover(detections: &[Detection], track: &TestOrbitTrack, cfg: &Config) -> Vec<Cluster> {
-    cluster(&project(detections, track, cfg), cfg)
+    cluster(&project(detections, &HashMap::new(), track, cfg), cfg)
 }
 
 #[cfg(test)]
