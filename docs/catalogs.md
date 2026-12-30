@@ -365,6 +365,10 @@ fallback redshift list of the credible-level search, which takes the best
 level over every catalogued galaxy near an alert without a reliable host:
 COSMOS-Web averages about six galaxies within 4".
 
+COSMOS-Web radii have the PSF removed and are about five times smaller than
+COSMOS2020's, so `min_r_half_arcsec` raises them to at least 0.2", or 0.4" for
+Roman (`host_galaxy.surveys.roman`).
+
 ### The two Legacy Survey releases
 
 DR9 and DR10 are separate collections, `LSDR9` and `LSDR10`. DR10.1 is read

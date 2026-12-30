@@ -507,7 +507,9 @@ fn add_deep_field_galaxies(
 }
 
 fn galaxy_from_deep_field(doc: &Document, source: &DeepFieldCatalog) -> Option<GalaxyCandidate> {
-    let r_half = opt_f64(doc, source.r_half.as_deref()?).filter(|r| *r > 0.0)?;
+    let r_half = opt_f64(doc, source.r_half.as_deref()?)
+        .filter(|r| *r > 0.0)?
+        .max(source.min_r_half_arcsec.unwrap_or(0.0));
     let redshift = opt_f64(doc, &source.z).filter(|z| *z > 0.0)?;
     Some(GalaxyCandidate {
         ra: opt_f64(doc, "ra")?,
@@ -1103,6 +1105,7 @@ mod tests {
             z_low: low.to_string(),
             z_high: high.to_string(),
             r_half: None,
+            min_r_half_arcsec: None,
             mag: None,
         };
         HostGalaxyConfig {
@@ -1192,6 +1195,7 @@ mod tests {
                 z_low: "lp_zpdf_l68".to_string(),
                 z_high: "lp_zpdf_u68".to_string(),
                 r_half: Some("r_half_arcsec".to_string()),
+                min_r_half_arcsec: None,
                 mag: None,
             },
         );
