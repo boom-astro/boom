@@ -6,6 +6,7 @@
 
 use flare::spatial::great_circle_distance;
 use mongodb::bson::{Bson, Document};
+use std::collections::HashMap;
 
 use crate::utils::spatial::get_opt_f64_from_doc as opt_f64;
 
@@ -46,6 +47,8 @@ pub const NED_REQUIRED_KEYS: &[&str] = &[
     "Diam",
     "Diam_ba",
     "Diam_pa",
+    "Diam_ra",
+    "Diam_dec",
     "Diam_survey",
     "m_Ks",
     "DistMpc",
@@ -308,8 +311,10 @@ pub fn collect_galaxies(
             add_deep_field_redshift(galaxy, xmatches, config);
         }
     }
-    let legacy = legacy_rows(xmatches, config).map_or(&[][..], |(_, rows)| rows);
-    merge_duplicate_listings(galaxies, legacy, config)
+    let off_centre = ned
+        .map(|rows| offsets_from_ellipse_centre(rows))
+        .unwrap_or_default();
+    merge_duplicate_listings(galaxies, &off_centre, config)
 }
 
 /// NED-LVS lists some galaxies under several names, and Legacy Survey and
@@ -325,13 +330,13 @@ pub fn collect_galaxies(
 /// numbered members of one system (`NED01`, `NED02`) are never merged.
 pub(super) fn merge_duplicate_listings(
     galaxies: Vec<GalaxyCandidate>,
-    legacy: &[Document],
+    ned_off_centre: &HashMap<String, f64>,
     config: &HostGalaxyConfig,
 ) -> Vec<GalaxyCandidate> {
     let mut largest_first: Vec<usize> = (0..galaxies.len()).collect();
     // Among listings of exactly the same size, numbered members listed with another
-    // member go first, then one with a spectroscopic redshift, then the one nearest the
-    // centre of the ellipse, and then they are ordered by position, so which one is kept
+    // member go first, then the one nearest the centre of the ellipse, then one with a
+    // spectroscopic redshift, and then they are ordered by position, so which one is kept
     // does not depend on the order the catalogs returned them in.
     let is_paired_member: Vec<bool> = galaxies
         .iter()
@@ -339,7 +344,14 @@ pub(super) fn merge_duplicate_listings(
         .collect();
     let off_centre: Vec<f64> = galaxies
         .iter()
-        .map(|g| offset_from_ellipse_centre(g, legacy, config))
+        .map(|g| {
+            g.objname
+                .as_ref()
+                .filter(|_| g.catalog.as_deref() == Some(NED))
+                .and_then(|name| ned_off_centre.get(name))
+                .copied()
+                .unwrap_or(f64::INFINITY)
+        })
         .collect();
     largest_first.sort_by(|&i, &j| {
         let (a, b) = (&galaxies[i], &galaxies[j]);
@@ -347,17 +359,19 @@ pub(super) fn merge_duplicate_listings(
             .cmp(&is_galaxy_group(b))
             .then_with(|| b.a_arcsec.total_cmp(&a.a_arcsec))
             .then_with(|| is_paired_member[j].cmp(&is_paired_member[i]))
+            .then_with(|| off_centre[i].total_cmp(&off_centre[j]))
             .then_with(|| {
                 spectroscopic_redshift(b)
                     .is_some()
                     .cmp(&spectroscopic_redshift(a).is_some())
             })
-            .then_with(|| off_centre[i].total_cmp(&off_centre[j]))
             .then_with(|| a.ra.total_cmp(&b.ra))
             .then_with(|| a.dec.total_cmp(&b.dec))
     });
     let mut slots: Vec<Option<GalaxyCandidate>> = galaxies.into_iter().map(Some).collect();
     let mut kept: Vec<(usize, Ellipse)> = Vec::new();
+    // The numbered members each kept listing has absorbed.
+    let mut absorbed: Vec<(usize, GalaxyCandidate)> = Vec::new();
     for i in largest_first {
         let Some(galaxy) = slots[i].as_ref() else {
             continue;
@@ -366,6 +380,9 @@ pub(super) fn merge_duplicate_listings(
             let other = slots[*k].as_ref()?;
             (other.catalog == galaxy.catalog
                 && !are_different_members(other, galaxy)
+                && !absorbed
+                    .iter()
+                    .any(|(by, member)| by == k && are_different_members(member, galaxy))
                 && compute_dlr(galaxy.ra, galaxy.dec, other.ra, other.dec, ellipse)
                     .fractional_offset
                     <= config.duplicate_max_dlr
@@ -376,6 +393,9 @@ pub(super) fn merge_duplicate_listings(
             Some(k) => {
                 let duplicate = slots[i].take().expect("listing visited once");
                 if let Some(galaxy) = slots[k].as_mut() {
+                    if system_member(&duplicate).is_some() {
+                        absorbed.push((k, duplicate.clone()));
+                    }
                     adopt_spectroscopic_redshift(galaxy, duplicate);
                 }
             }
@@ -389,42 +409,20 @@ pub(super) fn merge_duplicate_listings(
     slots.into_iter().flatten().collect()
 }
 
-/// How far in arcsec a NED-LVS listing lies from the centre of its ellipse. NED-LVS
-/// gives no centre apart from the listing's own position, so the centre is taken from
-/// the brightest Legacy Survey galaxy in r inside the ellipse.
-/// Infinite for other catalogs, and where no Legacy galaxy lies inside.
-fn offset_from_ellipse_centre(
-    galaxy: &GalaxyCandidate,
-    legacy: &[Document],
-    config: &HostGalaxyConfig,
-) -> f64 {
-    if galaxy.catalog.as_deref() != Some(NED) {
-        return f64::INFINITY;
-    }
-    let Ok(ellipse) = Ellipse::from_candidate(galaxy, config.min_axis_arcsec) else {
-        return f64::INFINITY;
-    };
-    legacy
-        .iter()
-        .filter(|doc| {
-            opt_string(doc, "objtype").is_none_or(|t| {
-                !config
-                    .star_type_values
-                    .iter()
-                    .any(|star| star.eq_ignore_ascii_case(&t))
-            })
-        })
+/// How far in arcsec each NED-LVS listing lies from the centre of its ellipse
+/// (`Diam_ra`, `Diam_dec`), by name. Rows without a centre are left out.
+fn offsets_from_ellipse_centre(rows: &[Document]) -> HashMap<String, f64> {
+    rows.iter()
         .filter_map(|doc| {
-            let (ra, dec) = (opt_f64(doc, "ra")?, opt_f64(doc, "dec")?);
-            let flux = opt_f64(doc, "flux_r").filter(|f| *f > 0.0)?;
-            let inside =
-                compute_dlr(ra, dec, galaxy.ra, galaxy.dec, &ellipse).fractional_offset <= 1.0;
-            inside.then_some((flux, ra, dec))
+            let offset = great_circle_distance(
+                opt_f64(doc, "ra")?,
+                opt_f64(doc, "dec")?,
+                opt_f64(doc, "Diam_ra")?,
+                opt_f64(doc, "Diam_dec")?,
+            ) * 3600.0;
+            Some((opt_objname(doc, "_id")?, offset))
         })
-        .max_by(|a, b| a.0.total_cmp(&b.0))
-        .map_or(f64::INFINITY, |(_, ra, dec)| {
-            great_circle_distance(galaxy.ra, galaxy.dec, ra, dec) * 3600.0
-        })
+        .collect()
 }
 
 fn is_galaxy_group(galaxy: &GalaxyCandidate) -> bool {
@@ -434,15 +432,17 @@ fn is_galaxy_group(galaxy: &GalaxyCandidate) -> bool {
 /// Whether two names are different numbered members of one system, such as
 /// `NGC 3690 NED01` and `NGC 3690 NED02`.
 fn are_different_members(a: &GalaxyCandidate, b: &GalaxyCandidate) -> bool {
-    fn member(galaxy: &GalaxyCandidate) -> Option<(&str, &str)> {
-        let (system, number) = galaxy.objname.as_deref()?.rsplit_once(" NED")?;
-        let numbered = !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit());
-        numbered.then_some((system, number))
-    }
     matches!(
-        (member(a), member(b)),
+        (system_member(a), system_member(b)),
         (Some((system_a, a)), Some((system_b, b))) if system_a == system_b && a != b
     )
+}
+
+/// The system and number of a numbered member, such as (`NGC 3690`, `01`).
+fn system_member(galaxy: &GalaxyCandidate) -> Option<(&str, &str)> {
+    let (system, number) = galaxy.objname.as_deref()?.rsplit_once(" NED")?;
+    let numbered = !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit());
+    numbered.then_some((system, number))
 }
 
 fn spectroscopic_redshift(galaxy: &GalaxyCandidate) -> Option<f64> {
@@ -1811,28 +1811,40 @@ mod duplicate_tests {
 
     #[test]
     fn among_equal_sizes_the_listing_nearest_the_ellipse_centre_is_kept() {
-        // "elsewhere" is first by position, so only the Legacy galaxy ranks it second.
-        let run = |rows: Vec<Document>| {
-            let config = HostGalaxyConfig::default();
-            let mut xmatches = HashMap::new();
-            xmatches.insert(config.ned_catalog.clone(), rows);
-            let galaxy = doc! {
-                "ra": RA,
-                "dec": DEC + 8.0 / 3600.0,
-                "objtype": "SER",
-                "flux_r": 100.0_f64,
-            };
-            xmatches.insert(config.ls_dr10_catalog.clone(), vec![galaxy]);
-            collect_galaxies(&xmatches, &config)
+        // "elsewhere" is first by position and has the only spectrum, so only the
+        // ellipse centre ranks it second.
+        let rows = || {
+            [
+                ned("elsewhere", 0.0, Some((0.05, "SPEC"))),
+                ned("centre", 8.0, None),
+            ]
+            .map(|mut row| {
+                row.insert("Diam_ra", RA);
+                row.insert("Diam_dec", DEC + 8.0 / 3600.0);
+                row
+            })
         };
-        let rows = || [ned("elsewhere", 0.0, None), ned("centre", 8.0, None)];
         let [elsewhere, centre] = rows();
-        let forward = run(vec![elsewhere, centre]);
+        let forward = collect_ned(vec![elsewhere, centre]);
         let [elsewhere, centre] = rows();
-        let backward = run(vec![centre, elsewhere]);
+        let backward = collect_ned(vec![centre, elsewhere]);
         for galaxies in [forward, backward] {
             assert_eq!(names(&galaxies), ["centre"]);
+            assert_eq!(galaxies[0].redshift, Some(0.05));
         }
+    }
+
+    #[test]
+    fn a_listing_absorbs_only_one_numbered_member_of_a_system() {
+        let mut alias = ned("alias", 0.0, None);
+        alias.insert("Diam", 130.0_f64);
+        let galaxies = collect_ned(vec![
+            alias,
+            ned("MCG -01-03-008 NED01", 3.0, None),
+            ned("MCG -01-03-008 NED02", 6.0, None),
+        ]);
+        assert_eq!(galaxies.len(), 2);
+        assert!(names(&galaxies).contains(&"alias"));
     }
 
     #[test]
@@ -1939,7 +1951,7 @@ mod duplicate_tests {
         other.catalog = Some(crate::catalogs::PS1_HOSTS_COLLECTION.to_string());
         other.a_arcsec /= 2.0;
         assert_eq!(
-            merge_duplicate_listings(vec![ned_galaxy, other], &[], &config).len(),
+            merge_duplicate_listings(vec![ned_galaxy, other], &HashMap::new(), &config).len(),
             2
         );
     }
