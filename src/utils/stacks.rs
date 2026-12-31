@@ -22,6 +22,8 @@ const PASS_DAYS: f64 = 0.05;
 const CELL_ARCSEC: f64 = 10.0;
 /// Half the step the observer's velocity is differenced over, days.
 const HALF_STEP_DAYS: f64 = 0.01;
+/// Distances tried when asking whether a path is bound.
+const DISTANCE_STEPS: usize = 20;
 /// How much chi2 the radial velocity must take off to be worth fitting.
 const RADIAL_GAIN: f64 = 9.0;
 
@@ -363,18 +365,23 @@ impl<'a> Linker<'a> {
         })
     }
 
-    /// Whether the path is within reach and slow enough to be bound.
+    /// Whether the path is bound at some distance within reach that the
+    /// detections allow. The speed follows from the distance.
     fn admits(&self, path: &Path) -> bool {
-        let (g, c) = (path.p[4], &path.covariance);
-        let sigma = 3.0 * c[4][4].sqrt();
+        let (p, c) = (&path.p, &path.covariance);
         let (near, far) = self.cfg.distances_au;
-        if g - sigma.min(0.5 / near) > 1.0 / near || g + sigma.min(0.5 / far) < 1.0 / far {
-            return false;
-        }
-        let escape = (2.0 * MU * g.max(1.0 / far).powi(3)).sqrt();
-        let speed = path.p[1].hypot(path.p[3]) / ARCSEC;
-        let slack = 3.0 * (c[1][1] + c[3][3]).sqrt() / ARCSEC;
-        speed < escape + slack.min(0.5 * escape)
+        let sigma = 3.0 * c[4][4].sqrt();
+        let low = (p[4] - sigma).max(1.0 / far);
+        let high = (p[4] + sigma).min(1.0 / near);
+        let left = |i: usize| c[i][i] - c[i][4].powi(2) / c[4][4];
+        let slack = 3.0 * (left(1) + left(3)).max(0.0).sqrt() / ARCSEC;
+        low <= high
+            && (0..=DISTANCE_STEPS).any(|k| {
+                let g = low + (high - low) * k as f64 / DISTANCE_STEPS as f64;
+                let speed = |i: usize| p[i] + c[i][4] / c[4][4] * (g - p[4]);
+                let escape = (2.0 * MU * g.powi(3)).sqrt();
+                speed(1).hypot(speed(3)) / ARCSEC < escape + slack.min(0.5 * escape)
+            })
     }
 
     /// Where `path` puts the object for an observer like that of `s`, and how
@@ -736,6 +743,25 @@ mod tests {
             let orbit = track.orbit.as_ref().unwrap();
             assert!((orbit.elements.incl - objects[k].1).abs() < 5.0);
             assert!(orbit.rms_arcsec < 0.05, "{}", orbit.rms_arcsec);
+        }
+    }
+
+    /// Three nights in a row leave the distance open, and with it the speed.
+    #[test]
+    fn far_objects_are_linked_over_three_nights_in_a_row() {
+        let mut detections = Vec::new();
+        for k in 0..20 {
+            let state = object(60.0 + 2.0 * k as f64, 40.0 * k as f64, 5.0);
+            for n in 0..3 {
+                let night = NIGHTS[1] + n as f64 - 1.0;
+                detections.push(seen(&state, (10 * k + n) as i64, night));
+            }
+        }
+        let tracks = link(&detections, &StackConfig::default());
+        assert_eq!(tracks.len(), 20);
+        for track in &tracks {
+            let k = track.members[0] / 3;
+            assert_eq!(track.members, vec![3 * k, 3 * k + 1, 3 * k + 2]);
         }
     }
 
