@@ -203,7 +203,7 @@ def _parquet_bytes(
     arrays = []
     for name, dtype in PUBLISHED.items():
         default = _default_value(dtype)
-        vals = [row[name] if name in row else default for row in src]
+        vals = [row.get(name, default) for row in src]
         if pa.types.is_dictionary(dtype):
             arr = pa.array(vals, type=pa.string()).cast(dtype)
         else:
