@@ -75,6 +75,8 @@ pub enum Reader {
     GaiaDr3,
     /// Gaia DR4, parquet cut down to the stored columns by boompy.
     GaiaDr4,
+    /// Gaia DR4 XP stellar parameters and abundances (All The Stars, Ji et al.).
+    GaiaDr4XpParams,
     /// GALEX GUVcat_AIS, read straight from the published gzipped CSV.
     Galex,
     /// VSX, fixed-width text.
@@ -253,6 +255,18 @@ pub const CATALOGS: &[CatalogDef] = &[
                       probabilities for 2.0 billion sources, read column by column from \
                       ESA's 2,813 parquet files.",
         reader: Reader::GaiaDr4,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "gaia-dr4-xp-params",
+        collection: "Gaia_DR4_XP_Params",
+        title: "Gaia DR4 XP stellar parameters (All The Stars)",
+        description: "XGBoost Teff, log g, [M/H], [alpha/M], [C/M], [N/M], extinction and \
+                      WD/QSO/YSO classifications for 298 million Gaia DR4 XP sources with \
+                      G < 18 (Ji et al. v0.7A, Zenodo 25803138), keyed by DR4 source_id and \
+                      fetched one row group at a time.",
+        reader: Reader::GaiaDr4XpParams,
         source: Source::Fetched,
         aliases: &[],
     },
@@ -1067,6 +1081,9 @@ async fn ingest_file(
         }
         Reader::GaiaDr3 => Ok(csv::ingest_csv::<types::Gaia>(inserter, path).await?),
         Reader::GaiaDr4 => Ok(arrow::ingest_parquet::<types::GaiaDr4>(inserter, path).await?),
+        Reader::GaiaDr4XpParams => {
+            Ok(arrow::ingest_parquet::<types::GaiaDr4XpParams>(inserter, path).await?)
+        }
         Reader::Galex => Ok(csv::ingest_csv::<types::Galex>(inserter, path).await?),
         Reader::Vsx => Ok(ascii::ingest_ascii::<types::Vsx>(inserter, path).await?),
         Reader::PanStarrs => Ok(arrow::ingest_parquet::<types::PanStarrs>(inserter, path).await?),

@@ -1174,6 +1174,202 @@ impl super::arrow::FromRecordBatch for GaiaDr4 {
 
 impl HasCoordinates for GaiaDr4 {}
 
+/// Stellar parameters and chemical abundances for Gaia DR4 XP sources (All The
+/// Stars, Ji et al. v0.7A, Zenodo 25803138). `_id` is the Gaia DR4 `source_id`,
+/// matching `Gaia_DR4`.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GaiaDr4XpParams {
+    #[serde(rename(serialize = "_id"))]
+    pub source_id: i64,
+    /// Matched Gaia DR3 `source_id`; absent where DR4 has no DR3 match (-1).
+    pub dr3_source_id: Option<i64>,
+    pub ra: f64,
+    pub dec: f64,
+    pub phot_g_mean_mag: Option<f64>,
+    /// Adopted step-1 effective temperature [K], blended toward the hot gate above 8.5 kK.
+    pub teff: Option<f64>,
+    /// Adopted step-1 surface gravity [dex].
+    pub logg: Option<f64>,
+    /// Adopted step-1 metallicity [M/H] [dex]; absent on the hot branch.
+    pub mh: Option<f64>,
+    /// Calibrated 1-sigma uncertainties for step-1 parameters; absent on the hot branch.
+    pub teff_sigma: Option<f64>,
+    pub logg_sigma: Option<f64>,
+    pub mh_sigma: Option<f64>,
+    /// 5-fold ensemble spreads for step-1 parameters (reliability rankers, not error bars).
+    pub teff_std: Option<f64>,
+    pub logg_std: Option<f64>,
+    pub mh_cool_std: Option<f64>,
+    pub hot_branch: Option<bool>,
+    /// OB-star refinement parameters (>10 kK with WISE); absent for cooler stars.
+    pub teff_ob: Option<f64>,
+    pub logg_ob: Option<f64>,
+    pub av_ob: Option<f64>,
+    pub rv_ob: Option<f64>,
+    /// Step-2 ASPCAP-scale stellar parameters, calibrated 1-sigma errors and quality tiers (1 best, 3 lowest).
+    pub s2_teff: Option<f64>,
+    pub s2_teff_sigma: Option<f64>,
+    pub s2_teff_tier: Option<i32>,
+    pub s2_logg: Option<f64>,
+    pub s2_logg_sigma: Option<f64>,
+    pub s2_logg_tier: Option<i32>,
+    pub s2_mh: Option<f64>,
+    pub s2_mh_sigma: Option<f64>,
+    pub s2_mh_tier: Option<i32>,
+    pub s2_alpha_m: Option<f64>,
+    pub s2_alpha_m_sigma: Option<f64>,
+    pub s2_alpha_m_tier: Option<i32>,
+    pub s2_c_m: Option<f64>,
+    pub s2_c_m_sigma: Option<f64>,
+    pub s2_c_m_tier: Option<i32>,
+    pub s2_n_m: Option<f64>,
+    pub s2_n_m_sigma: Option<f64>,
+    pub s2_n_m_tier: Option<i32>,
+    pub wise_used: Option<bool>,
+    pub tmass_used: Option<bool>,
+    /// SFD98 and merged 3D-map E(B-V) reddening [mag].
+    pub ebv_sfd: Option<f64>,
+    pub ebvm2_d0: Option<f64>,
+    /// Clean BP/RP flux excess flag (|c_star_z_pop| <= 3).
+    pub c_star_clean: Option<bool>,
+    /// Flags mid/late-M dwarfs where step-1/step-2 Teff is unreliable.
+    pub cool_dwarf_flag: Option<bool>,
+    pub p_wd: Option<f64>,
+    /// White-dwarf subtype (`DA`, `DB`, `DC`, `DO`, `DQ`, `DZ`, `WD+MS`, `CV`); absent for `NOT_WD`.
+    pub wd_class: Option<String>,
+    pub p_qso: Option<f64>,
+    pub qso: Option<bool>,
+    pub p_yso: Option<f64>,
+    pub yso_flag: Option<bool>,
+    /// Gaia DR4 `phot_variable_best_class`; absent when unclassified.
+    pub vclass: Option<String>,
+}
+
+impl super::arrow::FromRecordBatch for GaiaDr4XpParams {
+    fn from_batch(
+        batch: &::arrow::array::RecordBatch,
+    ) -> Result<Vec<Self>, super::arrow::ColumnError> {
+        use super::arrow::{bool_column, f64_column, i64_column, string_column};
+
+        let source_id = i64_column(batch, "source_id")?;
+        let dr3_source_id = i64_column(batch, "dr3_source_id")?;
+        let ra = f64_column(batch, "ra")?;
+        let dec = f64_column(batch, "dec")?;
+        let phot_g_mean_mag = f64_column(batch, "phot_g_mean_mag")?;
+        let teff = f64_column(batch, "teff")?;
+        let logg = f64_column(batch, "logg")?;
+        let mh = f64_column(batch, "mh")?;
+        let teff_sigma = f64_column(batch, "teff_sigma")?;
+        let logg_sigma = f64_column(batch, "logg_sigma")?;
+        let mh_sigma = f64_column(batch, "mh_sigma")?;
+        let teff_std = f64_column(batch, "teff_std")?;
+        let logg_std = f64_column(batch, "logg_std")?;
+        let mh_cool_std = f64_column(batch, "mh_cool_std")?;
+        let hot_branch = bool_column(batch, "hot_branch")?;
+        let teff_ob = f64_column(batch, "teff_ob")?;
+        let logg_ob = f64_column(batch, "logg_ob")?;
+        let av_ob = f64_column(batch, "av_ob")?;
+        let rv_ob = f64_column(batch, "rv_ob")?;
+        let s2_teff = f64_column(batch, "s2_teff")?;
+        let s2_teff_sigma = f64_column(batch, "s2_teff_sigma")?;
+        let s2_teff_tier = i64_column(batch, "s2_teff_tier")?;
+        let s2_logg = f64_column(batch, "s2_logg")?;
+        let s2_logg_sigma = f64_column(batch, "s2_logg_sigma")?;
+        let s2_logg_tier = i64_column(batch, "s2_logg_tier")?;
+        let s2_mh = f64_column(batch, "s2_mh")?;
+        let s2_mh_sigma = f64_column(batch, "s2_mh_sigma")?;
+        let s2_mh_tier = i64_column(batch, "s2_mh_tier")?;
+        let s2_alpha_m = f64_column(batch, "s2_alpha_m")?;
+        let s2_alpha_m_sigma = f64_column(batch, "s2_alpha_m_sigma")?;
+        let s2_alpha_m_tier = i64_column(batch, "s2_alpha_m_tier")?;
+        let s2_c_m = f64_column(batch, "s2_c_m")?;
+        let s2_c_m_sigma = f64_column(batch, "s2_c_m_sigma")?;
+        let s2_c_m_tier = i64_column(batch, "s2_c_m_tier")?;
+        let s2_n_m = f64_column(batch, "s2_n_m")?;
+        let s2_n_m_sigma = f64_column(batch, "s2_n_m_sigma")?;
+        let s2_n_m_tier = i64_column(batch, "s2_n_m_tier")?;
+        let wise_used = bool_column(batch, "wise_used")?;
+        let tmass_used = bool_column(batch, "tmass_used")?;
+        let ebv_sfd = f64_column(batch, "ebv_sfd")?;
+        let ebvm2_d0 = f64_column(batch, "ebvm2_d0")?;
+        let c_star_clean = bool_column(batch, "c_star_clean")?;
+        let cool_dwarf_flag = bool_column(batch, "cool_dwarf_flag")?;
+        let p_wd = f64_column(batch, "p_wd")?;
+        let wd_class = string_column(batch, "wd_class")?;
+        let p_qso = f64_column(batch, "p_qso")?;
+        let qso = bool_column(batch, "qso")?;
+        let p_yso = f64_column(batch, "p_yso")?;
+        let yso_flag = bool_column(batch, "yso_flag")?;
+        let vclass = string_column(batch, "vclass")?;
+
+        let tier = |v: Option<i64>| v.and_then(|v| i32::try_from(v).ok());
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for i in 0..batch.num_rows() {
+            let (Some(source_id), Some(ra), Some(dec)) = (source_id[i], ra[i], dec[i]) else {
+                continue;
+            };
+            rows.push(GaiaDr4XpParams {
+                source_id,
+                dr3_source_id: dr3_source_id[i].filter(|id| *id >= 0),
+                ra,
+                dec,
+                phot_g_mean_mag: phot_g_mean_mag[i],
+                teff: teff[i],
+                logg: logg[i],
+                mh: mh[i],
+                teff_sigma: teff_sigma[i],
+                logg_sigma: logg_sigma[i],
+                mh_sigma: mh_sigma[i],
+                teff_std: teff_std[i],
+                logg_std: logg_std[i],
+                mh_cool_std: mh_cool_std[i],
+                hot_branch: hot_branch[i],
+                teff_ob: teff_ob[i],
+                logg_ob: logg_ob[i],
+                av_ob: av_ob[i],
+                rv_ob: rv_ob[i],
+                s2_teff: s2_teff[i],
+                s2_teff_sigma: s2_teff_sigma[i],
+                s2_teff_tier: tier(s2_teff_tier[i]),
+                s2_logg: s2_logg[i],
+                s2_logg_sigma: s2_logg_sigma[i],
+                s2_logg_tier: tier(s2_logg_tier[i]),
+                s2_mh: s2_mh[i],
+                s2_mh_sigma: s2_mh_sigma[i],
+                s2_mh_tier: tier(s2_mh_tier[i]),
+                s2_alpha_m: s2_alpha_m[i],
+                s2_alpha_m_sigma: s2_alpha_m_sigma[i],
+                s2_alpha_m_tier: tier(s2_alpha_m_tier[i]),
+                s2_c_m: s2_c_m[i],
+                s2_c_m_sigma: s2_c_m_sigma[i],
+                s2_c_m_tier: tier(s2_c_m_tier[i]),
+                s2_n_m: s2_n_m[i],
+                s2_n_m_sigma: s2_n_m_sigma[i],
+                s2_n_m_tier: tier(s2_n_m_tier[i]),
+                wise_used: wise_used[i],
+                tmass_used: tmass_used[i],
+                ebv_sfd: ebv_sfd[i],
+                ebvm2_d0: ebvm2_d0[i],
+                c_star_clean: c_star_clean[i],
+                cool_dwarf_flag: cool_dwarf_flag[i],
+                p_wd: p_wd[i],
+                wd_class: wd_class[i]
+                    .clone()
+                    .filter(|c| !c.is_empty() && c != "NOT_WD"),
+                p_qso: p_qso[i],
+                qso: qso[i],
+                p_yso: p_yso[i],
+                yso_flag: yso_flag[i],
+                vclass: vclass[i].clone().filter(|c| !c.is_empty()),
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl HasCoordinates for GaiaDr4XpParams {}
+
 // ---------------------------------------------------------------------------
 // GALEX -- csv, read directly from the published GUVcat AIS files
 // ---------------------------------------------------------------------------
@@ -4001,5 +4197,162 @@ mod tests {
         assert!(!doc.contains_key("field"));
         assert!(!doc.contains_key("vnv_xgb"));
         assert_eq!(doc.get_f64("vnv_dnn").ok(), Some(0.93));
+    }
+
+    #[test]
+    fn gaia_dr4_xp_params_reads_boompy_types_and_omits_sentinels() {
+        use crate::catalogs::arrow::FromRecordBatch;
+        use ::arrow::array::{
+            ArrayRef, BooleanArray, Float32Array, Float64Array, Int32Array, Int64Array,
+            RecordBatch, StringArray,
+        };
+        use ::arrow::datatypes::{DataType, Field, Schema};
+        use std::sync::Arc;
+
+        let f32_col = |name: &str, vals: Vec<Option<f32>>| -> (Field, ArrayRef) {
+            (
+                Field::new(name, DataType::Float32, true),
+                Arc::new(Float32Array::from(vals)),
+            )
+        };
+        let i32_col = |name: &str, vals: Vec<Option<i32>>| -> (Field, ArrayRef) {
+            (
+                Field::new(name, DataType::Int32, true),
+                Arc::new(Int32Array::from(vals)),
+            )
+        };
+        let bool_col = |name: &str, vals: Vec<Option<bool>>| -> (Field, ArrayRef) {
+            (
+                Field::new(name, DataType::Boolean, true),
+                Arc::new(BooleanArray::from(vals)),
+            )
+        };
+
+        let cols: Vec<(Field, ArrayRef)> = vec![
+            (
+                Field::new("source_id", DataType::Int64, true),
+                Arc::new(Int64Array::from(vec![
+                    Some(4295806720),
+                    Some(34361129088),
+                    None,
+                ])),
+            ),
+            (
+                Field::new("dr3_source_id", DataType::Int64, true),
+                Arc::new(Int64Array::from(vec![Some(4295806720), Some(-1), Some(-1)])),
+            ),
+            (
+                Field::new("ra", DataType::Float64, true),
+                Arc::new(Float64Array::from(vec![
+                    Some(44.996),
+                    Some(45.004),
+                    Some(10.0),
+                ])),
+            ),
+            (
+                Field::new("dec", DataType::Float64, true),
+                Arc::new(Float64Array::from(vec![
+                    Some(0.005),
+                    Some(0.021),
+                    Some(0.0),
+                ])),
+            ),
+            f32_col(
+                "phot_g_mean_mag",
+                vec![Some(14.125), Some(17.5), Some(15.0)],
+            ),
+            f32_col("teff", vec![Some(4724.6875), Some(14200.0), Some(5000.0)]),
+            f32_col("logg", vec![Some(4.5), Some(7.9), Some(4.0)]),
+            f32_col("mh", vec![Some(-0.25), Some(f32::NAN), Some(0.0)]),
+            f32_col("teff_sigma", vec![Some(45.375), Some(f32::NAN), Some(50.0)]),
+            f32_col("logg_sigma", vec![Some(0.0625), Some(f32::NAN), Some(0.1)]),
+            f32_col("mh_sigma", vec![Some(0.0625), Some(f32::NAN), Some(0.1)]),
+            f32_col("teff_std", vec![Some(7.875), Some(120.0), Some(10.0)]),
+            f32_col("logg_std", vec![Some(0.003), Some(0.08), Some(0.01)]),
+            f32_col("mh_cool_std", vec![Some(0.007), Some(0.1), Some(0.01)]),
+            f32_col(
+                "teff_ob",
+                vec![Some(f32::NAN), Some(f32::NAN), Some(f32::NAN)],
+            ),
+            f32_col(
+                "logg_ob",
+                vec![Some(f32::NAN), Some(f32::NAN), Some(f32::NAN)],
+            ),
+            f32_col(
+                "av_ob",
+                vec![Some(f32::NAN), Some(f32::NAN), Some(f32::NAN)],
+            ),
+            f32_col(
+                "rv_ob",
+                vec![Some(f32::NAN), Some(f32::NAN), Some(f32::NAN)],
+            ),
+            f32_col("s2_teff", vec![Some(4749.375), Some(10000.0), Some(5000.0)]),
+            f32_col("s2_teff_sigma", vec![Some(38.125), Some(200.0), Some(50.0)]),
+            i32_col("s2_teff_tier", vec![Some(1), Some(3), Some(1)]),
+            f32_col("s2_logg", vec![Some(4.5), Some(5.0), Some(4.0)]),
+            f32_col("s2_logg_sigma", vec![Some(0.0625), Some(0.2), Some(0.1)]),
+            i32_col("s2_logg_tier", vec![Some(1), Some(3), Some(1)]),
+            f32_col("s2_mh", vec![Some(-0.25), Some(-0.5), Some(0.0)]),
+            f32_col("s2_mh_sigma", vec![Some(0.0625), Some(0.2), Some(0.1)]),
+            i32_col("s2_mh_tier", vec![Some(1), Some(3), Some(1)]),
+            f32_col("s2_alpha_m", vec![Some(0.025), Some(0.0), Some(0.0)]),
+            f32_col("s2_alpha_m_sigma", vec![Some(0.025), Some(0.1), Some(0.05)]),
+            i32_col("s2_alpha_m_tier", vec![Some(1), Some(3), Some(1)]),
+            f32_col("s2_c_m", vec![Some(-0.1), Some(0.0), Some(0.0)]),
+            f32_col("s2_c_m_sigma", vec![Some(0.05), Some(0.1), Some(0.05)]),
+            i32_col("s2_c_m_tier", vec![Some(1), Some(3), Some(1)]),
+            f32_col("s2_n_m", vec![Some(0.04), Some(0.0), Some(0.0)]),
+            f32_col("s2_n_m_sigma", vec![Some(0.06), Some(0.1), Some(0.05)]),
+            i32_col("s2_n_m_tier", vec![Some(3), Some(3), Some(3)]),
+            bool_col("hot_branch", vec![Some(false), Some(true), Some(false)]),
+            bool_col("wise_used", vec![Some(true), Some(false), Some(true)]),
+            bool_col("tmass_used", vec![Some(true), Some(false), Some(true)]),
+            f32_col("ebv_sfd", vec![Some(0.09), Some(0.05), Some(0.02)]),
+            f32_col("ebvm2_d0", vec![Some(0.07), Some(0.04), Some(0.01)]),
+            bool_col("c_star_clean", vec![Some(true), Some(true), Some(true)]),
+            bool_col(
+                "cool_dwarf_flag",
+                vec![Some(false), Some(false), Some(false)],
+            ),
+            f32_col("p_wd", vec![Some(0.0), Some(0.98), Some(0.0)]),
+            (
+                Field::new("wd_class", DataType::Utf8, true),
+                Arc::new(StringArray::from(vec![
+                    Some("NOT_WD"),
+                    Some("DA"),
+                    Some("NOT_WD"),
+                ])),
+            ),
+            f32_col("p_qso", vec![Some(0.0), Some(0.0), Some(0.0)]),
+            bool_col("qso", vec![Some(false), Some(false), Some(false)]),
+            f32_col("p_yso", vec![Some(0.0), Some(0.0), Some(0.0)]),
+            bool_col("yso_flag", vec![Some(false), Some(false), Some(false)]),
+            (
+                Field::new("vclass", DataType::Utf8, true),
+                Arc::new(StringArray::from(vec![Some("SOLARLIKE"), None, None])),
+            ),
+        ];
+
+        let (fields, arrays): (Vec<_>, Vec<_>) = cols.into_iter().unzip();
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).expect("valid");
+        let rows = GaiaDr4XpParams::from_batch(&batch).expect("parses");
+        assert_eq!(rows.len(), 2, "row with null source_id is skipped");
+
+        let cool = mongodb::bson::to_document(&rows[0]).expect("serializes");
+        assert_eq!(cool.get_i64("_id").ok(), Some(4295806720));
+        assert_eq!(cool.get_i64("dr3_source_id").ok(), Some(4295806720));
+        assert_eq!(cool.get_f64("teff").ok(), Some(4724.6875));
+        assert_eq!(cool.get_i32("s2_mh_tier").ok(), Some(1));
+        assert_eq!(cool.get_str("vclass").ok(), Some("SOLARLIKE"));
+        assert!(!cool.contains_key("wd_class"));
+        assert!(!cool.contains_key("teff_ob"));
+
+        let wd = mongodb::bson::to_document(&rows[1]).expect("serializes");
+        assert_eq!(wd.get_i64("_id").ok(), Some(34361129088));
+        assert!(!wd.contains_key("dr3_source_id"));
+        assert!(!wd.contains_key("mh"));
+        assert!(!wd.contains_key("teff_sigma"));
+        assert_eq!(wd.get_str("wd_class").ok(), Some("DA"));
+        assert!(!wd.contains_key("vclass"));
     }
 }
