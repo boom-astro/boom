@@ -1082,6 +1082,9 @@ crossmatch:
         z_bibcode: 1
         uncmaja: 1
         n_ref: 1
+    Euclid_DR1_Lenses: null
+    Roman_Lenses: null
+    Gaia_DR4_Lenses: null
   lsst:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -1634,6 +1637,9 @@ crossmatch:
         z_bibcode: 1
         uncmaja: 1
         n_ref: 1
+    Euclid_DR1_Lenses: null
+    Roman_Lenses: null
+    Gaia_DR4_Lenses: null
   decam:
     LSPSC:
       radius: 30.0 # 30 arcseconds
@@ -2083,6 +2089,9 @@ crossmatch:
         z_bibcode: 1
         uncmaja: 1
         n_ref: 1
+    Euclid_DR1_Lenses: null
+    Roman_Lenses: null
+    Gaia_DR4_Lenses: null
   argus: {}
   roman:
     LSPSC:
@@ -2525,6 +2534,9 @@ crossmatch:
         z_bibcode: 1
         uncmaja: 1
         n_ref: 1
+    Euclid_DR1_Lenses: null
+    Roman_Lenses: null
+    Gaia_DR4_Lenses: null
   winter:
     Gaia_DR3: null
     Gaia_DR4:
@@ -2964,6 +2976,9 @@ crossmatch:
         z_bibcode: 1
         uncmaja: 1
         n_ref: 1
+    Euclid_DR1_Lenses: null
+    Roman_Lenses: null
+    Gaia_DR4_Lenses: null
     watchlist_wtp:
       radius: 2.75 # 2.75 arcseconds, one WISE pixel
       use_distance: false
@@ -3427,6 +3442,9 @@ crossmatch:
         z_bibcode: 1
         uncmaja: 1
         n_ref: 1
+    Euclid_DR1_Lenses: null
+    Roman_Lenses: null
+    Gaia_DR4_Lenses: null
   fritz:
     Gaia_DR3:
       radius: 1.5 # fibre and slit positions are good to about 1.5 arcseconds

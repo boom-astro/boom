@@ -106,6 +106,9 @@ pub enum Reader {
     /// ZTF SCoPe variable-source classifications, from Zenodo parquet zips.
     Scope,
     NedObjectDir,
+    EuclidLenses,
+    RomanLenses,
+    GaiaLenses,
 }
 
 /// Where a catalog's files come from, which decides whether BOOM may delete
@@ -482,6 +485,37 @@ pub const CATALOGS: &[CatalogDef] = &[
                       stage it by hand, see docs/catalogs.md.",
         reader: Reader::NedObjectDir,
         source: Source::Staged,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "euclid-dr1-lenses",
+        collection: "Euclid_DR1_Lenses",
+        title: "Euclid DR1 strong lenses",
+        description: "24,082 strong lens candidates from the ECLIPSE search of Euclid DR1, with \
+                      the grade experts gave them (A sure, B probable, C possible). One CSV \
+                      file on Zenodo.",
+        reader: Reader::EuclidLenses,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "roman-lenses",
+        collection: "Roman_Lenses",
+        title: "Roman strong lenses",
+        description: "579 strong lens candidates in Roman commissioning data, graded probable or \
+                      possible. One CSV file on Zenodo.",
+        reader: Reader::RomanLenses,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "gaia-dr4-lenses",
+        collection: "Gaia_DR4_Lenses",
+        title: "Gaia DR4 lensed quasar candidates",
+        description: "63 new lensed quasar candidates from Gaia DR4 GravLens, with their lens \
+                      probability and time delay. Copied from the paper.",
+        reader: Reader::GaiaLenses,
+        source: Source::Fetched,
         aliases: &[],
     },
 ];
@@ -1096,6 +1130,11 @@ async fn ingest_file(
         Reader::NedObjectDir => {
             Ok(arrow::ingest_parquet::<types::NedObjectDir>(inserter, path).await?)
         }
+        Reader::EuclidLenses => {
+            Ok(arrow::ingest_parquet::<types::EuclidLens>(inserter, path).await?)
+        }
+        Reader::RomanLenses => Ok(arrow::ingest_parquet::<types::RomanLens>(inserter, path).await?),
+        Reader::GaiaLenses => Ok(arrow::ingest_parquet::<types::GaiaLens>(inserter, path).await?),
     }
 }
 

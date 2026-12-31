@@ -173,6 +173,9 @@ still resolves to the same catalog definition.
 | `cosmos-web` | `COSMOS_Web_DR1` | FITS, **staged** | 100,000-row slices | Clean COSMOS-Web DR1 (COSMOS2025) galaxies ([Shuntov et al. 2025](https://arxiv.org/abs/2506.03243)) with LePhare photo-z, stellar mass, SFR and Sersic radius. See below. |
 | `scope` | `SCoPe` | parquet, in zips | 24 RA-hour archives | ZTF Source Classification Project (SCoPe) DNN and XGBoost classifications across 44 variability classes for ~1.43 billion light curves in 637 ZTF fields ([Zenodo 20057104](https://zenodo.org/records/20057104)). Rows missing a class score are dropped. |
 | `ned-objectdir` | `NED_ObjectDir` | parquet, HATS, **staged** | one per HEALPix partition (264 in release 36.1) | Every NED object, 1.1 billion of them, with its preferred name, type, redshift and redshift flag. NED shares it on request rather than publishing it: stage the HATS directory (the one holding `partition_info.csv`) at `<catalog data path>/staged/ned-objectdir/`. Empty types and flags are left out of the documents. |
+| `euclid-dr1-lenses` | `Euclid_DR1_Lenses` | parquet, from a zipped CSV | 1 | 24,082 strong lens candidates from the ECLIPSE search of Euclid DR1 ([Zenodo 19654904](https://zenodo.org/records/19654904)). See below. |
+| `roman-lenses` | `Roman_Lenses` | parquet, from CSV | 1 | 579 strong lens candidates in Roman commissioning data ([Zenodo 25235257](https://zenodo.org/records/25235257)). See below. |
+| `gaia-dr4-lenses` | `Gaia_DR4_Lenses` | parquet, from a table in the module | 1 | 63 new lensed quasar candidates from Gaia DR4 GravLens ([Galluccio et al. 2026](https://arxiv.org/abs/2612.05683)). See below. |
 
 ### Pan-STARRS host fallback
 
@@ -345,6 +348,32 @@ does not state the convention of `angle_sersic`. Missing magnitudes, masses and
 SFRs, which the release writes as 998, 999 or -99.9, are left out.
 
 Both are crossmatched within 4", like Euclid.
+
+### Strong lenses
+
+Lists of lens candidates, so a filter can select alerts that fall on one, such
+as a lensed supernova. All three are crossmatched within 10", because the images
+of a group-scale lens are several arcseconds from its center. Typical Euclid
+lenses are much smaller (99% have an Einstein radius below 2.3"), so filters
+should cut on `distance_arcsec`. They are off in the production overrides until
+ingested.
+
+**Euclid DR1.** `expert_grade` is A (sure lens), B (probable) or C (possible),
+from `expert_score`, which runs from 0 to 3. The 2,580 systems graded X, "not a
+lens", are dropped. `mer_object_id` is the `_id` of the same object in
+`Euclid_DR1_SPE`, which has a redshift for about a fifth of them, but not in
+`Euclid_DR1_PHZ`, since the search left out the Deep fields. It is missing where
+the position was refined by hand. `desi_deflector_specz` is the lens redshift
+when DESI has one, and `large_system_warning` marks groups and clusters.
+
+**Roman.** `grade` is `probable` or `possible`, with the votes behind it in
+`n_probable`, `n_possible` and `n_no`.
+
+**Gaia DR4.** Only the new candidates of Table 4 of the paper, with the lens
+probability `plens` and the time delay in days when they have one. The table is
+printed in the paper and nowhere else, so it is copied into the module; the
+paper says it may still change slightly. Lensed quasars that were already known
+are not in it.
 
 ### Deep-field host galaxies
 

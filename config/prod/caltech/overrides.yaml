@@ -56,34 +56,52 @@ crossmatch:
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Euclid_DR1_Lenses: null
+    Roman_Lenses: null
+    Gaia_DR4_Lenses: null
     Gaia_DR3: null
   lsst:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Euclid_DR1_Lenses: null
+    Roman_Lenses: null
+    Gaia_DR4_Lenses: null
     Gaia_DR3: null
   decam:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Euclid_DR1_Lenses: null
+    Roman_Lenses: null
+    Gaia_DR4_Lenses: null
     Gaia_DR3: null
   winter:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Euclid_DR1_Lenses: null
+    Roman_Lenses: null
+    Gaia_DR4_Lenses: null
     Gaia_DR3: null
   askap:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Euclid_DR1_Lenses: null
+    Roman_Lenses: null
+    Gaia_DR4_Lenses: null
     Gaia_DR3: null
   roman:
     eRASS1_Main: null
     5XMM_DR15: null
     2SXPS: null
     4FGL_DR4: null
+    Euclid_DR1_Lenses: null
+    Roman_Lenses: null
+    Gaia_DR4_Lenses: null
     Gaia_DR3: null
