@@ -1,6 +1,6 @@
 use crate::utils::spatial::HPX_DEPTH;
 use cdshealpix::nested;
-use fitsio::FitsFile;
+use fitsio::{hdu::HduInfo, FitsFile};
 use flare::spatial::great_circle_distance;
 use moc::deser::fits::multiordermap::from_fits_multiordermap;
 use moc::deser::fits::skymap::from_fits_skymap;
@@ -135,6 +135,9 @@ fn parse_skymap_file(path: &str, require_distance: bool) -> Result<LIGO3dskymap,
 
     let mut fits = FitsFile::open(path).map_err(|e| Invalid(e.to_string()))?;
     let hdu = fits.hdu(1).map_err(|e| Invalid(e.to_string()))?;
+    if !matches!(hdu.info, HduInfo::TableInfo { .. }) {
+        return Err(invalid("the first extension is not a table".to_string()));
+    }
 
     // Read the distance columns first: only their absence may fall back to a 2D search.
     let distance = (|| -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {

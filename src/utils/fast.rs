@@ -128,7 +128,7 @@ pub async fn lsst_trails(
 fn trailed_like(t: &Tracklet, trails: &HashMap<i64, f64>) -> bool {
     let rate = t.rate_deg_per_day();
     let expected = trail_arcsec(rate);
-    rate >= MIN_TRAILED_RATE_DEG_PER_DAY
+    (rate >= MIN_TRAILED_RATE_DEG_PER_DAY || t.ids.len() >= 3)
         && t.ids.iter().all(|id| {
             trails
                 .get(id)

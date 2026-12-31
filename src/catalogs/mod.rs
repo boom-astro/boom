@@ -75,6 +75,8 @@ pub enum Reader {
     GaiaDr3,
     /// Gaia DR4, parquet cut down to the stored columns by boompy.
     GaiaDr4,
+    /// Gaia DR4 XP stellar parameters and abundances (All The Stars, Ji et al.).
+    GaiaDr4XpParams,
     /// GALEX GUVcat_AIS, read straight from the published gzipped CSV.
     Galex,
     /// VSX, fixed-width text.
@@ -106,6 +108,9 @@ pub enum Reader {
     /// ZTF SCoPe variable-source classifications, from Zenodo parquet zips.
     Scope,
     NedObjectDir,
+    EuclidLenses,
+    RomanLenses,
+    GaiaLenses,
 }
 
 /// Where a catalog's files come from, which decides whether BOOM may delete
@@ -253,6 +258,18 @@ pub const CATALOGS: &[CatalogDef] = &[
                       probabilities for 2.0 billion sources, read column by column from \
                       ESA's 2,813 parquet files.",
         reader: Reader::GaiaDr4,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "gaia-dr4-xp-params",
+        collection: "Gaia_DR4_XP_Params",
+        title: "Gaia DR4 XP stellar parameters (All The Stars)",
+        description: "XGBoost Teff, log g, [M/H], [alpha/M], [C/M], [N/M], extinction and \
+                      WD/QSO/YSO classifications for 298 million Gaia DR4 XP sources with \
+                      G < 18 (Ji et al. v0.7A, Zenodo 25803138), keyed by DR4 source_id and \
+                      fetched one row group at a time.",
+        reader: Reader::GaiaDr4XpParams,
         source: Source::Fetched,
         aliases: &[],
     },
@@ -482,6 +499,37 @@ pub const CATALOGS: &[CatalogDef] = &[
                       stage it by hand, see docs/catalogs.md.",
         reader: Reader::NedObjectDir,
         source: Source::Staged,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "euclid-dr1-lenses",
+        collection: "Euclid_DR1_Lenses",
+        title: "Euclid DR1 strong lenses",
+        description: "24,082 strong lens candidates from the ECLIPSE search of Euclid DR1, with \
+                      the grade experts gave them (A sure, B probable, C possible). One CSV \
+                      file on Zenodo.",
+        reader: Reader::EuclidLenses,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "roman-lenses",
+        collection: "Roman_Lenses",
+        title: "Roman strong lenses",
+        description: "579 strong lens candidates in Roman commissioning data, graded probable or \
+                      possible. One CSV file on Zenodo.",
+        reader: Reader::RomanLenses,
+        source: Source::Fetched,
+        aliases: &[],
+    },
+    CatalogDef {
+        id: "gaia-dr4-lenses",
+        collection: "Gaia_DR4_Lenses",
+        title: "Gaia DR4 lensed quasar candidates",
+        description: "63 new lensed quasar candidates from Gaia DR4 GravLens, with their lens \
+                      probability and time delay. Copied from the paper.",
+        reader: Reader::GaiaLenses,
+        source: Source::Fetched,
         aliases: &[],
     },
 ];
@@ -1067,6 +1115,9 @@ async fn ingest_file(
         }
         Reader::GaiaDr3 => Ok(csv::ingest_csv::<types::Gaia>(inserter, path).await?),
         Reader::GaiaDr4 => Ok(arrow::ingest_parquet::<types::GaiaDr4>(inserter, path).await?),
+        Reader::GaiaDr4XpParams => {
+            Ok(arrow::ingest_parquet::<types::GaiaDr4XpParams>(inserter, path).await?)
+        }
         Reader::Galex => Ok(csv::ingest_csv::<types::Galex>(inserter, path).await?),
         Reader::Vsx => Ok(ascii::ingest_ascii::<types::Vsx>(inserter, path).await?),
         Reader::PanStarrs => Ok(arrow::ingest_parquet::<types::PanStarrs>(inserter, path).await?),
@@ -1096,6 +1147,11 @@ async fn ingest_file(
         Reader::NedObjectDir => {
             Ok(arrow::ingest_parquet::<types::NedObjectDir>(inserter, path).await?)
         }
+        Reader::EuclidLenses => {
+            Ok(arrow::ingest_parquet::<types::EuclidLens>(inserter, path).await?)
+        }
+        Reader::RomanLenses => Ok(arrow::ingest_parquet::<types::RomanLens>(inserter, path).await?),
+        Reader::GaiaLenses => Ok(arrow::ingest_parquet::<types::GaiaLens>(inserter, path).await?),
     }
 }
 
