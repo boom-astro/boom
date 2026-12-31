@@ -11,7 +11,7 @@ dependencies = [
     "astropy-healpix>=1.0",
     "lsdb>=0.6",
     "pandas>=2.0",
-    "pyarrow>=17",
+    "pyarrow>=26.0.1",
     # Pan-STARRS is served from a requester-pays S3 bucket. botocore comes with
     # s3fs, but it is named here because the ingest resolves credentials through
     # it directly to refuse the fetch before it starts.
