@@ -37,21 +37,28 @@ An alert is fit only if:
 - at least 3 of them are 5σ detections.
 
 Otherwise the field is `null`. Parallax is fit only when the fit without it
-beats a flat light curve by Δχ² ≥ 25.
+beats a flat light curve by Δχ² ≥ 25, and kept only when it lowers χ² by a
+further 13.8 (99.9% confidence for its two parameters), times the reduced χ² when that
+exceeds 1.
+
+With parallax, `t0` and `u0_amp` describe the closest approach as seen from the
+barycenter, so they can differ widely from the peak the observer sees;
+`peak_magnification` is the observed one. Without parallax there is no such
+difference.
 
 ## `microlensing_fit`
 
 | Field | Meaning | Unit |
 | --- | --- | --- |
-| `t0` / `t0_err` | Closest approach, barycentric frame | JD (BAGLE uses MJD) / days |
+| `t0` / `t0_err` | Closest approach, barycentric frame with parallax | JD (BAGLE uses MJD) / days |
 | `u0_amp` / `u0_amp_err` | Impact parameter; its sign follows BAGLE only with parallax | Einstein radii |
 | `tE` / `tE_err` | Einstein crossing time | days |
 | `piE_E`, `piE_N` / `_err` | Microlensing parallax, East and North; 0 without parallax | |
-| `parallax` | Whether πE was fit | |
+| `parallax` | Whether πE was kept | |
 | `observer` | `L2`, BAGLE's `obsLocation` | |
-| `peak_magnification` | A(\|u0\|) | |
+| `peak_magnification` | At closest approach as the observer sees it; A(\|`u0_amp`\|) only without parallax | |
 | `chi2`, `reduced_chi2` | Of the fit | |
-| `chi2_no_parallax` | Of the fit without parallax | |
+| `chi2_no_parallax` | Of the fit without parallax; equal to `chi2` when `parallax` is false | |
 | `chi2_flat` / `delta_chi2` | Of a constant flux per band / its excess over `chi2` | |
 | `n_points` | Points fitted | |
 | `max_outlier_run` | Longest run in time of same-sign residuals beyond 3σ | points |
