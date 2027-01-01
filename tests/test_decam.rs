@@ -2,7 +2,7 @@
 use boom::{
     alert::{xmatch_radius, AlertWorker, ProcessAlertStatus},
     conf::{get_test_cutout_storage, get_test_db},
-    enrichment::{EnrichmentWorker, ZtfEnrichmentWorker},
+    enrichment::{DecamEnrichmentWorker, EnrichmentWorker, ZtfEnrichmentWorker},
     filter::{
         alert_to_avro_bytes, load_alert_schema, DecamFilterWorker, FilterWorker, LsstFilterWorker,
         ZtfFilterWorker,
@@ -141,6 +141,58 @@ async fn test_filter_decam_alert() {
     // verify that we can convert the alert to avro bytes
     let schema = load_alert_schema().unwrap();
     let _ = alert_to_avro_bytes(&alert, &schema).unwrap();
+
+    drop_alert_from_collections(candid, &Survey::Decam)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn test_skydiff_alert_through_all_workers() {
+    let packet = std::fs::read("tests/data/alerts/decam/skydiff.avro").unwrap();
+    let candid = 8000001000003406;
+    let object_id = "DECAM-8000001000000889";
+    drop_alert_from_collections(candid, &Survey::Decam)
+        .await
+        .unwrap();
+
+    let mut alert_worker = decam_alert_worker().await;
+    let status = alert_worker.process_alert(&packet).await.unwrap();
+    assert_eq!(status, ProcessAlertStatus::Added(candid));
+
+    let mut enrichment_worker = DecamEnrichmentWorker::new(TEST_CONFIG_FILE, None)
+        .await
+        .unwrap();
+    let enriched = enrichment_worker.process_alerts(&[candid]).await.unwrap();
+
+    let filter_id = insert_custom_test_filter(
+        &Survey::Decam,
+        r#"[{"$match": {"objectId": {"$regex": "^DECAM-"}, "candidate.reliability": {"$gt": 0.7}}}, {"$project": {"objectId": 1, "annotations.mag_now": {"$round": ["$candidate.magap", 2]}}}]"#,
+    )
+    .await
+    .unwrap();
+    let mut filter_worker = DecamFilterWorker::new(TEST_CONFIG_FILE, Some(vec![filter_id.clone()]))
+        .await
+        .unwrap();
+    let result = filter_worker.process_alerts(&enriched).await;
+    remove_test_filter(&filter_id, &Survey::Decam)
+        .await
+        .unwrap();
+    let alerts_output = result.unwrap();
+    assert_eq!(alerts_output.len(), 1);
+    let alert = &alerts_output[0];
+    assert_eq!(alert.object_id, object_id);
+    assert_eq!(alert.filters[0].annotations, "{\"mag_now\":22.11}");
+
+    // 3 detections and 7 forced fluxes, back in the nJy of the packet
+    assert_eq!(alert.photometry.len(), 10);
+    let latest = alert.photometry.last().unwrap();
+    assert!((latest.flux.unwrap() + 5266.1855).abs() < 1e-2);
+    assert!((latest.flux_err - 488.5669).abs() < 1e-2);
+    assert_eq!(latest.band, "decamg");
+
+    let schema = load_alert_schema().unwrap();
+    alert_to_avro_bytes(alert, &schema).unwrap();
 
     drop_alert_from_collections(candid, &Survey::Decam)
         .await
