@@ -18,8 +18,8 @@ pub struct StoredHostCandidate {
     pub objtype: Option<String>,
     /// Whether the size is an isophotal diameter rather than a half-light radius.
     pub size_is_isophotal: bool,
-    /// False when the catalogue gave a real position angle. 2MASS diameters carry
-    /// a fixed 90 degrees, which makes `d_dlr` directionally meaningless.
+    /// True when the catalog gives no position angle, so `d_dlr` is the same in
+    /// every direction.
     pub orientation_is_nominal: bool,
     /// REX only: band of the S/N and blending cuts, r unless r was not observed.
     pub rex_snr_band: Option<String>,

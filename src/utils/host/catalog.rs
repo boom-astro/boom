@@ -84,13 +84,6 @@ pub fn galaxy_from_ned(doc: &Document, config: &HostGalaxyConfig) -> Option<Gala
         .unwrap_or(1.0);
     let axis_ratio = bounded_axis_ratio(axis_ratio, config)?;
 
-    // 2MASS diameters carry a PA fixed at 90 deg, elongated or not.
-    let diam_survey = opt_string(doc, "Diam_survey");
-    let orientation_is_nominal = diam_survey
-        .as_deref()
-        .is_some_and(|s| s.eq_ignore_ascii_case("2MASS"))
-        && axis_ratio < 1.0;
-
     Some(GalaxyCandidate {
         ra,
         dec,
@@ -110,8 +103,8 @@ pub fn galaxy_from_ned(doc: &Document, config: &HostGalaxyConfig) -> Option<Gala
         objname: opt_objname(doc, "_id"),
         catalog: Some(NED.to_string()),
         size_is_isophotal: true,
-        diam_survey,
-        orientation_is_nominal,
+        diam_survey: opt_string(doc, "Diam_survey"),
+        orientation_is_nominal: false,
         rex_snr_band: None,
         r_flux: None,
     })
@@ -1622,19 +1615,12 @@ mod review_tests {
     }
 
     #[test]
-    fn test_a_2mass_orientation_is_flagged_as_nominal() {
+    fn test_a_2mass_orientation_is_measured() {
         let config = HostGalaxyConfig::default();
 
         let two_mass = galaxy_from_ned(&ned("G", 0.4, "2MASS"), &config).expect("2mass");
         assert_eq!(two_mass.diam_survey.as_deref(), Some("2MASS"));
-        assert!(two_mass.orientation_is_nominal);
-
-        // Round: the position angle carries no information either way.
-        let round = galaxy_from_ned(&ned("G", 1.0, "2MASS"), &config).expect("round");
-        assert!(!round.orientation_is_nominal);
-
-        let sdss = galaxy_from_ned(&ned("G", 0.4, "SDSS"), &config).expect("sdss");
-        assert!(!sdss.orientation_is_nominal);
+        assert!(!two_mass.orientation_is_nominal);
     }
 
     #[test]
