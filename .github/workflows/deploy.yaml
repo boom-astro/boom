@@ -129,6 +129,11 @@ jobs:
       BOOM_KAFKA__CONSUMER__ROMAN__USERNAME: ${{ vars.BOOM_KAFKA__CONSUMER__ROMAN__USERNAME }}
       BOOM_KAFKA__CONSUMER__ROMAN__PASSWORD: ${{ secrets.BOOM_KAFKA__CONSUMER__ROMAN__PASSWORD }}
       BOOM_ROMAN_TOPIC: ${{ vars.BOOM_ROMAN_TOPIC }}
+      BOOM_KAFKA__CONSUMER__JWST__SERVER: ${{ vars.BOOM_KAFKA__CONSUMER__JWST__SERVER }}
+      BOOM_KAFKA__CONSUMER__JWST__GROUP_ID: ${{ vars.BOOM_KAFKA__CONSUMER__JWST__GROUP_ID }}
+      BOOM_KAFKA__CONSUMER__JWST__USERNAME: ${{ vars.BOOM_KAFKA__CONSUMER__JWST__USERNAME }}
+      BOOM_KAFKA__CONSUMER__JWST__PASSWORD: ${{ secrets.BOOM_KAFKA__CONSUMER__JWST__PASSWORD }}
+      BOOM_JWST_TOPIC: ${{ vars.BOOM_JWST_TOPIC }}
       KAFKA_EXTERNAL_HOST: ${{ vars.KAFKA_EXTERNAL_HOST }}
       SMTP_SERVER: ${{ vars.SMTP_SERVER }}
       SMTP_FROM_ADDRESS: ${{ vars.SMTP_FROM_ADDRESS }}
@@ -244,10 +249,20 @@ jobs:
           else
             echo "args=" >> "$GITHUB_OUTPUT"
           fi
+      - name: Select JWST compose profile
+        id: jwst_profile
+        run: |
+          if [ -n "${BOOM_KAFKA__CONSUMER__JWST__SERVER}" ]; then
+            echo "Adding the jwst profile (BOOM_KAFKA__CONSUMER__JWST__SERVER is set)"
+            echo "args=--profile jwst" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+          fi
       - run: >
           docker compose --profile prod
           ${{ steps.decam_profile.outputs.args }}
           ${{ steps.roman_profile.outputs.args }}
+          ${{ steps.jwst_profile.outputs.args }}
           -f docker-compose.yaml
           ${{ steps.gpu_compose.outputs.args }}
           build
@@ -255,6 +270,7 @@ jobs:
           docker compose --profile prod
           ${{ steps.decam_profile.outputs.args }}
           ${{ steps.roman_profile.outputs.args }}
+          ${{ steps.jwst_profile.outputs.args }}
           -f docker-compose.yaml
           -f docker-compose.cutouts-mongo.yaml
           ${{ steps.gpu_compose.outputs.args }} up -d

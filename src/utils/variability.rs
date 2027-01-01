@@ -76,6 +76,7 @@ impl PerBandVariability {
                 Band::F158 => out.f158 = stats,
                 Band::F184 => out.f184 = stats,
                 Band::F213 => out.f213 = stats,
+                _ => {}
             }
         }
         out

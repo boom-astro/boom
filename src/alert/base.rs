@@ -698,13 +698,14 @@ fn to_bits_normalized(jd: f64) -> u64 {
     bits
 }
 
-pub const XMATCH_SURVEYS: [Survey; 6] = [
+pub const XMATCH_SURVEYS: [Survey; 7] = [
     Survey::Ztf,
     Survey::Lsst,
     Survey::Decam,
     Survey::Winter,
     Survey::Askap,
     Survey::Roman,
+    Survey::Jwst,
 ];
 
 pub const MAX_SURVEY_MATCHES: usize = 10;
@@ -861,13 +862,13 @@ pub async fn find_survey_matches(
     ra: f64,
     dec: f64,
     known: Option<&Bson>,
-    targets: [(Survey, &Collection<Document>); 5],
-) -> [Vec<String>; 5] {
+    targets: [(Survey, &Collection<Document>); 6],
+) -> [Vec<String>; 6] {
     let found = join_all(targets.iter().map(|(target, collection)| {
         objects_within(ra, dec, target, xmatch_radius(survey, target), collection)
     }))
     .await;
-    let mut matches: [Vec<String>; 5] = Default::default();
+    let mut matches: [Vec<String>; 6] = Default::default();
     for (ids, docs) in matches.iter_mut().zip(&found) {
         ids.extend(
             docs.iter()
@@ -1432,7 +1433,7 @@ pub trait AlertWorker {
         &self,
         object_id: &str,
         survey: &Survey,
-        counterparts: [(&[String], &Collection<Document>, Survey); 5],
+        counterparts: [(&[String], &Collection<Document>, Survey); 6],
     ) -> Result<(), AlertError> {
         let own = [object_id.to_string()];
         let mut group: Vec<(&Survey, &[String])> = vec![(survey, &own[..])];

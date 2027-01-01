@@ -94,7 +94,7 @@ async fn test_roman_alert_properties() {
     let db = get_test_db().await;
     let alerts: Vec<RomanAlertForEnrichment> = fetch_alerts(
         &[candid],
-        &create_roman_alert_pipeline(),
+        &create_roman_alert_pipeline(&Survey::Roman),
         &db.collection("ROMAN_alerts"),
     )
     .await

@@ -91,3 +91,5 @@ services:
     <<: *s3_external_cutouts_env
   scheduler-roman:
     <<: *s3_external_cutouts_env
+  scheduler-jwst:
+    <<: *s3_external_cutouts_env

@@ -77,6 +77,45 @@ pub enum Band {
     F184,
     #[serde(rename = "F213")]
     F213,
+    // JWST: NIRCam, then MIRI
+    F070W,
+    F090W,
+    F115W,
+    F140M,
+    F150W,
+    F150W2,
+    F162M,
+    F164N,
+    F182M,
+    F187N,
+    F200W,
+    F210M,
+    F212N,
+    F250M,
+    F277W,
+    F300M,
+    F322W2,
+    F323N,
+    F335M,
+    F356W,
+    F360M,
+    F405N,
+    F410M,
+    F430M,
+    F444W,
+    F460M,
+    F466N,
+    F470N,
+    F480M,
+    F560W,
+    F770W,
+    F1000W,
+    F1130W,
+    F1280W,
+    F1500W,
+    F1800W,
+    F2100W,
+    F2550W,
 }
 
 impl std::fmt::Display for Band {
@@ -99,6 +138,8 @@ impl std::fmt::Display for Band {
             Band::F158 => write!(f, "F158"),
             Band::F184 => write!(f, "F184"),
             Band::F213 => write!(f, "F213"),
+            // JWST bands are written like their variants.
+            jwst => write!(f, "{jwst:?}"),
         }
     }
 }
@@ -1049,6 +1090,47 @@ pub fn moves_within_night(
     rate >= MOTION_MIN_SIGMA * ra_err.hypot(dec_err) && arc >= MOTION_MIN_ARC_ARCSEC
 }
 
+/// `mags` in order of time, with the index of the brightest; `last_jd` is the object's newest detection in any band.
+fn band_properties(mags: &[&PhotometryMag], peak_index: usize, last_jd: f64) -> BandProperties {
+    let peak = mags[peak_index];
+    let (rising, fading) = fit_rising_and_fading(mags);
+    BandProperties {
+        peak_jd: peak.time,
+        peak_mag: peak.mag,
+        peak_mag_err: peak.mag_err,
+        dt: (mags.last().unwrap().time - mags.first().unwrap().time) as f32,
+        rising,
+        fading,
+        // Anchored to the object's newest detection in any band, so every band
+        // covers the same interval and a colour comparison stays meaningful.
+        recent: window_properties(mags, last_jd, RECENT_WINDOW_DAYS),
+        last_day: window_properties(mags, last_jd, LAST_DAY_WINDOW_DAYS),
+        nb_data: mags.len() as i32,
+    }
+}
+
+/// The fits of every band by its lowercase name, for JWST: a field per band in
+/// `PerBandProperties` would be stored, mostly empty, with the alerts of every survey.
+pub fn photstats_by_band(
+    sorted_photometry: &[PhotometryMag],
+) -> std::collections::HashMap<String, BandProperties> {
+    let mut bands: std::collections::HashMap<&Band, Vec<&PhotometryMag>> = Default::default();
+    for mag in sorted_photometry {
+        bands.entry(&mag.band).or_default().push(mag);
+    }
+    let last_jd = sorted_photometry.last().map_or(0.0, |p| p.time);
+    bands
+        .into_iter()
+        .map(|(band, mags)| {
+            let peak = (0..mags.len())
+                .min_by(|&a, &b| mags[a].mag.total_cmp(&mags[b].mag))
+                .unwrap_or(0);
+            let properties = band_properties(&mags, peak, last_jd);
+            (band.to_string().to_lowercase(), properties)
+        })
+        .collect()
+}
+
 // we want a function that takes a Vec of PhotometryMag and:
 // - sort by time (ascending)
 // - divide it by band
@@ -1147,9 +1229,10 @@ pub fn analyze_photometry(
                     }
                 });
 
-        let peak_jd = mags[peak_index].time;
-        let peak_mag = mags[peak_index].mag;
-        let peak_mag_err = mags[peak_index].mag_err;
+        let band_properties = band_properties(mags, peak_index, last_jd);
+        let peak_jd = band_properties.peak_jd;
+        let peak_mag = band_properties.peak_mag;
+        let peak_mag_err = band_properties.peak_mag_err;
 
         if peak_mag < global_peak_mag {
             global_peak_jd = peak_jd;
@@ -1169,25 +1252,6 @@ pub fn analyze_photometry(
             global_faintest_band = band.clone();
         }
 
-        let dt = (mags.last().unwrap().time - mags.first().unwrap().time) as f32;
-        let (rising_properties, fading_properties) = fit_rising_and_fading(&mags);
-
-        // Anchored to the object's newest detection in any band, so every band
-        // covers the same interval and a colour comparison stays meaningful.
-        let recent = window_properties(mags, last_jd, RECENT_WINDOW_DAYS);
-        let last_day = window_properties(mags, last_jd, LAST_DAY_WINDOW_DAYS);
-
-        let band_properties = BandProperties {
-            peak_jd,
-            peak_mag,
-            peak_mag_err,
-            dt,
-            rising: rising_properties,
-            fading: fading_properties,
-            recent,
-            last_day,
-            nb_data: mags.len() as i32,
-        };
         match band {
             Band::G => {
                 g_peak_jd = Some(peak_jd);
@@ -1218,6 +1282,8 @@ pub fn analyze_photometry(
             Band::F158 => results.f158 = Some(band_properties),
             Band::F184 => results.f184 = Some(band_properties),
             Band::F213 => results.f213 = Some(band_properties),
+            // See `photstats_by_band` for JWST.
+            _ => {}
         }
     }
 

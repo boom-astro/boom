@@ -865,6 +865,8 @@ pub struct ZtfAliases {
     pub askap: Vec<String>,
     #[serde(rename = "ROMAN", default)]
     pub roman: Vec<String>,
+    #[serde(rename = "JWST", default)]
+    pub jwst: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -924,6 +926,7 @@ pub struct ZtfAlertWorker {
     winter_alert_aux_collection: mongodb::Collection<Document>,
     askap_alert_aux_collection: mongodb::Collection<Document>,
     roman_alert_aux_collection: mongodb::Collection<Document>,
+    jwst_alert_aux_collection: mongodb::Collection<Document>,
 }
 
 impl ZtfAlertWorker {
@@ -942,7 +945,7 @@ impl ZtfAlertWorker {
     }
 
     async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> ZtfAliases {
-        let [lsst, decam, winter, askap, roman] = find_survey_matches(
+        let [lsst, decam, winter, askap, roman, jwst] = find_survey_matches(
             &Survey::Ztf,
             ra,
             dec,
@@ -953,6 +956,7 @@ impl ZtfAlertWorker {
                 (Survey::Winter, &self.winter_alert_aux_collection),
                 (Survey::Askap, &self.askap_alert_aux_collection),
                 (Survey::Roman, &self.roman_alert_aux_collection),
+                (Survey::Jwst, &self.jwst_alert_aux_collection),
             ],
         )
         .await;
@@ -962,6 +966,7 @@ impl ZtfAlertWorker {
             winter,
             askap,
             roman,
+            jwst,
         }
     }
 
@@ -998,6 +1003,11 @@ impl ZtfAlertWorker {
                     aliases.roman.as_slice(),
                     &self.roman_alert_aux_collection,
                     Survey::Roman,
+                ),
+                (
+                    aliases.jwst.as_slice(),
+                    &self.jwst_alert_aux_collection,
+                    Survey::Jwst,
                 ),
             ],
         )
@@ -1302,6 +1312,9 @@ impl AlertWorker for ZtfAlertWorker {
         let roman_alert_aux_collection: mongodb::Collection<Document> =
             db.collection(&roman::ALERT_AUX_COLLECTION);
 
+        let jwst_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(roman::JWST_ALERT_AUX_COLLECTION);
+
         let worker = ZtfAlertWorker {
             xmatch_configs,
             host_galaxy_config: config.host_galaxy.for_survey(&Survey::Ztf),
@@ -1315,6 +1328,7 @@ impl AlertWorker for ZtfAlertWorker {
             winter_alert_aux_collection,
             askap_alert_aux_collection,
             roman_alert_aux_collection,
+            jwst_alert_aux_collection,
             alert_aux_collection_update,
         };
         Ok(worker)

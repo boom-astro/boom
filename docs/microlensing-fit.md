@@ -1,7 +1,7 @@
 # Microlensing fits
 
-Roman alerts in the Galactic plane get a point-source point-lens microlensing
-fit under `microlensing_fit`, computed on the CPU with
+Roman and JWST alerts in the Galactic plane get a point-source point-lens
+microlensing fit under `microlensing_fit`, computed on the CPU with
 [`lightcurve-fitting`](https://github.com/boom-astro/lightcurve-fitting)'s
 `fit_pspl`. It is stored per alert, from the light curve as it stood at that
 alert's epoch, and filters can use it. ZTF and LSST alerts are not fit.

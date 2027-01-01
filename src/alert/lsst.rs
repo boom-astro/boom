@@ -1073,6 +1073,8 @@ pub struct LsstAliases {
     pub askap: Vec<String>,
     #[serde(rename = "ROMAN", default)]
     pub roman: Vec<String>,
+    #[serde(rename = "JWST", default)]
+    pub jwst: Vec<String>,
 }
 
 #[skip_serializing_none]
@@ -1155,11 +1157,12 @@ pub struct LsstAlertWorker {
     winter_alert_aux_collection: mongodb::Collection<Document>,
     askap_alert_aux_collection: mongodb::Collection<Document>,
     roman_alert_aux_collection: mongodb::Collection<Document>,
+    jwst_alert_aux_collection: mongodb::Collection<Document>,
 }
 
 impl LsstAlertWorker {
     async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> LsstAliases {
-        let [ztf, decam, winter, askap, roman] = find_survey_matches(
+        let [ztf, decam, winter, askap, roman, jwst] = find_survey_matches(
             &Survey::Lsst,
             ra,
             dec,
@@ -1170,6 +1173,7 @@ impl LsstAlertWorker {
                 (Survey::Winter, &self.winter_alert_aux_collection),
                 (Survey::Askap, &self.askap_alert_aux_collection),
                 (Survey::Roman, &self.roman_alert_aux_collection),
+                (Survey::Jwst, &self.jwst_alert_aux_collection),
             ],
         )
         .await;
@@ -1179,6 +1183,7 @@ impl LsstAlertWorker {
             winter,
             askap,
             roman,
+            jwst,
         }
     }
 
@@ -1215,6 +1220,11 @@ impl LsstAlertWorker {
                     aliases.roman.as_slice(),
                     &self.roman_alert_aux_collection,
                     Survey::Roman,
+                ),
+                (
+                    aliases.jwst.as_slice(),
+                    &self.jwst_alert_aux_collection,
+                    Survey::Jwst,
                 ),
             ],
         )
@@ -1428,6 +1438,9 @@ impl AlertWorker for LsstAlertWorker {
         let roman_alert_aux_collection: mongodb::Collection<Document> =
             db.collection(&roman::ALERT_AUX_COLLECTION);
 
+        let jwst_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(roman::JWST_ALERT_AUX_COLLECTION);
+
         let worker = LsstAlertWorker {
             schema_registry: SchemaRegistry::new(
                 Survey::Lsst,
@@ -1446,6 +1459,7 @@ impl AlertWorker for LsstAlertWorker {
             winter_alert_aux_collection,
             askap_alert_aux_collection,
             roman_alert_aux_collection,
+            jwst_alert_aux_collection,
         };
         Ok(worker)
     }
