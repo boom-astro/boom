@@ -2578,6 +2578,7 @@ crossmatch:
         ruwe: 1
         phot_bp_rp_excess_factor: 1
     Gaia_DR4: null
+    Gaia_DR4_XP_Params: null
     milliquas_v8:
       radius: 2.0
       use_distance: false

@@ -3514,6 +3514,44 @@ crossmatch:
         classprob_dsc_combmod_quasar: 1
         classprob_dsc_combmod_galaxy: 1
         classprob_dsc_combmod_star: 1
+    Gaia_DR4_XP_Params:
+      radius: 2.0 # 2 arcseconds
+      use_distance: false
+      projection:
+        _id: 1
+        ra: 1
+        dec: 1
+        phot_g_mean_mag: 1
+        teff: 1
+        teff_sigma: 1
+        teff_std: 1
+        logg: 1
+        logg_sigma: 1
+        mh: 1
+        mh_sigma: 1
+        hot_branch: 1
+        s2_teff: 1
+        s2_teff_sigma: 1
+        s2_teff_tier: 1
+        s2_logg: 1
+        s2_logg_sigma: 1
+        s2_logg_tier: 1
+        s2_mh: 1
+        s2_mh_sigma: 1
+        s2_mh_tier: 1
+        s2_alpha_m: 1
+        s2_alpha_m_sigma: 1
+        s2_alpha_m_tier: 1
+        ebvm2_d0: 1
+        wise_used: 1
+        tmass_used: 1
+        c_star_clean: 1
+        cool_dwarf_flag: 1
+        p_wd: 1
+        wd_class: 1
+        p_qso: 1
+        p_yso: 1
+        vclass: 1
     milliquas_v8:
       radius: 2.0
       use_distance: false
