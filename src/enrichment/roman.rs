@@ -1,4 +1,4 @@
-use crate::alert::{Jwst, RapidSurvey, Roman, RomanCandidate, RomanSsMatch};
+use crate::alert::{own_light_curve, Jwst, RapidSurvey, Roman, RomanCandidate, RomanSsMatch};
 use crate::conf::AppConfig;
 use crate::enrichment::babamul::{Babamul, BabamulRomanAlert};
 use crate::enrichment::{
@@ -97,8 +97,8 @@ pub fn create_roman_alert_pipeline(survey: &Survey) -> Vec<Document> {
                 "objectId": 1,
                 "candidate": 1,
                 "ss_matches": 1,
-                "prv_candidates": "$aux.prv_candidates",
-                "fp_hists": "$aux.fp_hists",
+                "prv_candidates": own_light_curve("$aux.prv_candidates", "$aux.stack_candidates"),
+                "fp_hists": own_light_curve("$aux.fp_hists", "$aux.stack_fp_hists"),
                 "cross_matches": "$aux.cross_matches",
                 "host_galaxy": "$aux.host_galaxy",
                 "survey_matches": {
@@ -171,7 +171,7 @@ pub struct RomanAlertForEnrichment {
 pub struct RomanAlertProperties {
     /// Matches a known solar-system object, or RAPID flags it as a moving-object candidate.
     pub rock: bool,
-    /// Detections at this position span more than 0.01 day (about 15 minutes).
+    /// Detections at this position, or the images of the stack, span more than 0.01 day (about 15 minutes).
     pub stationary: bool,
     pub photstats: PerBandProperties,
 }
@@ -179,7 +179,7 @@ pub struct RomanAlertProperties {
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize, AvroSchema, utoipa::ToSchema)]
 pub struct JwstAlertProperties {
     pub rock: bool,
-    /// Detections at this position span more than 0.01 day (about 15 minutes).
+    /// Detections at this position, or the images of the stack, span more than 0.01 day (about 15 minutes).
     pub stationary: bool,
     /// Light-curve fits by lowercase filter name, such as `f200w`.
     pub photstats: HashMap<String, BandProperties>,
@@ -325,7 +325,7 @@ impl<S: RapidSurvey> EnrichmentWorker for RapidEnrichmentWorker<S> {
             updates.push(update);
             processed_alerts.push(format!("{}", candid));
 
-            if self.babamul.is_some() {
+            if self.babamul.is_some() && alert.candidate.stack.is_none() {
                 babamul_alerts.push(BabamulRomanAlert::from_alert_and_properties(
                     alert, properties,
                 ));
@@ -366,10 +366,12 @@ impl<S: RapidSurvey> RapidEnrichmentWorker<S> {
             || alert.candidate.dia_source.is_ss_candidate == Some(true);
 
         let (photstats, _, stationary) = analyze_photometry(&light_curve(alert));
+        let stack = alert.candidate.stack.as_ref();
+        let long = stack.is_some_and(|stack| stack.obs_end_mjd - stack.obs_start_mjd > 0.01);
 
         Ok(RomanAlertProperties {
             rock: is_rock,
-            stationary,
+            stationary: stationary || long,
             photstats,
         })
     }

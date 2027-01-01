@@ -1,0 +1,27 @@
+{
+    "namespace": "skydiff.v01",
+    "name": "stack",
+    "doc": "The images that this detection was made in together, named as in the alerts of Argus where those have the same",
+    "type": "record",
+    "fields": [
+        {"name": "alertCadence", "type": "int", "doc": "Length that the stack stands for, the same in all alerts of a topic [s]"},
+        {"name": "obsStartMjd", "type": "double", "doc": "Start of the first image (UTC) [MJD]"},
+        {"name": "obsEndMjd", "type": "double", "doc": "End of the last image (UTC) [MJD]"},
+        {"name": "obsWeightedMidpointMjd", "type": "double", "doc": "Mean time of the images, by how much each counts (UTC) [MJD]"},
+        {"name": "integrationTime", "type": "float", "doc": "Exposure time of all images together [s]"},
+        {"name": "nImages", "type": "int", "doc": "Images with the place of this detection"},
+        {"name": "images", "type": {"type": "array", "items": "string"}, "doc": "Names of all images of the stack"},
+        {"name": "chi2", "type": "float", "doc": "Scatter of the fluxes in the images about their mean, over their errors, squared and for each image but one"},
+        {"name": "strongestShare", "type": "float", "doc": "Largest part of the flux from one image"},
+        {"name": "strongestSnr", "type": "float", "doc": "Largest signal-to-noise ratio in one image"},
+        {"name": "nPlaces", "type": "int", "doc": "Places on detectors that it is at, whose flaws are the same in all images there"},
+        {"name": "restSnr", "type": "float", "doc": "Least signal-to-noise ratio that is left without the images at one of those places"},
+        {"name": "misfit", "type": "float", "doc": "Difference between the light around the detection and that of a point source, over the noise"},
+        {"name": "major", "type": "float", "doc": "Width along the wider axis over that of a point source"},
+        {"name": "minor", "type": "float", "doc": "Width along the other axis over that of a point source"},
+        {"name": "sourceNoiseShare", "type": "float", "doc": "Part of the variance that comes from known sources at the same place"},
+        {"name": "skyScatter", "type": "float", "doc": "Scatter of blank sky around the detection over the errors of the images"},
+        {"name": "refDiffFlux", "type": ["null", "float"], "default": null, "doc": "Flux at the same place in the differences of the references themselves, where a flaw of theirs has the other sign [nJy]"},
+        {"name": "refDiffFluxErr", "type": ["null", "float"], "default": null, "doc": "Error of refDiffFlux [nJy]"}
+    ]
+}

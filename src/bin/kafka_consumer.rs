@@ -77,7 +77,7 @@ struct Cli {
     exit_on_eof: bool,
 
     /// Override the topic name(s) (useful if data has been produced to a non-default topic)
-    #[arg(long, value_name = "TOPICS")]
+    #[arg(long, value_name = "TOPICS", value_delimiter = ',')]
     topics_override: Option<Vec<String>>,
 
     /// Name of the environment where this instance is deployed

@@ -333,7 +333,8 @@ export function bytes2image(bytes: Uint8Array | string | ArrayBuffer | undefined
   let naxis2: number;
   let rotpa: number | null;
   let data: number[];
-  
+
+  if (!bytes) return null;
   if (typeof bytes === 'string') {
     const binaryString = atob(bytes);
     const len = binaryString.length;
@@ -347,8 +348,6 @@ export function bytes2image(bytes: Uint8Array | string | ArrayBuffer | undefined
     naxis2 = result.naxis2;
     rotpa = result.rotpa;
   } else {
-    if (!bytes) return null;
-
     let buf: Uint8Array;
     if (bytes instanceof Uint8Array) {
       buf = bytes;

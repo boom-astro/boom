@@ -15,7 +15,8 @@ use boom::{
         },
     },
 };
-use mongodb::bson::doc;
+use mongodb::bson::{doc, Document};
+use std::collections::HashSet;
 
 #[tokio::test]
 async fn test_process_roman_alert() {
@@ -211,6 +212,107 @@ async fn test_filter_roman_alert() {
     let _ = alert_to_avro_bytes(&alert, &schema).unwrap();
 
     drop_alert_from_collections(candid, &Survey::Roman)
+        .await
+        .unwrap();
+}
+
+/// A stack has its own light curve next to that of the single images, whichever comes first.
+#[tokio::test]
+async fn test_stacked_roman_alert_through_every_worker() {
+    let mut alert_worker = roman_alert_worker().await;
+    let mut enrichment_worker = RomanEnrichmentWorker::new(TEST_CONFIG_FILE, None)
+        .await
+        .unwrap();
+    let filter_id = insert_test_filter(&Survey::Roman, true).await.unwrap();
+    let mut filter_worker = RomanFilterWorker::new(TEST_CONFIG_FILE, Some(vec![filter_id.clone()]))
+        .await
+        .unwrap();
+    let db = get_test_db().await;
+
+    for stack_first in [false, true] {
+        let (single, number, ra, dec, single_bytes) =
+            AlertRandomizer::new_randomized(Survey::Roman).get().await;
+        let object_id = format!("ROMAN-{number}");
+        let (stacked, _, _, _, stacked_bytes) = AlertRandomizer::new_randomized(Survey::Roman)
+            .path("tests/data/alerts/roman/stack.avro")
+            .objectid(number)
+            .ra(ra)
+            .dec(dec)
+            .get()
+            .await;
+        let mut packets = [&single_bytes, &stacked_bytes];
+        if stack_first {
+            packets.reverse();
+        }
+        for bytes in packets {
+            alert_worker.process_alert(bytes).await.unwrap();
+        }
+
+        let aux = db
+            .collection::<Document>("ROMAN_alerts_aux")
+            .find_one(doc! {"_id": &object_id})
+            .await
+            .unwrap()
+            .unwrap();
+        let cadences = |field: &str| -> Vec<Option<i32>> {
+            let points = aux.get_array(field).unwrap().iter();
+            points
+                .map(|p| p.as_document().unwrap().get_i32("cadence").ok())
+                .collect()
+        };
+        assert_eq!(
+            cadences("prv_candidates").len() + cadences("fp_hists").len(),
+            28
+        );
+        assert!(cadences("prv_candidates").iter().all(|c| c.is_none()));
+        assert_eq!(cadences("stack_candidates"), [Some(604_800); 2]);
+        assert_eq!(cadences("stack_fp_hists"), [Some(604_800); 3]);
+
+        enrichment_worker
+            .process_alerts(&[single, stacked])
+            .await
+            .unwrap();
+        let alert = db
+            .collection::<Document>("ROMAN_alerts")
+            .find_one(doc! {"_id": stacked})
+            .await
+            .unwrap()
+            .unwrap();
+        let stack = alert.get_document("candidate").unwrap();
+        let stack = stack.get_document("stack").unwrap();
+        assert_eq!(stack.get_i32("nImages").unwrap(), 6);
+        let properties = alert.get_document("properties").unwrap();
+        assert!(properties.get_bool("stationary").unwrap());
+        let photstats = properties.get_document("photstats").unwrap();
+        assert!(photstats.get_document("f184").is_ok());
+        assert!(photstats.get_document("f146").is_err());
+
+        let candids = [single.to_string(), stacked.to_string()];
+        let mut alerts = filter_worker.process_alerts(&candids).await.unwrap();
+        alerts.sort_by_key(|alert| alert.candid != single);
+        assert_eq!(alerts.len(), 2);
+        let bands = |i: usize| -> HashSet<&str> {
+            let points = alerts[i].photometry.iter();
+            points.map(|p| p.band.as_str()).collect()
+        };
+        assert_eq!(alerts[0].photometry.len(), 28);
+        assert_eq!(bands(0), HashSet::from(["romanF146"]));
+        assert_eq!(alerts[1].photometry.len(), 5);
+        assert_eq!(
+            bands(1),
+            HashSet::from(["romanF106", "romanF129", "romanF184"])
+        );
+        assert!(alerts[1].cutout_science.is_empty());
+        assert!(!alerts[1].cutout_difference.is_empty());
+        alert_to_avro_bytes(&alerts[1], &load_alert_schema().unwrap()).unwrap();
+
+        for candid in [single, stacked] {
+            drop_alert_from_collections(candid, &Survey::Roman)
+                .await
+                .unwrap();
+        }
+    }
+    remove_test_filter(&filter_id, &Survey::Roman)
         .await
         .unwrap();
 }
