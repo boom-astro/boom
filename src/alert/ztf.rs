@@ -911,6 +911,7 @@ struct AlertAuxForUpdate {
 }
 
 pub struct ZtfAlertWorker {
+    object_id_prefix: Option<String>,
     xmatch_configs: Vec<conf::CatalogXmatchConfig>,
     host_galaxy_config: HostGalaxyConfig,
     db: mongodb::Database,
@@ -1303,6 +1304,10 @@ impl AlertWorker for ZtfAlertWorker {
             db.collection(&roman::ALERT_AUX_COLLECTION);
 
         let worker = ZtfAlertWorker {
+            object_id_prefix: config
+                .workers
+                .get(&Survey::Ztf)
+                .and_then(|workers| workers.alert.object_id_prefix.clone()),
             xmatch_configs,
             host_galaxy_config: config.host_galaxy.for_survey(&Survey::Ztf),
             db,
@@ -1337,7 +1342,10 @@ impl AlertWorker for ZtfAlertWorker {
             .inspect_err(as_error!())?;
 
         let candid = avro_alert.candid;
-        let object_id = avro_alert.object_id;
+        let object_id = match &self.object_id_prefix {
+            Some(prefix) => avro_alert.object_id.replacen(STREAM_NAME, prefix, 1),
+            None => avro_alert.object_id,
+        };
         let ra = avro_alert.candidate.candidate.ra;
         let dec = avro_alert.candidate.candidate.dec;
 
