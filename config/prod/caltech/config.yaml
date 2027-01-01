@@ -568,6 +568,7 @@ crossmatch:
         classprob_dsc_combmod_quasar: 1
         classprob_dsc_combmod_galaxy: 1
         classprob_dsc_combmod_star: 1
+    Gaia_DR4_XP_Params: null
     milliquas_v8:
       radius: 2.0 # 2 arcseconds
       use_distance: false
@@ -1123,6 +1124,7 @@ crossmatch:
         classprob_dsc_combmod_quasar: 1
         classprob_dsc_combmod_galaxy: 1
         classprob_dsc_combmod_star: 1
+    Gaia_DR4_XP_Params: null
     milliquas_v8:
       radius: 2.0
       use_distance: false
@@ -1678,6 +1680,7 @@ crossmatch:
         classprob_dsc_combmod_quasar: 1
         classprob_dsc_combmod_galaxy: 1
         classprob_dsc_combmod_star: 1
+    Gaia_DR4_XP_Params: null
     milliquas_v8:
       radius: 2.0
       use_distance: false
@@ -2131,6 +2134,7 @@ crossmatch:
         classprob_dsc_combmod_quasar: 1
         classprob_dsc_combmod_galaxy: 1
         classprob_dsc_combmod_star: 1
+    Gaia_DR4_XP_Params: null
     milliquas_v8:
       radius: 2.0
       use_distance: false
@@ -2565,6 +2569,7 @@ crossmatch:
         classprob_dsc_combmod_quasar: 1
         classprob_dsc_combmod_galaxy: 1
         classprob_dsc_combmod_star: 1
+    Gaia_DR4_XP_Params: null
     milliquas_v8:
       radius: 2.0 # 2 arcseconds
       use_distance: false
@@ -3031,6 +3036,7 @@ crossmatch:
         classprob_dsc_combmod_quasar: 1
         classprob_dsc_combmod_galaxy: 1
         classprob_dsc_combmod_star: 1
+    Gaia_DR4_XP_Params: null
     milliquas_v8:
       radius: 3.0
       use_distance: false

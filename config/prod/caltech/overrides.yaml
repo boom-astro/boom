@@ -59,6 +59,7 @@ crossmatch:
     Euclid_DR1_Lenses: null
     Roman_Lenses: null
     Gaia_DR4_Lenses: null
+    Gaia_DR4_XP_Params: null
     Gaia_DR3: null
   lsst:
     eRASS1_Main: null
@@ -68,6 +69,7 @@ crossmatch:
     Euclid_DR1_Lenses: null
     Roman_Lenses: null
     Gaia_DR4_Lenses: null
+    Gaia_DR4_XP_Params: null
     Gaia_DR3: null
   decam:
     eRASS1_Main: null
@@ -77,6 +79,7 @@ crossmatch:
     Euclid_DR1_Lenses: null
     Roman_Lenses: null
     Gaia_DR4_Lenses: null
+    Gaia_DR4_XP_Params: null
     Gaia_DR3: null
   winter:
     eRASS1_Main: null
@@ -86,6 +89,7 @@ crossmatch:
     Euclid_DR1_Lenses: null
     Roman_Lenses: null
     Gaia_DR4_Lenses: null
+    Gaia_DR4_XP_Params: null
     Gaia_DR3: null
   askap:
     eRASS1_Main: null
@@ -95,6 +99,7 @@ crossmatch:
     Euclid_DR1_Lenses: null
     Roman_Lenses: null
     Gaia_DR4_Lenses: null
+    Gaia_DR4_XP_Params: null
     Gaia_DR3: null
   roman:
     eRASS1_Main: null
@@ -104,4 +109,5 @@ crossmatch:
     Euclid_DR1_Lenses: null
     Roman_Lenses: null
     Gaia_DR4_Lenses: null
+    Gaia_DR4_XP_Params: null
     Gaia_DR3: null
