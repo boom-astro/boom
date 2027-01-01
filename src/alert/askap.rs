@@ -141,6 +141,8 @@ pub struct AskapAliases {
     pub winter: Vec<String>,
     #[serde(rename = "ROMAN", default)]
     pub roman: Vec<String>,
+    #[serde(rename = "JWST", default)]
+    pub jwst: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -194,12 +196,13 @@ pub struct AskapAlertWorker {
     decam_alert_aux_collection: mongodb::Collection<Document>,
     winter_alert_aux_collection: mongodb::Collection<Document>,
     roman_alert_aux_collection: mongodb::Collection<Document>,
+    jwst_alert_aux_collection: mongodb::Collection<Document>,
     schema_cache: SchemaCache,
 }
 
 impl AskapAlertWorker {
     async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> AskapAliases {
-        let [ztf, lsst, decam, winter, roman] = find_survey_matches(
+        let [ztf, lsst, decam, winter, roman, jwst] = find_survey_matches(
             &Survey::Askap,
             ra,
             dec,
@@ -210,6 +213,7 @@ impl AskapAlertWorker {
                 (Survey::Decam, &self.decam_alert_aux_collection),
                 (Survey::Winter, &self.winter_alert_aux_collection),
                 (Survey::Roman, &self.roman_alert_aux_collection),
+                (Survey::Jwst, &self.jwst_alert_aux_collection),
             ],
         )
         .await;
@@ -219,6 +223,7 @@ impl AskapAlertWorker {
             decam,
             winter,
             roman,
+            jwst,
         }
     }
 
@@ -255,6 +260,11 @@ impl AskapAlertWorker {
                     aliases.roman.as_slice(),
                     &self.roman_alert_aux_collection,
                     Survey::Roman,
+                ),
+                (
+                    aliases.jwst.as_slice(),
+                    &self.jwst_alert_aux_collection,
+                    Survey::Jwst,
                 ),
             ],
         )
@@ -413,6 +423,9 @@ impl AlertWorker for AskapAlertWorker {
         let roman_alert_aux_collection: mongodb::Collection<Document> =
             db.collection(&roman::ALERT_AUX_COLLECTION);
 
+        let jwst_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(roman::JWST_ALERT_AUX_COLLECTION);
+
         let worker = AskapAlertWorker {
             xmatch_configs,
             host_galaxy_config: config.host_galaxy.for_survey(&Survey::Askap),
@@ -426,6 +439,7 @@ impl AlertWorker for AskapAlertWorker {
             decam_alert_aux_collection,
             winter_alert_aux_collection,
             roman_alert_aux_collection,
+            jwst_alert_aux_collection,
             schema_cache: SchemaCache::default(),
         };
         Ok(worker)

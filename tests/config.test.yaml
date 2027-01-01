@@ -47,6 +47,9 @@ kafka:
     roman:
       server: "localhost:9092"
       group_id: "test" # Set via BOOM_KAFKA__CONSUMER__ROMAN__GROUP_ID environment variable
+    jwst:
+      server: "localhost:9092"
+      group_id: "test" # Set via BOOM_KAFKA__CONSUMER__JWST__GROUP_ID environment variable
     fritz:
       server: "localhost:9092"
       group_id: "test" # Set via BOOM_KAFKA__CONSUMER__FRITZ__GROUP_ID environment variable
@@ -137,6 +140,17 @@ workers:
       reference_min_alerts:
       reference_nights: 30
   roman:
+    command_interval: 500
+    alert:
+      n_workers: 1
+    enrichment:
+      n_workers: 1
+    filter:
+      n_workers: 1
+      refresh_interval_minutes: 15
+      max_match_rate: 5
+      reference_min_alerts:
+  jwst:
     command_interval: 500
     alert:
       n_workers: 1
@@ -281,6 +295,7 @@ crossmatch:
   winter: {}
   askap: {}
   roman: {}
+  jwst: {}
   fritz: {}
   desi: {}
   sdss: {}

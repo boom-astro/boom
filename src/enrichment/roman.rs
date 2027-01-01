@@ -1,4 +1,4 @@
-use crate::alert::{RomanCandidate, RomanSsMatch};
+use crate::alert::{Jwst, RapidSurvey, Roman, RomanCandidate, RomanSsMatch};
 use crate::conf::AppConfig;
 use crate::enrichment::babamul::{Babamul, BabamulRomanAlert};
 use crate::enrichment::{
@@ -8,13 +8,16 @@ use crate::utils::db::mongify;
 use crate::utils::enums::Survey;
 use crate::utils::host::HostGalaxyAssociation;
 use crate::utils::lightcurves::{
-    analyze_photometry, prepare_photometry, Band, PerBandProperties, PhotometryMag,
+    analyze_photometry, photstats_by_band, prepare_photometry, Band, BandProperties,
+    PerBandProperties, PhotometryMag,
 };
 use crate::utils::microlensing::{self, MicrolensingInput, Observer};
 use apache_avro_derive::AvroSchema;
 use apache_avro_macros::serdavro;
 use mongodb::bson::{doc, Document};
 use mongodb::options::{UpdateOneModel, WriteModel};
+use std::collections::HashMap;
+use std::marker::PhantomData;
 use tracing::{error, instrument, warn};
 
 #[serdavro]
@@ -52,7 +55,7 @@ impl RomanPhotometry {
     }
 }
 
-pub fn create_roman_alert_pipeline() -> Vec<Document> {
+pub fn create_roman_alert_pipeline(survey: &Survey) -> Vec<Document> {
     vec![
         doc! {
             "$match": {
@@ -61,7 +64,7 @@ pub fn create_roman_alert_pipeline() -> Vec<Document> {
         },
         doc! {
             "$lookup": {
-                "from": "ROMAN_alerts_aux",
+                "from": format!("{survey}_alerts_aux"),
                 "localField": "objectId",
                 "foreignField": "_id",
                 "as": "aux"
@@ -173,6 +176,15 @@ pub struct RomanAlertProperties {
     pub photstats: PerBandProperties,
 }
 
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize, AvroSchema, utoipa::ToSchema)]
+pub struct JwstAlertProperties {
+    pub rock: bool,
+    /// Detections at this position span more than 0.01 day (about 15 minutes).
+    pub stationary: bool,
+    /// Light-curve fits by lowercase filter name, such as `f200w`.
+    pub photstats: HashMap<String, BandProperties>,
+}
+
 /// Alert then forced difference fluxes up to this alert, seen from L2, for the microlensing fit.
 pub fn microlensing_input(alert: &RomanAlertForEnrichment) -> MicrolensingInput {
     let photometry = alert.prv_candidates.iter().chain(&alert.fp_hists);
@@ -187,17 +199,21 @@ pub fn microlensing_input(alert: &RomanAlertForEnrichment) -> MicrolensingInput 
     }
 }
 
-pub struct RomanEnrichmentWorker {
+pub struct RapidEnrichmentWorker<S: RapidSurvey> {
     input_queue: String,
     output_queue: String,
     client: mongodb::Client,
     alert_collection: mongodb::Collection<Document>,
     alert_pipeline: Vec<Document>,
     babamul: Option<Babamul>,
+    _survey: PhantomData<S>,
 }
 
+pub type RomanEnrichmentWorker = RapidEnrichmentWorker<Roman>;
+pub type JwstEnrichmentWorker = RapidEnrichmentWorker<Jwst>;
+
 #[async_trait::async_trait]
-impl EnrichmentWorker for RomanEnrichmentWorker {
+impl<S: RapidSurvey> EnrichmentWorker for RapidEnrichmentWorker<S> {
     #[instrument(err)]
     async fn new(
         config_path: &str,
@@ -206,24 +222,27 @@ impl EnrichmentWorker for RomanEnrichmentWorker {
         let config = AppConfig::from_path(config_path)?;
         let db: mongodb::Database = config.build_db().await?;
         let client = db.client().clone();
-        let alert_collection = db.collection("ROMAN_alerts");
+        let alert_collection = db.collection(&format!("{}_alerts", S::SURVEY));
         microlensing::load_ephemeris().await;
 
-        let input_queue = "ROMAN_alerts_enrichment_queue".to_string();
-        let output_queue = "ROMAN_alerts_filter_queue".to_string();
+        let input_queue = format!("{}_alerts_enrichment_queue", S::SURVEY);
+        let output_queue = format!("{}_alerts_filter_queue", S::SURVEY);
 
-        Ok(RomanEnrichmentWorker {
+        Ok(RapidEnrichmentWorker {
             input_queue,
             output_queue,
             client,
             alert_collection,
-            alert_pipeline: create_roman_alert_pipeline(),
-            babamul: config.babamul.enabled.then(|| Babamul::new(&config)),
+            alert_pipeline: create_roman_alert_pipeline(&S::SURVEY),
+            // JWST has no Babamul topics.
+            babamul: (config.babamul.enabled && S::SURVEY == Survey::Roman)
+                .then(|| Babamul::new(&config)),
+            _survey: PhantomData,
         })
     }
 
     fn survey() -> Survey {
-        Survey::Roman
+        S::SURVEY
     }
 
     fn disable_babamul(&mut self) {
@@ -277,9 +296,17 @@ impl EnrichmentWorker for RomanEnrichmentWorker {
             let candid = alert.candid;
 
             let properties = self.get_alert_properties(&alert).await?;
+            let stored_properties = match S::SURVEY {
+                Survey::Jwst => mongify(&JwstAlertProperties {
+                    rock: properties.rock,
+                    stationary: properties.stationary,
+                    photstats: photstats_by_band(&light_curve(&alert)),
+                }),
+                _ => mongify(&properties),
+            };
 
             let mut set_doc = doc! {
-                "properties": mongify(&properties),
+                "properties": stored_properties,
                 "updated_at": now,
             };
             if let Some(fit) = microlensing_fits.as_mut().and_then(Iterator::next) {
@@ -317,7 +344,20 @@ impl EnrichmentWorker for RomanEnrichmentWorker {
     }
 }
 
-impl RomanEnrichmentWorker {
+/// Positive detections and forced measurements up to this alert, in order of time.
+fn light_curve(alert: &RomanAlertForEnrichment) -> Vec<PhotometryMag> {
+    let mut light_curve: Vec<PhotometryMag> = alert
+        .prv_candidates
+        .iter()
+        .chain(&alert.fp_hists)
+        .filter(|p| p.jd <= alert.candidate.jd)
+        .filter_map(RomanPhotometry::to_positive_mag)
+        .collect();
+    prepare_photometry(&mut light_curve);
+    light_curve
+}
+
+impl<S: RapidSurvey> RapidEnrichmentWorker<S> {
     pub async fn get_alert_properties(
         &self,
         alert: &RomanAlertForEnrichment,
@@ -325,16 +365,7 @@ impl RomanEnrichmentWorker {
         let is_rock = !alert.ss_matches.is_empty()
             || alert.candidate.dia_source.is_ss_candidate == Some(true);
 
-        let mut lightcurve: Vec<PhotometryMag> = alert
-            .prv_candidates
-            .iter()
-            .chain(&alert.fp_hists)
-            .filter(|p| p.jd <= alert.candidate.jd)
-            .filter_map(RomanPhotometry::to_positive_mag)
-            .collect();
-
-        prepare_photometry(&mut lightcurve);
-        let (photstats, _, stationary) = analyze_photometry(&lightcurve);
+        let (photstats, _, stationary) = analyze_photometry(&light_curve(alert));
 
         Ok(RomanAlertProperties {
             rock: is_rock,

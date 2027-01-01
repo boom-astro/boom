@@ -1,9 +1,9 @@
 use crate::{
     alert::{
         alert_temp_queue_name, sanitize_winter_avro, AlertWorker, AskapAlertWorker,
-        DecamAlertWorker, LightcurveJdOnly, LsstAlertWorker, RomanAlertWorker, SchemaRegistry,
-        SpectraAlertWorker, SpectralSurvey, WinterAlertWorker, WinterRawAvroAlert, ZtfAlertWorker,
-        LSST_SCHEMA_REGISTRY_GITHUB_FALLBACK_URL, LSST_SCHEMA_REGISTRY_URL,
+        DecamAlertWorker, JwstAlertWorker, LightcurveJdOnly, LsstAlertWorker, RomanAlertWorker,
+        SchemaRegistry, SpectraAlertWorker, SpectralSurvey, WinterAlertWorker, WinterRawAvroAlert,
+        ZtfAlertWorker, LSST_SCHEMA_REGISTRY_GITHUB_FALLBACK_URL, LSST_SCHEMA_REGISTRY_URL,
     },
     conf,
     filter::{Filter, FilterVersion},
@@ -69,6 +69,13 @@ pub async fn roman_alert_worker() -> RomanAlertWorker {
         .await
         .unwrap();
     RomanAlertWorker::new(TEST_CONFIG_FILE).await.unwrap()
+}
+
+pub async fn jwst_alert_worker() -> JwstAlertWorker {
+    initialize_survey_indexes(&Survey::Jwst, &conf::get_test_db().await)
+        .await
+        .unwrap();
+    JwstAlertWorker::new(TEST_CONFIG_FILE).await.unwrap()
 }
 
 pub fn read_winter_test_alert(path: &str) -> WinterRawAvroAlert {
@@ -223,7 +230,7 @@ pub async fn insert_test_filter(
         (Survey::Winter, _) => WINTER_TEST_PIPELINE,
         (Survey::Askap, _) => ASKAP_TEST_PIPELINE,
         (Survey::Argus, _) => return Err("ARGUS has no filters yet".into()),
-        (Survey::Roman, _) => ROMAN_TEST_PIPELINE,
+        (Survey::Roman | Survey::Jwst, _) => ROMAN_TEST_PIPELINE,
         (Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost, _) => {
             SPECTRA_TEST_PIPELINE
         }
@@ -506,7 +513,9 @@ pub fn randomize_object_id(survey: &Survey) -> String {
             object_id
         }
         Survey::Lsst => format!("{}", rand::rng().random_range(0..i64::MAX)),
-        Survey::Askap | Survey::Roman => format!("{}", rng.random_range(0..i64::MAX)),
+        Survey::Askap | Survey::Roman | Survey::Jwst => {
+            format!("{}", rng.random_range(0..i64::MAX))
+        }
         Survey::Argus => uuid::Uuid::new_v4().to_string(),
         Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
             format!("{}-{}", survey, rng.random_range(0..i64::MAX))
@@ -625,6 +634,7 @@ impl AlertRandomizer {
             | Survey::Winter
             | Survey::Askap
             | Survey::Roman
+            | Survey::Jwst
             | Survey::Fritz
             | Survey::Desi
             | Survey::Sdss
@@ -637,6 +647,7 @@ impl AlertRandomizer {
                     Survey::Decam => fs::read("tests/data/alerts/decam/alert.avro").unwrap(),
                     Survey::Askap => fs::read("tests/data/alerts/askap/alert.avro").unwrap(),
                     Survey::Roman => fs::read("tests/data/alerts/roman/alert.avro").unwrap(),
+                    Survey::Jwst => fs::read("tests/data/alerts/jwst/alert.avro").unwrap(),
                     Survey::Fritz
                     | Survey::Desi
                     | Survey::Sdss
@@ -972,7 +983,7 @@ impl AlertRandomizer {
                     new_payload,
                 )
             }
-            Survey::Roman => {
+            survey @ (Survey::Roman | Survey::Jwst) => {
                 let mut candid = self.candid;
                 let mut object_id = self.object_id;
                 let mut ra = self.ra;
@@ -981,7 +992,9 @@ impl AlertRandomizer {
                 let (payload, schema) = match (self.payload, self.schema) {
                     (Some(payload), Some(schema)) => (payload, schema),
                     _ => {
-                        let payload = fs::read("tests/data/alerts/roman/alert.avro").unwrap();
+                        let survey = survey.as_str().to_lowercase();
+                        let payload =
+                            fs::read(format!("tests/data/alerts/{survey}/alert.avro")).unwrap();
                         let reader = Reader::new(&payload[..]).unwrap();
                         let schema = reader.writer_schema().clone();
                         (payload, schema)

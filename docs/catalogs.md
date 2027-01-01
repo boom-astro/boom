@@ -397,7 +397,7 @@ COSMOS-Web averages about six galaxies within 4".
 
 COSMOS-Web radii have the PSF removed and are about five times smaller than
 COSMOS2020's, so `min_r_half_arcsec` raises them to at least 0.2", or 0.4" for
-Roman (`host_galaxy.surveys.roman`).
+Roman and JWST (`host_galaxy.surveys`).
 
 ### The two Legacy Survey releases
 

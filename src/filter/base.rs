@@ -212,6 +212,7 @@ pub struct SurveyMatches {
     pub winter: Option<SurveyMatch>,
     pub askap: Option<SurveyMatch>,
     pub roman: Option<SurveyMatch>,
+    pub jwst: Option<SurveyMatch>,
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
@@ -223,6 +224,7 @@ pub struct FetchedSurveyMatches {
     pub winter: Option<WinterMatch>,
     pub askap: Option<AskapMatch>,
     pub roman: Option<RomanMatch>,
+    pub jwst: Option<RomanMatch>,
 }
 
 impl FetchedSurveyMatches {
@@ -233,7 +235,14 @@ impl FetchedSurveyMatches {
             decam: self.decam.as_ref().map(decam_survey_match),
             winter: self.winter.as_ref().map(winter_survey_match),
             askap: self.askap.as_ref().map(askap_survey_match),
-            roman: self.roman.as_ref().map(roman_survey_match),
+            roman: self
+                .roman
+                .as_ref()
+                .map(|m| roman_survey_match(&Survey::Roman, m)),
+            jwst: self
+                .jwst
+                .as_ref()
+                .map(|m| roman_survey_match(&Survey::Jwst, m)),
         }
     }
 }
@@ -613,7 +622,7 @@ fn candidate_fields(survey: &Survey) -> std::collections::HashSet<String> {
         Survey::Decam => crate::alert::DecamCandidate::get_schema(),
         Survey::Askap => crate::alert::AskapCandidate::get_schema(),
         Survey::Argus => return crate::alert::argus_candidate_fields(),
-        Survey::Roman => crate::alert::RomanCandidate::get_schema(),
+        Survey::Roman | Survey::Jwst => crate::alert::RomanCandidate::get_schema(),
         Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
             crate::alert::SpectrumCandidate::get_schema()
         }
@@ -1069,7 +1078,9 @@ pub async fn build_filter_pipeline(
         Survey::Winter => build_winter_filter_pipeline(pipeline, permissions).await?,
         Survey::Askap => build_askap_filter_pipeline(pipeline, permissions).await?,
         Survey::Argus => build_argus_filter_pipeline(pipeline, permissions).await?,
-        Survey::Roman => build_roman_filter_pipeline(pipeline, permissions).await?,
+        Survey::Roman | Survey::Jwst => {
+            build_roman_filter_pipeline(survey, pipeline, permissions).await?
+        }
         Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
             build_spectra_filter_pipeline(survey, pipeline, permissions).await?
         }

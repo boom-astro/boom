@@ -14,8 +14,8 @@ use crate::{
     },
     conf::{AppConfig, CatalogXmatchConfig, FilterWorkerConfig},
     enrichment::{
-        ArgusAlertProperties, AskapAlertProperties, DecamAlertProperties, LsstAlertProperties,
-        RomanAlertProperties, SpectraAlertProperties, WinterAlertProperties,
+        ArgusAlertProperties, AskapAlertProperties, DecamAlertProperties, JwstAlertProperties,
+        LsstAlertProperties, RomanAlertProperties, SpectraAlertProperties, WinterAlertProperties,
         ZtfAlertClassifications, ZtfAlertProperties,
     },
     filter::{
@@ -2033,6 +2033,22 @@ pub struct RomanAlertToFilter {
 
 #[serdavro]
 #[derive(Debug, Deserialize, Serialize)]
+/// JWST data available at filtering time
+pub struct JwstAlertToFilter {
+    pub candid: i64,
+    #[serde(rename = "objectId")]
+    pub object_id: String,
+    pub candidate: RomanCandidate,
+    pub ss_matches: Vec<RomanSsMatch>,
+    pub properties: JwstAlertProperties,
+    pub coordinates: GalacticCoordinates,
+    pub prv_candidates: Vec<RomanCandidate>,
+    pub fp_hists: Vec<RomanForcedPhot>,
+    pub aliases: RomanAliases,
+}
+
+#[serdavro]
+#[derive(Debug, Deserialize, Serialize)]
 /// FRITZ, DESI, SDSS, LAMOST and FOURMOST data available at filtering time
 pub struct SpectraAlertToFilter {
     pub candid: i64,
@@ -2058,6 +2074,7 @@ fn filter_schema(survey: &Survey) -> apache_avro::Schema {
         Survey::Askap => AskapAlertToFilter::get_schema(),
         Survey::Argus => ARGUS_FILTER_SCHEMA.clone(),
         Survey::Roman => RomanAlertToFilter::get_schema(),
+        Survey::Jwst => JwstAlertToFilter::get_schema(),
         Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
             SpectraAlertToFilter::get_schema()
         }

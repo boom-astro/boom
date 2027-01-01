@@ -65,6 +65,7 @@ async fn main() -> std::io::Result<()> {
         Survey::Askap,
         Survey::Argus,
         Survey::Roman,
+        Survey::Jwst,
     ] {
         let storage = config
             .build_cutout_storage(&survey)

@@ -24,8 +24,8 @@ pub use lsst::{
     LsstEnrichmentWorker, LsstMatch, LsstPhotometry, LsstSurveyMatches,
 };
 pub use roman::{
-    create_roman_alert_pipeline, RomanAlertForEnrichment, RomanAlertProperties,
-    RomanEnrichmentWorker, RomanPhotometry,
+    create_roman_alert_pipeline, JwstAlertProperties, JwstEnrichmentWorker, RapidEnrichmentWorker,
+    RomanAlertForEnrichment, RomanAlertProperties, RomanEnrichmentWorker, RomanPhotometry,
 };
 pub use spectra::{
     create_spectra_alert_pipeline, spectra_properties, SpectraAlertProperties,

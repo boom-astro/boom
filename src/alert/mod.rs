@@ -35,9 +35,9 @@ pub use lsst::{
     LSST_SCHEMA_REGISTRY_GITHUB_FALLBACK_URL, LSST_SCHEMA_REGISTRY_URL,
 };
 pub use roman::{
-    RomanAlert, RomanAlertWorker, RomanAliases, RomanCandidate, RomanDiaForcedSource,
-    RomanDiaObject, RomanDiaSource, RomanForcedPhot, RomanObject, RomanRawAvroAlert, RomanSsMatch,
-    ROMAN_DEC_RANGE,
+    Jwst, JwstAlertWorker, RapidAlertWorker, RapidSurvey, Roman, RomanAlert, RomanAlertWorker,
+    RomanAliases, RomanCandidate, RomanDiaForcedSource, RomanDiaObject, RomanDiaSource,
+    RomanForcedPhot, RomanObject, RomanRawAvroAlert, RomanSsMatch, ROMAN_DEC_RANGE,
 };
 pub use simulation::{
     simulated_object, simulated_surroundings, SimulatedAlert, SimulatedEpoch, SimulatedObject,
