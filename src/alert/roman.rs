@@ -1187,7 +1187,10 @@ impl<S: RapidSurvey> AlertWorker for RapidAlertWorker<S> {
         let cadence = stack.as_ref().map(|stack| stack.alert_cadence);
         let mut candidate =
             RomanCandidate::new(avro_alert.dia_source, avro_alert.dia_object, &S::SURVEY)?;
+        // Stacks of two lengths can have the same images, so each length counts as a moment later.
+        let later = f64::from(cadence.unwrap_or(0)) * 1e-12;
         candidate.cadence = cadence;
+        candidate.jd += later;
 
         let candid = candidate.dia_source.candid;
         let object_id = candidate.object_id.clone();
@@ -1203,10 +1206,16 @@ impl<S: RapidSurvey> AlertWorker for RapidAlertWorker<S> {
             .filter(|dia_source| dia_source.psf_flux.is_some() && dia_source.psf_flux_err.is_some())
             .map(|dia_source| RomanCandidate::new(dia_source, None, &S::SURVEY))
             .collect::<Result<Vec<_>, _>>()?;
-        prv_candidates.push(candidate.clone());
         let mut fp_hists = avro_alert.fp_hists.unwrap_or_default();
-        prv_candidates.iter_mut().for_each(|p| p.cadence = cadence);
-        fp_hists.iter_mut().for_each(|p| p.cadence = cadence);
+        for point in &mut prv_candidates {
+            point.cadence = cadence;
+            point.jd += later;
+        }
+        for point in &mut fp_hists {
+            point.cadence = cadence;
+            point.jd += later;
+        }
+        prv_candidates.push(candidate.clone());
         candidate.stack = stack;
 
         RomanCandidate::sanitize_timeseries(&mut prv_candidates);
