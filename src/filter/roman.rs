@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use tracing::{debug, info, instrument, warn};
 
-use crate::alert::{Jwst, RapidSurvey, Roman, RomanCandidate};
+use crate::alert::{own_light_curve, Jwst, RapidSurvey, Roman, RomanCandidate};
 use crate::conf::AppConfig;
 use crate::enrichment::{fetch_alerts, RomanPhotometry};
 use crate::filter::{
@@ -113,8 +113,14 @@ fn create_roman_filter_alert_pipeline(survey: &Survey, other: &Survey) -> Vec<Do
                 "objectId": 1,
                 "candidate": 1,
                 "host_galaxy": { "$arrayElemAt": ["$aux.host_galaxy", 0] },
-                "prv_candidates": get_array_element("aux.prv_candidates"),
-                "fp_hists": get_array_element("aux.fp_hists"),
+                "prv_candidates": own_light_curve(
+                    get_array_element("aux.prv_candidates"),
+                    get_array_element("aux.stack_candidates"),
+                ),
+                "fp_hists": own_light_curve(
+                    get_array_element("aux.fp_hists"),
+                    get_array_element("aux.stack_fp_hists"),
+                ),
             }
         },
     ];
@@ -253,18 +259,28 @@ pub async fn build_roman_filter_pipeline(
     let mut aux_add_fields = doc! {
         "aux": mongodb::bson::Bson::Null,
     };
+    // Those that the fields above it are made of too.
+    let mut aux_fields = Document::new();
+    let light_curve = |single: &str, stacked: &str| {
+        own_light_curve(
+            fetch_timeseries_op(&format!("aux.{single}"), "candidate.jd", 365, None),
+            fetch_timeseries_op(&format!("aux.{stacked}"), "candidate.jd", 365, None),
+        )
+    };
 
     if use_prv_candidates_index.is_some() {
         aux_add_fields.insert(
             "prv_candidates".to_string(),
-            fetch_timeseries_op("aux.prv_candidates", "candidate.jd", 365, None),
+            light_curve("prv_candidates", "stack_candidates"),
         );
+        aux_fields.insert("stack_candidates", 1);
     }
     if use_fp_hists_index.is_some() {
         aux_add_fields.insert(
             "fp_hists".to_string(),
-            fetch_timeseries_op("aux.fp_hists", "candidate.jd", 365, None),
+            light_curve("fp_hists", "stack_fp_hists"),
         );
+        aux_fields.insert("stack_fp_hists", 1);
     }
     if use_cross_matches_index.is_some() {
         aux_add_fields.insert(
@@ -336,7 +352,8 @@ pub async fn build_roman_filter_pipeline(
         let x = mongodb::bson::to_document(&filter_pipeline[i])?;
 
         if insert_aux_pipeline && i == insert_aux_index {
-            pipeline.push(aux_lookup(&format!("{survey}_alerts_aux"), &aux_add_fields));
+            aux_fields.extend(aux_add_fields.clone());
+            pipeline.push(aux_lookup(&format!("{survey}_alerts_aux"), &aux_fields));
             pipeline.push(doc! {
                 "$addFields": &aux_add_fields
             });

@@ -221,6 +221,7 @@ pub async fn load_unknown(
             "candidate.jd": jd,
             "candidate.isdiffpos": true,
             "candidate.snr": { "$gte": 5.0 },
+            "candidate.stack": null,
             "properties.stationary": false,
             "$expr": { "$and": [
                 { "$gte": ["$candidate.reliability", "$candidate.reliabilityThreshold"] },

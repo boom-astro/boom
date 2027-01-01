@@ -271,10 +271,10 @@ volume paths, and the specific env keys injected into containers) belong here.
 | `BOOM_KAFKA__CONSUMER__ROMAN__SERVER` | No | Roman (RAPID) Kafka bootstrap server. Setting it adds the `roman` compose profile, which starts the Roman consumer. |
 | `BOOM_KAFKA__CONSUMER__ROMAN__GROUP_ID` | No | Roman consumer group ID. The broker only accepts group IDs that start with the account name and a dash, and each deployment needs its own. |
 | `BOOM_KAFKA__CONSUMER__ROMAN__USERNAME` | No | Roman SASL username. |
-| `BOOM_ROMAN_TOPIC` | No | RAPID topic to read; defaults to `rapid.public.rally`. |
+| `BOOM_ROMAN_TOPIC` | No | Roman topics to read, separated by commas; defaults to `rapid.public.rally`. Topics of stacked images, such as skydiff's `roman_alerts_7d`, can be added. |
 | `BOOM_KAFKA__CONSUMER__JWST__SERVER` | No | Kafka bootstrap server of the JWST alerts that skydiff makes. Nothing for JWST starts unless the `jwst` compose profile is given. |
 | `BOOM_KAFKA__CONSUMER__JWST__GROUP_ID` | No | JWST consumer group ID. |
-| `BOOM_JWST_TOPIC` | No | JWST topic to read; defaults to `jwst_alerts`. |
+| `BOOM_JWST_TOPIC` | No | JWST topics to read, separated by commas; defaults to `jwst_alerts`. Topics of stacked images, such as `jwst_alerts_1d`, can be added. |
 | `KAFKA_EXTERNAL_HOST` | No | Public Kafka hostname for the EXTERNAL listener; defaults to `localhost`. |
 | `PROMETHEUS_USER` | Yes | Basic-auth user for the Prometheus endpoint. |
 | `GRAFANA_ADMIN_USER` | No | Grafana admin user; defaults to `admin`. |
