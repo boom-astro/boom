@@ -9,7 +9,7 @@
 use crate::utils::heliolinc::{
     bound_seed, is_bound, propagate_position, radec_from_ecliptic, state_to_elements, Conics, State,
 };
-use crate::utils::linking::night_of;
+use crate::utils::linking::{night_of, Detection, Rate};
 use crate::utils::sso_geometry::{dot, norm, observer_position, OrbitalElements, Site};
 
 /// One astrometric position.
@@ -21,6 +21,24 @@ pub struct Observation {
     /// Degrees.
     pub dec: f64,
     pub site: Site,
+}
+
+/// Two positions that together say what `detection` and its rate do, with the
+/// same errors.
+pub fn moving_observations(detection: &Detection, rate: &Rate, default: &Site) -> [Observation; 2] {
+    let d = detection;
+    let site = d.site.unwrap_or(*default);
+    let sigma = site.astrometric_sigma_arcsec;
+    let half_days = sigma / 3600.0 / rate.sigma;
+    [-half_days, half_days].map(|dt| Observation {
+        jd: d.jd + dt,
+        ra: d.ra + rate.ra * dt / d.dec.to_radians().cos(),
+        dec: d.dec + rate.dec * dt,
+        site: Site {
+            astrometric_sigma_arcsec: sigma * std::f64::consts::SQRT_2,
+            ..site
+        },
+    })
 }
 
 fn weights(observations: &[Observation]) -> Vec<f64> {

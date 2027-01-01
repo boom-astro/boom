@@ -20,16 +20,17 @@ use crate::utils::identify::{
 };
 use crate::utils::linking::{
     angular_separation_deg, circular_mean_deg, find_tracklets, night_of, night_start, predict,
-    Detection, Tracklet, TrackletConfig,
+    Detection, Rate, Tracklet, TrackletConfig,
 };
 use crate::utils::mpcorb::is_comet_designation;
 use crate::utils::orbit_fit::{
     fit_within, observed_minus_computed, within_precision, Observation, OrbitFit,
 };
-use crate::utils::roman_orbit;
+use crate::utils::spacecraft;
 use crate::utils::sso_geometry::{
     OrbitalElements, Planet, Site, JUPITER, NEPTUNE, ROMAN, SATURN, URANUS, ZTF,
 };
+use crate::utils::stacks::{self, StackConfig, Stacked};
 use crate::utils::thor;
 use crate::utils::tracks::{
     acquire_lock, alerts_by_survey, commit_upsert, detection_id, itf_row, member_of, observed,
@@ -437,7 +438,7 @@ fn detection_from(survey: &Survey, doc: &Document) -> Option<Detection> {
         Survey::Roman => {
             let jd = candidate.get_f64("jd").ok()?;
             // Its position is needed to a few hundred km, and L2 is only a guess at it.
-            roman_orbit::geocentric(jd)?;
+            spacecraft::geocentric(ROMAN.mpc_code, jd)?;
             (jd, "magpsf", "sigmapsf")
         }
         Survey::Winter => (
@@ -680,6 +681,8 @@ pub struct ThorSearch {
     /// Where the astrometry was taken from.
     pub site: Site,
     pub conics: Conics,
+    /// Of the detections that measured their own, by id.
+    pub rates: HashMap<i64, Rate>,
 }
 
 impl Default for ThorSearch {
@@ -697,6 +700,7 @@ impl Default for ThorSearch {
             max_poor_residual_arcsec: 10.0,
             site: crate::utils::sso_geometry::ZTF,
             conics: Conics::Bound,
+            rates: HashMap::new(),
         }
     }
 }
@@ -712,6 +716,63 @@ fn resolution(cfg: &thor::Config, span_days: f64) -> SkyResolution {
         curvature_deg_per_day2: cfg.max_rms_arcsec / 3600.0 * 6.0 * 5f64.sqrt()
             / (span_days * span_days),
     }
+}
+
+/// How well one orbit explains positions that come with rates, and which of
+/// them it is through. A passer-by that joined the cluster is left out, where
+/// enough remain without it.
+fn grade_moving(
+    cluster: thor::Cluster,
+    moving: &[Stacked],
+    search: &ThorSearch,
+) -> Option<(thor::Cluster, Verdict)> {
+    let (near, far) = search
+        .distances_au
+        .iter()
+        .fold((f64::INFINITY, 0.0), |(a, b), &r| (r.min(a), r.max(b)));
+    let cfg = StackConfig {
+        distances_au: (near, far),
+        ..Default::default()
+    };
+    let nights = |set: &[Stacked]| {
+        let seen: HashSet<i64> = set.iter().map(|s| s.detection.night()).collect();
+        seen.len()
+    };
+    let least = search.config.min_detections.max(3);
+    let mut set = moving.to_vec();
+    let mut track = stacks::fit(&set, &cfg);
+    while set.len() > least && track.as_ref().is_none_or(|t| t.excess() > cfg.max_excess) {
+        let without = |k: usize| {
+            let mut fewer = set.clone();
+            fewer.remove(k);
+            let track = (nights(&fewer) >= search.config.min_nights)
+                .then(|| stacks::fit(&fewer, &cfg))??;
+            Some((fewer, track))
+        };
+        let Some((fewer, better)) = (0..set.len())
+            .filter_map(without)
+            .min_by(|a, b| a.1.excess().total_cmp(&b.1.excess()))
+        else {
+            break;
+        };
+        (set, track) = (fewer, Some(better));
+    }
+    let track = track?;
+    let orbit = track.orbit.as_ref()?;
+    let rms = orbit.rms_arcsec;
+    let verdict = if track.excess() <= cfg.max_excess && rms <= search.max_residual_arcsec {
+        Verdict(BoundFit::Good, Some(rms), Some(orbit_of(orbit)))
+    } else if rms <= search.max_poor_residual_arcsec {
+        Verdict(BoundFit::Poor, Some(rms), None)
+    } else {
+        return None;
+    };
+    let cluster = thor::Cluster {
+        ids: set.iter().map(|s| s.detection.id).collect(),
+        nights: nights(&set),
+        ..cluster
+    };
+    Some((cluster, verdict))
 }
 
 /// Recover objects without tracklets, sweeping trial orbits over sky patches,
@@ -811,20 +872,24 @@ pub fn thor_clusters(
                     seeds.extend(extra.into_iter().map(|state| (state, unbound_cfg)));
                 }
             }
-            // Roman sees a trial orbit arcminutes from where the Earth does.
-            let (roman, ground): (Vec<Detection>, Vec<Detection>) =
-                patch.iter().partition(|d| d.site == Some(ROMAN));
-            let views = [(None, ground), (Some(ROMAN), roman)];
+            // A telescope at L2 sees a trial orbit arcminutes from where the Earth does.
+            let mut views: BTreeMap<Option<&str>, (Option<Site>, Vec<Detection>)> = BTreeMap::new();
+            for d in patch {
+                let code = spacecraft::code(d.site.as_ref());
+                let site = d.site.filter(|_| code.is_some());
+                let view = views.entry(code).or_insert((site, Vec::new()));
+                view.1.push(*d);
+            }
             let mut found = Vec::new();
             for (state, cfg) in seeds {
                 let mut projected = Vec::new();
-                for (site, seen) in &views {
+                for (site, seen) in views.values() {
                     let Some((ra, dec)) = sky_track(&state, epoch, &sample, site.as_ref()) else {
                         continue;
                     };
                     let jd = sample.clone();
                     let track = thor::TestOrbitTrack { jd, ra, dec };
-                    projected.extend(thor::project(seen, &track, cfg));
+                    projected.extend(thor::project(seen, &search.rates, &track, cfg));
                 }
                 // The trial orbit seeds the fit: it is near the truth by
                 // construction, which is why the cluster formed around it.
@@ -862,10 +927,19 @@ pub fn thor_clusters(
     let mut scored: Vec<(thor::Cluster, Verdict)> = clusters
         .into_par_iter()
         .filter_map(|(c, seed)| {
-            let obs: Vec<Observation> = c
-                .ids
-                .iter()
-                .filter_map(|id| by_id.get(id))
+            let seen = || c.ids.iter().filter_map(|id| by_id.get(id).copied());
+            let moving: Option<Vec<Stacked>> = seen()
+                .map(|d| {
+                    let site = Some(d.site.unwrap_or(search.site));
+                    let detection = Detection { site, ..*d };
+                    let rate = *search.rates.get(&d.id)?;
+                    Some(Stacked { detection, rate })
+                })
+                .collect();
+            if let Some(moving) = moving {
+                return grade_moving(c, &moving, search);
+            }
+            let obs: Vec<Observation> = seen()
                 .map(|d| Observation {
                     jd: d.jd,
                     ra: d.ra,
