@@ -372,7 +372,7 @@ impl RomanCandidate {
         };
 
         Ok(RomanCandidate {
-            jd: mjd_to_jd(dia_source.midpoint_mjd),
+            jd: light_curve_jd(dia_source.midpoint_mjd, dia_source.band.as_ref()),
             object_id,
             magpsf,
             sigmapsf,
@@ -510,7 +510,10 @@ impl TryFrom<RomanDiaForcedSource> for RomanForcedPhot {
         };
 
         Ok(RomanForcedPhot {
-            jd: mjd_to_jd(dia_forced_source.midpoint_mjd),
+            jd: light_curve_jd(
+                dia_forced_source.midpoint_mjd,
+                dia_forced_source.band.as_ref(),
+            ),
             magpsf,
             sigmapsf,
             diffmaglim: fluxerr2diffmaglim(psf_flux_err, ROMAN_ZP_AB_NJY),
@@ -581,6 +584,14 @@ pub struct RomanRawAvroAlert {
 /// RAPID times are UTC, not TAI like Rubin's.
 fn mjd_to_jd(mjd: f64) -> f64 {
     mjd + 2400000.5
+}
+
+/// NIRCam takes a short and a long band at once, and a light curve has one point per time:
+/// the long one counts as a millisecond later.
+fn light_curve_jd(mjd: f64, band: Option<&Band>) -> f64 {
+    let wavelength = band.and_then(|band| band.to_string().get(1..4)?.parse::<u32>().ok());
+    let later = if wavelength > Some(240) { 1e-8 } else { 0.0 };
+    mjd_to_jd(mjd) + later
 }
 
 fn deserialize_optional_id<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
@@ -1347,6 +1358,24 @@ mod tests {
             )
             .await;
         }
+    }
+
+    #[test]
+    fn test_bands_taken_at_once_are_two_points() {
+        let point = |band: Band| {
+            RomanForcedPhot::try_from(RomanDiaForcedSource {
+                band: Some(band),
+                psf_flux_err: Some(1.0),
+                midpoint_mjd: 60926.33038443287,
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let mut points = vec![point(Band::F277W), point(Band::F200W), point(Band::F200W)];
+        RomanForcedPhot::sanitize_timeseries(&mut points);
+        let bands: Vec<_> = points.iter().map(|p| &p.dia_forced_source.band).collect();
+        assert_eq!(bands, [&Some(Band::F200W), &Some(Band::F277W)]);
+        assert!(points[1].jd - points[0].jd < 2e-8);
     }
 
     #[tokio::test]
