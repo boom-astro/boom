@@ -3865,7 +3865,7 @@ dependencies = [
 [[package]]
 name = "lightcurve-fitting"
 version = "0.1.0"
-source = "git+https://github.com/boom-astro/lightcurve-fitting?rev=08e470be724f216d76984f80df5e9b3cee9e0a84#08e470be724f216d76984f80df5e9b3cee9e0a84"
+source = "git+https://github.com/boom-astro/lightcurve-fitting?rev=88d7bd832107bf40ee2e30dc63ee94690680bf47#88d7bd832107bf40ee2e30dc63ee94690680bf47"
 dependencies = [
  "argmin",
  "argmin-math",

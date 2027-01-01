@@ -74,6 +74,8 @@ pub struct MicrolensingBandFit {
 }
 
 /// BAGLE `PSPL_Phot_Par_Param1` names; t0 is a JD here (BAGLE's MJD + 2400000.5).
+/// With parallax, t0 and u0_amp describe the closest approach as seen from the
+/// barycenter, while peak_magnification is the peak the observer sees.
 #[derive(Debug, Clone, Serialize)]
 pub struct MicrolensingFit {
     pub t0: f64,
@@ -92,7 +94,7 @@ pub struct MicrolensingFit {
     pub pie_n: f64,
     #[serde(rename = "piE_N_err")]
     pub pie_n_err: Option<f64>,
-    /// Whether πE was fit; if not, πE is 0 and u0_amp ≥ 0.
+    /// Whether πE improved the fit enough to keep; if not, πE is 0 and u0_amp ≥ 0.
     pub parallax: bool,
     /// "earth" or "L2", as BAGLE's obsLocation would name the observer.
     pub observer: String,
@@ -232,6 +234,16 @@ fn to_fit(r: PsplFitResult, names: Vec<String>, observer: Observer) -> Microlens
 
 /// None when the light curve is outside the Galactic plane, too sparse, or cannot be fit.
 pub fn fit(input: &MicrolensingInput) -> Option<MicrolensingFit> {
+    fit_with_offsets(input, |jds| {
+        observer_offsets(input.ra, input.dec, jds, input.observer)
+    })
+}
+
+/// `offsets` gives P(t) at each JD; None fits without parallax.
+fn fit_with_offsets(
+    input: &MicrolensingInput,
+    offsets: impl Fn(&[f64]) -> Option<Vec<[f64; 2]>>,
+) -> Option<MicrolensingFit> {
     let grouped = by_band(&input.points);
     if !worth_fitting(input.ra, input.dec, &grouped) {
         return None;
@@ -244,7 +256,7 @@ pub fn fit(input: &MicrolensingInput) -> Option<MicrolensingFit> {
             times: jds.iter().map(|jd| jd - MJD_OFFSET).collect(),
             flux: points.iter().map(|p| p.flux).collect(),
             flux_err: points.iter().map(|p| p.flux_err).collect(),
-            parallax: observer_offsets(input.ra, input.dec, &jds, input.observer),
+            parallax: offsets(&jds),
         });
         names.push(name);
     }
@@ -370,9 +382,37 @@ mod tests {
         assert_eq!(grouped["g"][0].flux, input.points[0].flux);
     }
 
+    /// P(t) from a circular Earth orbit, which needs no kernel.
+    fn circular_orbit(jds: &[f64]) -> Vec<[f64; 2]> {
+        let obliquity = 23.44f64.to_radians();
+        let xyz: Vec<[f64; 3]> = jds
+            .iter()
+            .map(|jd| {
+                // JD 2460390.1 is an equinox.
+                let lon = std::f64::consts::TAU * (jd - 2_460_390.1) / 365.25;
+                let y = -lon.sin();
+                [-lon.cos(), y * obliquity.cos(), y * obliquity.sin()]
+            })
+            .collect();
+        parallax_offsets(RA, DEC, &xyz)
+    }
+
     #[test]
     fn recovers_a_difference_flux_event() {
-        let fit = fit(&event(Observer::Earth)).expect("fit");
+        let input = event(Observer::Earth);
+        check_event(&fit_with_offsets(&input, |_| None).expect("fit"));
+        check_event(&fit_with_offsets(&input, |jds| Some(circular_orbit(jds))).expect("fit"));
+    }
+
+    /// The event has no parallax, so the fit must not claim any.
+    fn check_event(fit: &MicrolensingFit) {
+        assert!(!fit.parallax, "piE {} {}", fit.pie_e, fit.pie_n);
+        // A(0.2) = 5.07.
+        assert!(
+            (fit.peak_magnification - 5.07).abs() < 0.5,
+            "peak {}",
+            fit.peak_magnification
+        );
         assert!((fit.te - 25.0).abs() < 1.0, "tE {}", fit.te);
         assert!((fit.u0_amp.abs() - 0.2).abs() < 0.02, "u0 {}", fit.u0_amp);
         assert!(
