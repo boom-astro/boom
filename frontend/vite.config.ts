@@ -8,9 +8,9 @@ import { defineConfig, loadEnv } from "vite"
 // to the image root so docs/ sits beside it (<root>/docs); on a host checkout
 // the repo root is one level up from this config. Resolve whichever exists so
 // the `@docs` alias works in both layouts.
-const docsDir = fs.existsSync(path.resolve(__dirname, "docs"))
-  ? path.resolve(__dirname, "docs")
-  : path.resolve(__dirname, "../docs")
+const docsDir = fs.existsSync(path.resolve(import.meta.dirname, "docs"))
+  ? path.resolve(import.meta.dirname, "docs")
+  : path.resolve(import.meta.dirname, "../docs")
 
 const mermaidChunk = [
   "mermaid",
@@ -37,7 +37,7 @@ export default defineConfig(({mode}) => {
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {
-        "@": path.resolve(__dirname, "./src"),
+        "@": path.resolve(import.meta.dirname, "./src"),
         "@docs": docsDir,
       },
     },
@@ -101,7 +101,7 @@ export default defineConfig(({mode}) => {
       // Allow serving the bundled docs dir when it lives outside the Vite root
       // (host checkout); inside the container it's already under the root.
       fs: {
-        allow: [path.resolve(__dirname), docsDir],
+        allow: [path.resolve(import.meta.dirname), docsDir],
       },
       // Dev proxy to avoid CORS when backend runs on localhost:4000
       proxy: {
