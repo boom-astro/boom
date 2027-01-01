@@ -123,6 +123,7 @@ crossmatch:
     Euclid_DR1_Lenses: null
     Roman_Lenses: null
     Gaia_DR4_Lenses: null
+    Gaia_DR4_XP_Params: null
     Gaia_DR4: null
   fritz:
     Gaia_DR4: null
