@@ -124,6 +124,9 @@ jobs:
       BOOM_KAFKA__CONSUMER__DECAM__USERNAME: ${{ vars.BOOM_KAFKA__CONSUMER__DECAM__USERNAME }}
       BOOM_KAFKA__CONSUMER__DECAM__PASSWORD: ${{ secrets.BOOM_KAFKA__CONSUMER__DECAM__PASSWORD }}
       BOOM_KAFKA__CONSUMER__DECAM__SSL_CA_FILE: ${{ vars.BOOM_KAFKA__CONSUMER__DECAM__SSL_CA_FILE }}
+      BOOM_DECAM_SKYDIFF_SERVER: ${{ vars.BOOM_DECAM_SKYDIFF_SERVER }}
+      BOOM_DECAM_SKYDIFF_GROUP_ID: ${{ vars.BOOM_DECAM_SKYDIFF_GROUP_ID }}
+      BOOM_DECAM_SKYDIFF_TOPIC: ${{ vars.BOOM_DECAM_SKYDIFF_TOPIC }}
       BOOM_KAFKA__CONSUMER__ROMAN__SERVER: ${{ vars.BOOM_KAFKA__CONSUMER__ROMAN__SERVER }}
       BOOM_KAFKA__CONSUMER__ROMAN__GROUP_ID: ${{ vars.BOOM_KAFKA__CONSUMER__ROMAN__GROUP_ID }}
       BOOM_KAFKA__CONSUMER__ROMAN__USERNAME: ${{ vars.BOOM_KAFKA__CONSUMER__ROMAN__USERNAME }}
@@ -240,6 +243,15 @@ jobs:
           else
             echo "args=" >> "$GITHUB_OUTPUT"
           fi
+      - name: Select skydiff DECam compose profile
+        id: decam_skydiff_profile
+        run: |
+          if [ -n "${BOOM_DECAM_SKYDIFF_SERVER}" ]; then
+            echo "Adding the decam-skydiff profile (BOOM_DECAM_SKYDIFF_SERVER is set)"
+            echo "args=--profile decam-skydiff" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+          fi
       - name: Select Roman compose profile
         id: roman_profile
         run: |
@@ -261,6 +273,7 @@ jobs:
       - run: >
           docker compose --profile prod
           ${{ steps.decam_profile.outputs.args }}
+          ${{ steps.decam_skydiff_profile.outputs.args }}
           ${{ steps.roman_profile.outputs.args }}
           ${{ steps.jwst_profile.outputs.args }}
           -f docker-compose.yaml
@@ -269,6 +282,7 @@ jobs:
       - run: >
           docker compose --profile prod
           ${{ steps.decam_profile.outputs.args }}
+          ${{ steps.decam_skydiff_profile.outputs.args }}
           ${{ steps.roman_profile.outputs.args }}
           ${{ steps.jwst_profile.outputs.args }}
           -f docker-compose.yaml

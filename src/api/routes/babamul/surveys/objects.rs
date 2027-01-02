@@ -622,15 +622,18 @@ fn infer_survey_from_objectid(value: &str) -> Result<(Survey, String), String> {
         return Ok((Survey::Lsst, digits.to_string()));
     }
 
-    if !upper.is_empty() && "ROMAN-".starts_with(&upper) {
-        return Ok((Survey::Roman, "ROMAN-".to_string()));
-    }
-    if let Some(digits) = upper
-        .strip_prefix("ROMAN-")
-        .or_else(|| upper.strip_prefix("ROMAN"))
-        .filter(|digits| digits.chars().all(|c| c.is_ascii_digit()))
-    {
-        return Ok((Survey::Roman, format!("ROMAN-{}", digits)));
+    for survey in [Survey::Roman, Survey::Decam] {
+        let prefix = format!("{survey}-");
+        if !upper.is_empty() && prefix.starts_with(&upper) {
+            return Ok((survey, prefix));
+        }
+        if let Some(digits) = upper
+            .strip_prefix(survey.as_str())
+            .map(|rest| rest.strip_prefix('-').unwrap_or(rest))
+            .filter(|digits| digits.chars().all(|c| c.is_ascii_digit()))
+        {
+            return Ok((survey, format!("{prefix}{digits}")));
+        }
     }
 
     // DECam: A, C or T + 15 digits + p or m + 6 digits (partial is accepted)

@@ -7,7 +7,9 @@ use crate::{
             find_survey_matches, mean_position, AlertError, AlertWorker, AlertWorkerError,
             LightcurveJdOnly, ProcessAlertStatus, SchemaCache,
         },
-        lsst, roman, winter, ztf, TimeSeries,
+        lsst,
+        roman::{self, decode_roman_alert, RomanRawAvroAlert},
+        winter, ztf, TimeSeries,
     },
     conf::{self, AppConfig},
     utils::{
@@ -15,16 +17,18 @@ use crate::{
         db::{mongify_vec, update_timeseries_op},
         enums::Survey,
         host::{self, HostGalaxyAssociation, HostGalaxyConfig},
-        lightcurves::Band,
+        lightcurves::{flux2mag, fluxerr2diffmaglim, Band, ROMAN_ZP_AB_NJY},
         o11y::logging::as_error,
         spatial::{xmatch, Coordinates},
     },
 };
 use constcat::concat;
 use flare::Time;
+use flate2::{write::GzEncoder, Compression};
 use mongodb::bson::{doc, Bson, Document};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_with::{serde_as, skip_serializing_none};
+use std::io::Write;
 use tracing::{debug, error, instrument, warn};
 
 pub const STREAM_NAME: &str = "DECAM";
@@ -214,6 +218,106 @@ pub struct DecamRawAvroAlert {
     #[serde(rename = "cutoutDifference")]
     #[serde(with = "apache_avro::serde_avro_bytes")]
     pub cutout_difference: Vec<u8>,
+}
+
+/// One flux of an alert that follows RAPID's schema, which has them in nJy.
+fn from_rapid(
+    mjd: f64,
+    flux: Option<f32>,
+    flux_err: Option<f32>,
+    band: Option<Band>,
+) -> Result<FpHist, AlertError> {
+    let flux = flux.ok_or(AlertError::MissingFluxPSF)?;
+    let flux_err = flux_err.ok_or(AlertError::MissingFluxPSFError)?;
+    let (mag, mag_err) = flux2mag(flux.abs(), flux_err, ROMAN_ZP_AB_NJY);
+    Ok(FpHist {
+        mjd,
+        forcediffimflux: flux as f64 / 1000.0,
+        forcediffimfluxunc: flux_err as f64 / 1000.0,
+        magap: mag as f64,
+        sigmagap: mag_err as f64,
+        band: band.ok_or_else(|| AlertError::DecodeError("missing band".to_string()))?,
+        diffmaglim: fluxerr2diffmaglim(flux_err, ROMAN_ZP_AB_NJY) as f64,
+    })
+}
+
+impl TryFrom<roman::RomanDiaSource> for DecamCandidate {
+    type Error = AlertError;
+
+    fn try_from(source: roman::RomanDiaSource) -> Result<Self, Self::Error> {
+        let sign = if source.is_negative { -1.0 } else { 1.0 };
+        let flux = source.psf_flux.map(|flux| sign * flux.abs());
+        let point = from_rapid(source.midpoint_mjd, flux, source.psf_flux_err, source.band)?;
+        DecamCandidate::try_from(Candidate {
+            mjd: point.mjd,
+            forcediffimflux: point.forcediffimflux,
+            forcediffimfluxunc: point.forcediffimfluxunc,
+            magap: point.magap,
+            sigmagap: point.sigmagap,
+            band: point.band,
+            diffmaglim: source.diffimglimmag.map_or(point.diffmaglim, f64::from),
+            ra: source.ra,
+            dec: source.dec,
+            reliability: source.reliability.map(f64::from),
+        })
+    }
+}
+
+/// Alerts of skydiff, whose objects are named `DECAM-` + diaObjectId.
+impl TryFrom<RomanRawAvroAlert> for DecamRawAvroAlert {
+    type Error = AlertError;
+
+    fn try_from(alert: RomanRawAvroAlert) -> Result<Self, Self::Error> {
+        let object = alert
+            .dia_source
+            .dia_object_id
+            .ok_or(AlertError::MissingObjectId)?;
+        let fp_hists = alert
+            .fp_hists
+            .unwrap_or_default()
+            .into_iter()
+            .map(|point| point.dia_forced_source)
+            .filter(|point| point.psf_flux.is_some())
+            .map(|p| from_rapid(p.midpoint_mjd, p.psf_flux, p.psf_flux_err, p.band)?.try_into())
+            .collect::<Result<_, AlertError>>()?;
+        Ok(DecamRawAvroAlert {
+            publisher: "skydiff".to_string(),
+            object_id: format!("{STREAM_NAME}-{object}"),
+            candid: alert.candid,
+            candidate: alert.dia_source.try_into()?,
+            prv_candidates: alert
+                .prv_dia_sources
+                .unwrap_or_default()
+                .into_iter()
+                .map(DecamCandidate::try_from)
+                .collect::<Result<_, _>>()?,
+            fp_hists,
+            cutout_science: gzip(&alert.cutout_science)?,
+            cutout_template: gzip(&alert.cutout_reference)?,
+            cutout_difference: gzip(&alert.cutout_difference)?,
+        })
+    }
+}
+
+/// DECam's cutouts are gzipped in the packets and in storage.
+fn gzip(cutout: &[u8]) -> Result<Vec<u8>, AlertError> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(cutout)
+        .and_then(|()| encoder.finish())
+        .map_err(|e| AlertError::DecodeError(e.to_string()))
+}
+
+/// Two pipelines send alerts of DECam: DESIRT Avro files, and skydiff packets that start with
+/// the number of RAPID's schema 00.10.
+fn decode_decam_alert(
+    schema_cache: &mut SchemaCache,
+    avro_bytes: &[u8],
+) -> Result<DecamRawAvroAlert, AlertError> {
+    match avro_bytes {
+        [0, 0, 0, 0, 10, ..] => decode_roman_alert(schema_cache, avro_bytes)?.try_into(),
+        _ => schema_cache.alert_from_avro_bytes(avro_bytes),
+    }
 }
 
 #[apache_avro_macros::serdavro]
@@ -548,10 +652,8 @@ impl AlertWorker for DecamAlertWorker {
 
     async fn process_alert(&mut self, avro_bytes: &[u8]) -> Result<ProcessAlertStatus, AlertError> {
         let now = Time::now().to_jd();
-        let avro_alert: DecamRawAvroAlert = self
-            .schema_cache
-            .alert_from_avro_bytes(avro_bytes)
-            .inspect_err(as_error!())?;
+        let avro_alert =
+            decode_decam_alert(&mut self.schema_cache, avro_bytes).inspect_err(as_error!())?;
 
         let candid = avro_alert.candid;
         let object_id = avro_alert.object_id;
@@ -696,6 +798,7 @@ mod tests {
     use super::*;
     use crate::utils::{
         enums::Survey,
+        fits::buffer_to_image,
         testing::{
             assert_update_aux_branches_and_fallback, decam_alert_worker,
             drop_alert_from_collections, AlertRandomizer, AuxBranchSnapshot,
@@ -921,6 +1024,52 @@ mod tests {
         assert_eq!(alert.cutout_science.clone().len(), 15021);
         assert_eq!(alert.cutout_template.clone().len(), 15080);
         assert_eq!(alert.cutout_difference.clone().len(), 14959);
+    }
+
+    #[test]
+    fn test_decam_alert_from_skydiff_packet() {
+        let mut schema_cache = SchemaCache::default();
+        let mut packet = std::fs::read("tests/data/alerts/decam/skydiff.avro").unwrap();
+        let alert = decode_decam_alert(&mut schema_cache, &packet).unwrap();
+        assert_eq!(alert.publisher, "skydiff");
+        assert_eq!(alert.object_id, "DECAM-8000001000000889");
+        assert_eq!(alert.candid, 8000001000003406);
+
+        // a star that got fainter: 5216 +- 491 nJy below the reference
+        let candidate = &alert.candidate.candidate;
+        assert_eq!(candidate.band, Band::G);
+        assert!((candidate.forcediffimflux + 5.216239).abs() < 1e-6);
+        assert!((candidate.forcediffimfluxunc - 0.491189).abs() < 1e-6);
+        assert!((candidate.magap - 22.1067).abs() < 1e-3);
+        assert!((candidate.sigmagap - 0.1022).abs() < 1e-3);
+        assert!((candidate.diffmaglim - 23.827).abs() < 1e-3);
+        assert!((candidate.reliability.unwrap() - 0.996209).abs() < 1e-6);
+        assert!((alert.candidate.snr.unwrap() + 10.6196).abs() < 1e-3);
+        assert!((alert.candidate.jd - 2461406.60045037).abs() < 1e-6);
+
+        let bands: Vec<_> = alert
+            .prv_candidates
+            .iter()
+            .map(|p| (&p.candidate.band, p.snr.unwrap() < 0.0))
+            .collect();
+        assert_eq!(bands, [(&Band::R, true), (&Band::G, true)]);
+
+        assert_eq!(alert.fp_hists.len(), 7);
+        let undetected = &alert.fp_hists[2];
+        assert!((undetected.snr.unwrap() - 0.2).abs() < 1e-3);
+        assert!((undetected.fp_hist.diffmaglim - 19.612).abs() < 1e-3);
+
+        for cutout in [
+            &alert.cutout_science,
+            &alert.cutout_template,
+            &alert.cutout_difference,
+        ] {
+            assert_eq!(buffer_to_image(cutout).unwrap().len(), 63 * 63);
+        }
+
+        // the schema of stacked images
+        packet[1..5].copy_from_slice(&1_000_010u32.to_be_bytes());
+        assert!(decode_decam_alert(&mut schema_cache, &packet).is_err());
     }
 
     #[tokio::test]

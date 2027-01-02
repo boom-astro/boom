@@ -865,7 +865,7 @@ fn as_unions(value: Value) -> Value {
 }
 
 #[instrument(skip_all, err)]
-fn decode_roman_alert(
+pub(super) fn decode_roman_alert(
     schema_cache: &mut SchemaCache,
     avro_bytes: &[u8],
 ) -> Result<RomanRawAvroAlert, AlertError> {

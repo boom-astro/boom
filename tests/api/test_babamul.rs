@@ -1097,7 +1097,7 @@ mod tests {
             );
         }
 
-        for value in ["C", "T2025", "C202510011234567p123456"] {
+        for value in ["C", "T2025", "C202510011234567p123456", "D", "DECAM-123"] {
             let req = test::TestRequest::get()
                 .uri(&format!("/babamul/objects?object_id={}", value))
                 .insert_header(("Authorization", format!("Bearer {}", test_user.token)))
