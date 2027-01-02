@@ -75,7 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let producer = WinterAlertProducer::new(date, limit, &server_url, true);
             producer.produce(None).await?;
         }
-        Survey::Roman | Survey::Jwst => {
+        Survey::Roman | Survey::Jwst | Survey::ZtfSkydiff => {
             let producer =
                 RomanAlertProducer::new(args.survey.clone(), date, limit, &server_url, true);
             producer.produce(None).await?;

@@ -8,6 +8,7 @@ use mongodb::{
 use serde::Serialize;
 use tracing::{error, info, instrument, warn};
 
+use crate::filter::SURVEYS_REQUIRING_PERMISSIONS;
 use crate::utils::enums::Survey;
 
 #[derive(thiserror::Error, Debug)]
@@ -122,7 +123,7 @@ pub async fn count_alerts_in_jd_window(
     let mut filter = doc! {
         "candidate.jd": { "$gte": start_jd, "$lt": end_jd },
     };
-    if *survey == Survey::Ztf {
+    if SURVEYS_REQUIRING_PERMISSIONS.contains(survey) {
         if let Some(pids) = programids {
             filter.insert("candidate.programid", doc! { "$in": pids });
         }
@@ -167,7 +168,7 @@ pub async fn initialize_survey_indexes(
     };
     create_index(&alerts_collection, index, false).await?;
 
-    let index = if survey == &Survey::Ztf {
+    let index = if SURVEYS_REQUIRING_PERMISSIONS.contains(survey) {
         doc! { "candidate.jd": -1, "candidate.programid": 1 }
     } else {
         doc! { "candidate.jd": -1 }

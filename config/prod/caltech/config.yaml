@@ -198,6 +198,9 @@ kafka:
     jwst:
       server: "localhost:9092"
       group_id: "" # Set via BOOM_KAFKA__CONSUMER__JWST__GROUP_ID environment variable
+    ztfskydiff:
+      server: "localhost:9092"
+      group_id: "" # Set via BOOM_KAFKA__CONSUMER__ZTFSKYDIFF__GROUP_ID environment variable
     # Spectroscopic surveys read one `<survey>_spectra` topic each, written by
     # the boompy.spectra producers.
     fritz:
@@ -325,6 +328,17 @@ workers:
       max_match_rate: 5
       reference_min_alerts: 1000
   jwst:
+    command_interval: 500
+    alert:
+      n_workers: 1
+    enrichment:
+      n_workers: 1
+    filter:
+      n_workers: 1
+      refresh_interval_minutes: 15
+      max_match_rate: 5
+      reference_min_alerts: 1000
+  ztfskydiff: # what skydiff finds in ZTF's images
     command_interval: 500
     alert:
       n_workers: 1
@@ -558,7 +572,7 @@ gcn:
     - gcn.notices.dsa110.frb
 # Off on this deployment: not ingested yet (see docs/catalogs.md), or Gaia_DR3, replaced by Gaia_DR4.
 crossmatch:
-  ztf:
+  ztf: # for ztfskydiff too, unless it has its own
     Gaia_DR3: null
     Gaia_DR4:
       radius: 2.0 # 2 arcseconds

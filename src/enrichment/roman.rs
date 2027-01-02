@@ -1,4 +1,6 @@
-use crate::alert::{own_light_curve, Jwst, RapidSurvey, Roman, RomanCandidate, RomanSsMatch};
+use crate::alert::{
+    own_light_curve, Jwst, RapidSurvey, Roman, RomanCandidate, RomanSsMatch, ZtfSkydiff,
+};
 use crate::conf::AppConfig;
 use crate::enrichment::babamul::{Babamul, BabamulRomanAlert};
 use crate::enrichment::{
@@ -36,6 +38,8 @@ pub struct RomanPhotometry {
     pub ra: Option<f64>,
     pub dec: Option<f64>,
     pub snr_psf: Option<f64>,
+    /// ZTF only.
+    pub programid: Option<i32>,
 }
 
 impl RomanPhotometry {
@@ -185,13 +189,16 @@ pub struct JwstAlertProperties {
     pub photstats: HashMap<String, BandProperties>,
 }
 
-/// Alert then forced difference fluxes up to this alert, seen from L2, for the microlensing fit.
-pub fn microlensing_input(alert: &RomanAlertForEnrichment) -> MicrolensingInput {
+/// Alert then forced difference fluxes up to this alert, for the microlensing fit.
+pub fn microlensing_input(survey: &Survey, alert: &RomanAlertForEnrichment) -> MicrolensingInput {
     let photometry = alert.prv_candidates.iter().chain(&alert.fp_hists);
     MicrolensingInput {
         ra: alert.candidate.dia_source.ra,
         dec: alert.candidate.dia_source.dec,
-        observer: Observer::SunEarthL2,
+        observer: match survey {
+            Survey::ZtfSkydiff => Observer::Earth,
+            _ => Observer::SunEarthL2,
+        },
         points: microlensing::flux_points(
             photometry.map(|p| (p.jd, p.flux, p.flux_err, p.band.as_ref())),
             alert.candidate.jd,
@@ -211,6 +218,7 @@ pub struct RapidEnrichmentWorker<S: RapidSurvey> {
 
 pub type RomanEnrichmentWorker = RapidEnrichmentWorker<Roman>;
 pub type JwstEnrichmentWorker = RapidEnrichmentWorker<Jwst>;
+pub type ZtfSkydiffEnrichmentWorker = RapidEnrichmentWorker<ZtfSkydiff>;
 
 #[async_trait::async_trait]
 impl<S: RapidSurvey> EnrichmentWorker for RapidEnrichmentWorker<S> {
@@ -234,7 +242,7 @@ impl<S: RapidSurvey> EnrichmentWorker for RapidEnrichmentWorker<S> {
             client,
             alert_collection,
             alert_pipeline: create_roman_alert_pipeline(&S::SURVEY),
-            // JWST has no Babamul topics.
+            // The others have no Babamul topics.
             babamul: (config.babamul.enabled && S::SURVEY == Survey::Roman)
                 .then(|| Babamul::new(&config)),
             _survey: PhantomData,
@@ -280,8 +288,10 @@ impl<S: RapidSurvey> EnrichmentWorker for RapidEnrichmentWorker<S> {
         let now = flare::Time::now().to_jd();
 
         // CPU-only, so the fits run on the Rayon pool.
-        let microlensing_inputs: Vec<MicrolensingInput> =
-            alerts.iter().map(microlensing_input).collect();
+        let microlensing_inputs: Vec<MicrolensingInput> = (alerts
+            .iter()
+            .map(|alert| microlensing_input(&S::SURVEY, alert)))
+        .collect();
         let mut microlensing_fits =
             tokio::task::spawn_blocking(move || microlensing::fit_many(&microlensing_inputs))
                 .await

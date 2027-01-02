@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use tracing::{debug, info, instrument, warn};
 
-use crate::alert::{own_light_curve, Jwst, RapidSurvey, Roman, RomanCandidate};
+use crate::alert::{
+    own_light_curve, Jwst, RapidSurvey, Roman, RomanCandidate, ZtfSkydiff, XMATCH_SURVEYS,
+};
 use crate::conf::AppConfig;
 use crate::enrichment::{fetch_alerts, RomanPhotometry};
 use crate::filter::{
@@ -11,6 +13,7 @@ use crate::filter::{
     uses_field_in_filter, validate_filter_pipeline, watchlist_projections, Alert, AlertHostGalaxy,
     Classification, FetchedSurveyMatches, Filter, FilterError, FilterResults, FilterWorker,
     FilterWorkerError, LoadedFilter, Origin, Photometry, SurveyMatch,
+    SURVEYS_REQUIRING_PERMISSIONS,
 };
 use crate::utils::cutouts::CutoutStorage;
 use crate::utils::db::{fetch_timeseries_op, get_array_dict_element, get_array_element};
@@ -22,6 +25,10 @@ fn roman_photometry(
     prv_candidates: &[RomanPhotometry],
     fp_hists: &[RomanPhotometry],
 ) -> Vec<Photometry> {
+    let telescope = match survey {
+        Survey::ZtfSkydiff => &Survey::Ztf,
+        _ => survey,
+    };
     let mut photometry = Vec::new();
     for (points, origin) in [
         (prv_candidates, Origin::Alert),
@@ -35,9 +42,9 @@ fn roman_photometry(
                 jd: doc.jd,
                 flux: doc.flux,
                 flux_err: doc.flux_err,
-                band: format!("{}{}", survey.as_str().to_lowercase(), band),
+                band: format!("{}{}", telescope.as_str().to_lowercase(), band),
                 origin: origin.clone(),
-                programid: 1,
+                programid: doc.programid.unwrap_or(1),
                 survey: survey.clone(),
                 ra: doc.ra,
                 dec: doc.dec,
@@ -87,7 +94,7 @@ pub struct RomanAlertForFilter {
     pub host_galaxy: Option<HostGalaxyAssociation>,
 }
 
-fn create_roman_filter_alert_pipeline(survey: &Survey, other: &Survey) -> Vec<Document> {
+fn create_roman_filter_alert_pipeline(survey: &Survey) -> Vec<Document> {
     let mut pipeline = vec![
         doc! {
             "$match": {
@@ -124,21 +131,12 @@ fn create_roman_filter_alert_pipeline(survey: &Survey, other: &Survey) -> Vec<Do
             }
         },
     ];
-    add_survey_matches(
-        &mut pipeline,
-        &[
-            Survey::Ztf,
-            Survey::Lsst,
-            Survey::Decam,
-            Survey::Winter,
-            Survey::Askap,
-            other.clone(),
-        ],
-    );
+    let others = XMATCH_SURVEYS.into_iter().filter(|other| other != survey);
+    add_survey_matches(&mut pipeline, &others.collect::<Vec<_>>());
     pipeline
 }
 
-/// Builds Roman or JWST Alert packets from the provided filter results.
+/// Builds Alert packets of Roman, JWST or skydiff's ZTF from the provided filter results.
 #[instrument(skip_all, err)]
 pub async fn build_roman_alerts(
     survey: &Survey,
@@ -246,7 +244,7 @@ pub async fn build_roman_alerts(
 pub async fn build_roman_filter_pipeline(
     survey: &Survey,
     filter_pipeline: &Vec<serde_json::Value>,
-    _permissions: &HashMap<Survey, Vec<i32>>,
+    permissions: &HashMap<Survey, Vec<i32>>,
 ) -> Result<Vec<Document>, FilterError> {
     validate_filter_pipeline(&filter_pipeline)?;
 
@@ -261,11 +259,21 @@ pub async fn build_roman_filter_pipeline(
     };
     // Those that the fields above it are made of too.
     let mut aux_fields = Document::new();
+    let allowed = match SURVEYS_REQUIRING_PERMISSIONS.contains(survey) {
+        true => Some(permissions.get(survey).cloned().unwrap_or_default()),
+        false => None,
+    };
     let light_curve = |single: &str, stacked: &str| {
-        own_light_curve(
-            fetch_timeseries_op(&format!("aux.{single}"), "candidate.jd", 365, None),
-            fetch_timeseries_op(&format!("aux.{stacked}"), "candidate.jd", 365, None),
-        )
+        let points = |field: &str| {
+            let allowed = allowed.as_ref();
+            fetch_timeseries_op(
+                &format!("aux.{field}"),
+                "candidate.jd",
+                365,
+                allowed.map(|ids| vec![doc! { "$in": ["$$x.programid", ids] }]),
+            )
+        };
+        own_light_curve(points(single), points(stacked))
     };
 
     if use_prv_candidates_index.is_some() {
@@ -346,6 +354,9 @@ pub async fn build_roman_filter_pipeline(
             }
         },
     ];
+    if let Some(ids) = &allowed {
+        pipeline.push(doc! { "$match": { "candidate.programid": { "$in": ids } } });
+    }
 
     let mut insert_aux_pipeline = insert_aux_pipeline;
     for i in 0..filter_pipeline.len() {
@@ -380,6 +391,7 @@ pub struct RapidFilterWorker<S: RapidSurvey> {
 
 pub type RomanFilterWorker = RapidFilterWorker<Roman>;
 pub type JwstFilterWorker = RapidFilterWorker<Jwst>;
+pub type ZtfSkydiffFilterWorker = RapidFilterWorker<ZtfSkydiff>;
 
 #[async_trait::async_trait]
 impl<S: RapidSurvey> FilterWorker for RapidFilterWorker<S> {
@@ -407,7 +419,7 @@ impl<S: RapidSurvey> FilterWorker for RapidFilterWorker<S> {
         .await?;
 
         Ok(RapidFilterWorker {
-            alert_pipeline: create_roman_filter_alert_pipeline(&S::SURVEY, &S::OTHER),
+            alert_pipeline: create_roman_filter_alert_pipeline(&S::SURVEY),
             alert_collection,
             alert_cutout_storage,
             filter_collection,

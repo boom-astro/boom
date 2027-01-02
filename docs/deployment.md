@@ -278,6 +278,9 @@ volume paths, and the specific env keys injected into containers) belong here.
 | `BOOM_KAFKA__CONSUMER__JWST__SERVER` | No | Kafka bootstrap server of the JWST alerts that skydiff makes. Nothing for JWST starts unless the `jwst` compose profile is given. |
 | `BOOM_KAFKA__CONSUMER__JWST__GROUP_ID` | No | JWST consumer group ID. |
 | `BOOM_JWST_TOPIC` | No | JWST topics to read, separated by commas; defaults to `jwst_alerts`. Topics of stacked images, such as `jwst_alerts_1d`, can be added. |
+| `BOOM_KAFKA__CONSUMER__ZTFSKYDIFF__SERVER` | No | Kafka bootstrap server of the alerts that skydiff makes from ZTF's images, a survey of its own next to `ztf`. Setting it adds the `ztfskydiff` compose profile, which starts its consumer and scheduler. |
+| `BOOM_KAFKA__CONSUMER__ZTFSKYDIFF__GROUP_ID` | No | Its consumer group ID. |
+| `BOOM_ZTFSKYDIFF_TOPIC` | No | Topics to read, separated by commas; defaults to `ztf_alerts`. Topics of stacked images, such as `ztf_alerts_7d`, can be added. |
 | `KAFKA_EXTERNAL_HOST` | No | Public Kafka hostname for the EXTERNAL listener; defaults to `localhost`. |
 | `PROMETHEUS_USER` | Yes | Basic-auth user for the Prometheus endpoint. |
 | `GRAFANA_ADMIN_USER` | No | Grafana admin user; defaults to `admin`. |

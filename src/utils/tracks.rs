@@ -426,6 +426,7 @@ fn legacy_member_id(survey: &Survey, alert_id: i64) -> i64 {
         | Survey::Askap
         | Survey::Argus
         | Survey::Jwst
+        | Survey::ZtfSkydiff
         | Survey::Roman
         | Survey::Fritz
         | Survey::Desi
@@ -449,7 +450,7 @@ fn legacy_member(id: i64) -> Member {
 /// `None` for ZTF, the default site of every fit.
 pub fn survey_site(survey: &Survey) -> Option<Site> {
     match survey {
-        Survey::Ztf | Survey::Askap | Survey::Argus | Survey::Jwst => None,
+        Survey::Ztf | Survey::ZtfSkydiff | Survey::Askap | Survey::Argus | Survey::Jwst => None,
         // Spectra never enter tracks; they carry no site.
         Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => None,
         Survey::Lsst => Some(RUBIN),

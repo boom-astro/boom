@@ -26,6 +26,7 @@ pub use lsst::{
 pub use roman::{
     create_roman_alert_pipeline, JwstAlertProperties, JwstEnrichmentWorker, RapidEnrichmentWorker,
     RomanAlertForEnrichment, RomanAlertProperties, RomanEnrichmentWorker, RomanPhotometry,
+    ZtfSkydiffEnrichmentWorker,
 };
 pub use spectra::{
     create_spectra_alert_pipeline, spectra_properties, SpectraAlertProperties,

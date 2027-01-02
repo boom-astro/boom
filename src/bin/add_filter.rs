@@ -65,7 +65,7 @@ async fn main() {
             std::process::exit(1);
         };
         let valid: &[i32] = match survey {
-            Survey::Ztf => &VALID_ZTF_PROGRAMIDS,
+            Survey::Ztf | Survey::ZtfSkydiff => &VALID_ZTF_PROGRAMIDS,
             _ => &[],
         };
         let invalid: Vec<i32> = perms

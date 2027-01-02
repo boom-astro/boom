@@ -93,3 +93,5 @@ services:
     <<: *s3_external_cutouts_env
   scheduler-jwst:
     <<: *s3_external_cutouts_env
+  scheduler-ztf-skydiff:
+    <<: *s3_external_cutouts_env

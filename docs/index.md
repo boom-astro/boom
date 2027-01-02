@@ -33,8 +33,8 @@ how reference catalogs are ingested and cross-matched.
 [Gaussian-process light-curve fits](gp-fit.md) the non-parametric one,
 [SBPL light-curve fits](sbpl-fit.md) the smoothly broken power law for single-peaked transients,
 [Arnett, temperature and kilonova fits](lightcurve-fits.md) the per-band Arnett, blackbody and kilonova fits,
-[Microlensing fits](microlensing-fit.md) the point-lens fit to Roman and JWST
-alerts, and
+[Microlensing fits](microlensing-fit.md) the point-lens fit to Roman, JWST and
+ZTFSKYDIFF alerts, and
 [Milvus vector database](milvus.md) the embedding store used for similarity
 search.
 

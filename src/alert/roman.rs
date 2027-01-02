@@ -7,11 +7,12 @@ use crate::{
         askap,
         base::{
             find_survey_matches, inline_named_types, mean_position, AlertError, AlertWorker,
-            AlertWorkerError, LightcurveJdOnly, ProcessAlertStatus, SchemaCache,
+            AlertWorkerError, LightcurveJdOnly, ProcessAlertStatus, SchemaCache, XMATCH_SURVEYS,
         },
         decam, lsst, winter, ztf, TimeSeries,
     },
     conf::{self, AppConfig},
+    filter::VALID_ZTF_PROGRAMIDS,
     utils::{
         cutouts::CutoutStorage,
         db::{mongify_vec, update_timeseries_op},
@@ -43,20 +44,30 @@ pub const JWST_ALERT_AUX_COLLECTION: &str = "JWST_alerts_aux";
 /// Selects one of the surveys whose alerts follow RAPID's schema for the generic workers.
 pub trait RapidSurvey: Send + Sync + 'static {
     const SURVEY: Survey;
-    /// The other survey of this kind, to match with.
-    const OTHER: Survey;
 }
 
 pub struct Roman;
 pub struct Jwst;
+pub struct ZtfSkydiff;
 
 impl RapidSurvey for Roman {
     const SURVEY: Survey = Survey::Roman;
-    const OTHER: Survey = Survey::Jwst;
 }
 impl RapidSurvey for Jwst {
     const SURVEY: Survey = Survey::Jwst;
-    const OTHER: Survey = Survey::Roman;
+}
+impl RapidSurvey for ZtfSkydiff {
+    const SURVEY: Survey = Survey::ZtfSkydiff;
+}
+
+/// Who may see an image of ZTF: everyone (1), its partners (2) or Caltech (3). What does not
+/// tell is for the fewest.
+fn programid(survey: &Survey, category: Option<&str>) -> Option<i32> {
+    let told = category.and_then(|category| category.parse().ok());
+    (*survey == Survey::ZtfSkydiff).then(|| {
+        told.filter(|id| VALID_ZTF_PROGRAMIDS.contains(id))
+            .unwrap_or(3)
+    })
 }
 
 macro_rules! rapid_schema {
@@ -299,7 +310,7 @@ pub struct RomanDiaSource {
     /// Roman SOC observation identifier.
     #[serde(rename = "observationId", alias = "observation_id")]
     pub observation_id: Option<String>,
-    /// Roman program category (CCS core community survey, COM commissioning).
+    /// Roman program category (CCS core community survey, COM commissioning), or ZTF's programid.
     #[serde(rename = "programCategory")]
     pub program_category: Option<String>,
     /// Roman observing program number.
@@ -321,7 +332,7 @@ pub struct RomanDiaSource {
 }
 
 impl RomanDiaSource {
-    /// `objectId` used throughout the pipeline: `ROMAN-` or `JWST-` + diaObjectId, since bare integers read as LSST ids.
+    /// `objectId` used throughout the pipeline: `ROMAN-`, `JWST-` or `ZTFSKYDIFF-` + diaObjectId, since bare integers read as LSST ids.
     fn object_id(&self, survey: &Survey) -> Result<String, AlertError> {
         match self.dia_object_id {
             Some(id) => Ok(format!("{survey}-{id}")),
@@ -404,7 +415,7 @@ pub struct RomanStack {
     pub ref_diff_flux_err: Option<f32>,
 }
 
-/// A Roman or JWST detection; `jdstarthist`, `ndethist` and `stack` are only set on the triggering one.
+/// A Roman or JWST detection, or one of skydiff's for ZTF; `jdstarthist`, `ndethist` and `stack` are only set on the triggering one.
 #[serde_as]
 #[skip_serializing_none]
 #[serdavro]
@@ -427,6 +438,8 @@ pub struct RomanCandidate {
     /// Length of the stack, if the detection is not in a single image [s].
     pub cadence: Option<i32>,
     pub stack: Option<RomanStack>,
+    /// ZTF only: public (1), partnership (2) or Caltech (3).
+    pub programid: Option<i32>,
 }
 
 impl RomanCandidate {
@@ -463,6 +476,7 @@ impl RomanCandidate {
             ndethist,
             cadence: None,
             stack: None,
+            programid: programid(survey, dia_source.program_category.as_deref()),
             dia_source,
         })
     }
@@ -564,6 +578,8 @@ pub struct RomanForcedPhot {
     pub snr_psf: Option<f32>,
     /// Length of the stack, if the flux is not from a single image [s].
     pub cadence: Option<i32>,
+    /// That of the alert it came with, as no flux of skydiff's tells its own.
+    pub programid: Option<i32>,
 }
 
 impl TryFrom<RomanDiaForcedSource> for RomanForcedPhot {
@@ -603,6 +619,7 @@ impl TryFrom<RomanDiaForcedSource> for RomanForcedPhot {
             isdiffpos,
             snr_psf,
             cadence: None,
+            programid: None,
             dia_forced_source,
         })
     }
@@ -838,13 +855,15 @@ pub struct RapidAlertWorker<S: RapidSurvey> {
     decam_alert_aux_collection: mongodb::Collection<Document>,
     winter_alert_aux_collection: mongodb::Collection<Document>,
     askap_alert_aux_collection: mongodb::Collection<Document>,
-    other_alert_aux_collection: mongodb::Collection<Document>,
+    roman_alert_aux_collection: mongodb::Collection<Document>,
+    jwst_alert_aux_collection: mongodb::Collection<Document>,
     schema_cache: SchemaCache,
     _survey: PhantomData<S>,
 }
 
 pub type RomanAlertWorker = RapidAlertWorker<Roman>;
 pub type JwstAlertWorker = RapidAlertWorker<Jwst>;
+pub type ZtfSkydiffAlertWorker = RapidAlertWorker<ZtfSkydiff>;
 
 // RAPID makes fields nullable or required from one schema version to the next
 fn as_unions(value: Value) -> Value {
@@ -905,7 +924,7 @@ pub(super) fn decode_roman_alert(
 
 impl<S: RapidSurvey> RapidAlertWorker<S> {
     async fn get_survey_matches(&self, ra: f64, dec: f64, known: Option<&Bson>) -> RomanAliases {
-        let [ztf, lsst, decam, winter, askap, other] = find_survey_matches(
+        let [ztf, lsst, decam, winter, askap, roman, jwst] = find_survey_matches(
             &S::SURVEY,
             ra,
             dec,
@@ -916,14 +935,11 @@ impl<S: RapidSurvey> RapidAlertWorker<S> {
                 (Survey::Decam, &self.decam_alert_aux_collection),
                 (Survey::Winter, &self.winter_alert_aux_collection),
                 (Survey::Askap, &self.askap_alert_aux_collection),
-                (S::OTHER, &self.other_alert_aux_collection),
+                (Survey::Roman, &self.roman_alert_aux_collection),
+                (Survey::Jwst, &self.jwst_alert_aux_collection),
             ],
         )
         .await;
-        let (roman, jwst) = match S::SURVEY {
-            Survey::Jwst => (other, Vec::new()),
-            _ => (Vec::new(), other),
-        };
         RomanAliases {
             ztf,
             lsst,
@@ -940,10 +956,9 @@ impl<S: RapidSurvey> RapidAlertWorker<S> {
         object_id: &str,
         aliases: &RomanAliases,
     ) -> Result<(), AlertError> {
-        let other = match S::SURVEY {
-            Survey::Jwst => &aliases.roman,
-            _ => &aliases.jwst,
-        };
+        if !XMATCH_SURVEYS.contains(&S::SURVEY) {
+            return Ok(());
+        }
         self.link_counterparts(
             object_id,
             &S::SURVEY,
@@ -973,7 +988,16 @@ impl<S: RapidSurvey> RapidAlertWorker<S> {
                     &self.askap_alert_aux_collection,
                     Survey::Askap,
                 ),
-                (other.as_slice(), &self.other_alert_aux_collection, S::OTHER),
+                (
+                    aliases.roman.as_slice(),
+                    &self.roman_alert_aux_collection,
+                    Survey::Roman,
+                ),
+                (
+                    aliases.jwst.as_slice(),
+                    &self.jwst_alert_aux_collection,
+                    Survey::Jwst,
+                ),
             ],
         )
         .await
@@ -1146,8 +1170,11 @@ impl<S: RapidSurvey> AlertWorker for RapidAlertWorker<S> {
         let askap_alert_aux_collection: mongodb::Collection<Document> =
             db.collection(&askap::ALERT_AUX_COLLECTION);
 
-        let other_alert_aux_collection: mongodb::Collection<Document> =
-            db.collection(&format!("{}_alerts_aux", S::OTHER));
+        let roman_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(ALERT_AUX_COLLECTION);
+
+        let jwst_alert_aux_collection: mongodb::Collection<Document> =
+            db.collection(JWST_ALERT_AUX_COLLECTION);
 
         let worker = RapidAlertWorker {
             xmatch_configs,
@@ -1162,7 +1189,8 @@ impl<S: RapidSurvey> AlertWorker for RapidAlertWorker<S> {
             decam_alert_aux_collection,
             winter_alert_aux_collection,
             askap_alert_aux_collection,
-            other_alert_aux_collection,
+            roman_alert_aux_collection,
+            jwst_alert_aux_collection,
             schema_cache: SchemaCache::default(),
             _survey: PhantomData,
         };
@@ -1214,6 +1242,7 @@ impl<S: RapidSurvey> AlertWorker for RapidAlertWorker<S> {
         for point in &mut fp_hists {
             point.cadence = cadence;
             point.jd += later;
+            point.programid = candidate.programid;
         }
         prv_candidates.push(candidate.clone());
         candidate.stack = stack;

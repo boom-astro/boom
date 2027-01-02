@@ -3,7 +3,8 @@ use crate::{
         alert_temp_queue_name, sanitize_winter_avro, AlertWorker, AskapAlertWorker,
         DecamAlertWorker, JwstAlertWorker, LightcurveJdOnly, LsstAlertWorker, RomanAlertWorker,
         SchemaRegistry, SpectraAlertWorker, SpectralSurvey, WinterAlertWorker, WinterRawAvroAlert,
-        ZtfAlertWorker, LSST_SCHEMA_REGISTRY_GITHUB_FALLBACK_URL, LSST_SCHEMA_REGISTRY_URL,
+        ZtfAlertWorker, ZtfSkydiffAlertWorker, LSST_SCHEMA_REGISTRY_GITHUB_FALLBACK_URL,
+        LSST_SCHEMA_REGISTRY_URL,
     },
     conf,
     filter::{Filter, FilterVersion},
@@ -76,6 +77,13 @@ pub async fn jwst_alert_worker() -> JwstAlertWorker {
         .await
         .unwrap();
     JwstAlertWorker::new(TEST_CONFIG_FILE).await.unwrap()
+}
+
+pub async fn ztf_skydiff_alert_worker() -> ZtfSkydiffAlertWorker {
+    initialize_survey_indexes(&Survey::ZtfSkydiff, &conf::get_test_db().await)
+        .await
+        .unwrap();
+    ZtfSkydiffAlertWorker::new(TEST_CONFIG_FILE).await.unwrap()
 }
 
 pub fn read_winter_test_alert(path: &str) -> WinterRawAvroAlert {
@@ -230,7 +238,7 @@ pub async fn insert_test_filter(
         (Survey::Winter, _) => WINTER_TEST_PIPELINE,
         (Survey::Askap, _) => ASKAP_TEST_PIPELINE,
         (Survey::Argus, _) => return Err("ARGUS has no filters yet".into()),
-        (Survey::Roman | Survey::Jwst, _) => ROMAN_TEST_PIPELINE,
+        (Survey::Roman | Survey::Jwst | Survey::ZtfSkydiff, _) => ROMAN_TEST_PIPELINE,
         (Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost, _) => {
             SPECTRA_TEST_PIPELINE
         }
@@ -513,7 +521,7 @@ pub fn randomize_object_id(survey: &Survey) -> String {
             object_id
         }
         Survey::Lsst => format!("{}", rand::rng().random_range(0..i64::MAX)),
-        Survey::Askap | Survey::Roman | Survey::Jwst => {
+        Survey::Askap | Survey::Roman | Survey::Jwst | Survey::ZtfSkydiff => {
             format!("{}", rng.random_range(0..i64::MAX))
         }
         Survey::Argus => uuid::Uuid::new_v4().to_string(),
@@ -635,6 +643,7 @@ impl AlertRandomizer {
             | Survey::Askap
             | Survey::Roman
             | Survey::Jwst
+            | Survey::ZtfSkydiff
             | Survey::Fritz
             | Survey::Desi
             | Survey::Sdss
@@ -648,6 +657,9 @@ impl AlertRandomizer {
                     Survey::Askap => fs::read("tests/data/alerts/askap/alert.avro").unwrap(),
                     Survey::Roman => fs::read("tests/data/alerts/roman/alert.avro").unwrap(),
                     Survey::Jwst => fs::read("tests/data/alerts/jwst/alert.avro").unwrap(),
+                    Survey::ZtfSkydiff => {
+                        fs::read("tests/data/alerts/ztfskydiff/alert.avro").unwrap()
+                    }
                     Survey::Fritz
                     | Survey::Desi
                     | Survey::Sdss
@@ -983,7 +995,7 @@ impl AlertRandomizer {
                     new_payload,
                 )
             }
-            survey @ (Survey::Roman | Survey::Jwst) => {
+            survey @ (Survey::Roman | Survey::Jwst | Survey::ZtfSkydiff) => {
                 let mut candid = self.candid;
                 let mut object_id = self.object_id;
                 let mut ra = self.ra;
