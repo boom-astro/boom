@@ -121,6 +121,7 @@ pub fn lsst_survey_match(lsst_match: &LsstMatch) -> SurveyMatch {
             survey: Survey::Lsst,
             ra: doc.ra,
             dec: doc.dec,
+            cadence: None,
         });
     }
     for doc in lsst_match.fp_hists.iter() {
@@ -134,6 +135,7 @@ pub fn lsst_survey_match(lsst_match: &LsstMatch) -> SurveyMatch {
             survey: Survey::Lsst,
             ra: None,
             dec: None,
+            cadence: None,
         });
     }
 
@@ -258,6 +260,7 @@ pub async fn build_lsst_alerts(
                 survey: Survey::Lsst,
                 ra: doc.ra,
                 dec: doc.dec,
+                cadence: None,
             });
         }
         for doc in alert.fp_hists.iter() {
@@ -271,6 +274,7 @@ pub async fn build_lsst_alerts(
                 survey: Survey::Lsst,
                 ra: doc.ra,
                 dec: doc.dec,
+                cadence: None,
             });
         }
 

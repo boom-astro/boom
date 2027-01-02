@@ -34,6 +34,8 @@ pub struct DecamPhotometry {
     pub ra: Option<f64>,
     #[serde(default)]
     pub dec: Option<f64>,
+    #[serde(default)]
+    pub cadence: Option<i32>,
 }
 
 impl DecamPhotometry {
@@ -70,6 +72,7 @@ fn decam_photometry(
                 survey: Survey::Decam,
                 ra: doc.ra,
                 dec: doc.dec,
+                cadence: doc.cadence,
             });
         }
     }
@@ -257,10 +260,12 @@ pub fn create_decam_filter_alert_pipeline() -> Vec<Document> {
             "prv_candidates.band": 1,
             "prv_candidates.ra": 1,
             "prv_candidates.dec": 1,
+            "prv_candidates.cadence": 1,
             "fp_hists.jd": 1,
             "fp_hists.forcediffimflux": 1,
             "fp_hists.forcediffimfluxunc": 1,
             "fp_hists.band": 1,
+            "fp_hists.cadence": 1,
             "survey_matches": 1,
             "host_galaxy": 1,
         }

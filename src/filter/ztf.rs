@@ -152,6 +152,7 @@ pub fn ztf_survey_match(ztf_match: &ZtfMatch) -> SurveyMatch {
             survey: Survey::Ztf,
             ra: doc.ra,
             dec: doc.dec,
+            cadence: None,
         });
     }
     for doc in ztf_match.prv_nondetections.iter() {
@@ -165,6 +166,7 @@ pub fn ztf_survey_match(ztf_match: &ZtfMatch) -> SurveyMatch {
             survey: Survey::Ztf,
             ra: None,
             dec: None,
+            cadence: None,
         });
     }
     for doc in ztf_match.fp_hists.iter() {
@@ -178,6 +180,7 @@ pub fn ztf_survey_match(ztf_match: &ZtfMatch) -> SurveyMatch {
             survey: Survey::Ztf,
             ra: None,
             dec: None,
+            cadence: None,
         });
     }
 
@@ -363,6 +366,7 @@ pub async fn build_ztf_alerts(
                 survey: Survey::Ztf,
                 ra: doc.ra,
                 dec: doc.dec,
+                cadence: None,
             });
         }
 
@@ -377,6 +381,7 @@ pub async fn build_ztf_alerts(
                 survey: Survey::Ztf,
                 ra: None,
                 dec: None,
+                cadence: None,
             });
         }
 
@@ -391,6 +396,7 @@ pub async fn build_ztf_alerts(
                 survey: Survey::Ztf,
                 ra: None,
                 dec: None,
+                cadence: None,
             });
         }
 

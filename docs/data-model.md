@@ -94,6 +94,10 @@ single images, with two differences:
   Objects keep them apart from the fluxes in single images, as
   `stack_candidates` and `stack_fp_hists`.
 
+In the alerts that pass a filter, `cadence` of each point of `photometry` is the
+length of its stack in seconds, and null for single images.
+Argus sets it too.
+
 ## Cross-match
 
 A cross-match relates an object's ID in one survey to its ID in another

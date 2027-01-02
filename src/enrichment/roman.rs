@@ -36,6 +36,9 @@ pub struct RomanPhotometry {
     pub ra: Option<f64>,
     pub dec: Option<f64>,
     pub snr_psf: Option<f64>,
+    /// Length of the stack in seconds; single images have none.
+    #[serde(default)]
+    pub cadence: Option<i32>,
 }
 
 impl RomanPhotometry {

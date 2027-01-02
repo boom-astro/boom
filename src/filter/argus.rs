@@ -29,6 +29,7 @@ pub struct ArgusOutputPoint {
     pub is_flux_positive: bool,
     pub ra: Option<f64>,
     pub dec: Option<f64>,
+    pub cadence: Option<i32>,
 }
 
 impl ArgusOutputPoint {
@@ -51,6 +52,7 @@ impl ArgusOutputPoint {
             survey: Survey::Argus,
             ra: self.ra,
             dec: self.dec,
+            cadence: self.cadence,
         })
     }
 }
@@ -125,6 +127,7 @@ fn create_argus_filter_alert_pipeline() -> Vec<Document> {
                 "prv_candidates.isFluxPositive": 1,
                 "prv_candidates.ra": 1,
                 "prv_candidates.dec": 1,
+                "prv_candidates.cadence": 1,
                 "host_galaxy": 1,
             }
         },
