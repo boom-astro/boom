@@ -12,13 +12,15 @@ mod tests {
     use boom::api::routes::babamul::{create_babamul_jwt, BabamulUser};
     use boom::api::test_utils::{read_json_response, read_str_response};
     use boom::conf::{load_dotenv, AppConfig};
-    use boom::enrichment::{EnrichmentWorker, LsstEnrichmentWorker, ZtfEnrichmentWorker};
+    use boom::enrichment::{
+        EnrichmentWorker, LsstEnrichmentWorker, RomanEnrichmentWorker, ZtfEnrichmentWorker,
+    };
     use boom::utils::cutouts::{AlertCutout, CutoutStorage};
     use boom::utils::enums::Survey;
     use boom::utils::moc::{parse_3d_skymap, LIGO3dskymap};
     use boom::utils::testing::{
-        drop_alert_from_collections, lsst_alert_worker, ztf_alert_worker, AlertRandomizer,
-        TEST_CONFIG_FILE,
+        drop_alert_from_collections, lsst_alert_worker, roman_alert_worker, ztf_alert_worker,
+        AlertRandomizer, TEST_CONFIG_FILE,
     };
     use boom::utils::tracks::{commit_upsert, plan_upsert, TRACKS_COLLECTION};
     use mongodb::bson::doc;
@@ -1004,6 +1006,74 @@ mod tests {
             StatusCode::NOT_FOUND,
             "Should return 404 for non-existent object"
         );
+    }
+
+    /// The fluxes in stacks come next to those in single images, also if an object has no others.
+    #[actix_rt::test]
+    async fn test_get_roman_object_with_stacks() {
+        load_dotenv();
+        let database: Database = get_test_db_api().await;
+        let auth_app_data = get_test_auth(&database).await.unwrap();
+        let test_user = TestUser::create(&database, &auth_app_data).await;
+
+        let mut alert_worker = roman_alert_worker().await;
+        let mut enrichment_worker = RomanEnrichmentWorker::new(TEST_CONFIG_FILE, None)
+            .await
+            .unwrap();
+        let app = test::init_service(
+            App::new().service(
+                actix_web::web::scope("/babamul")
+                    .app_data(web::Data::new(database.clone()))
+                    .app_data(web::Data::new(auth_app_data.clone()))
+                    .wrap(from_fn(babamul_auth_middleware))
+                    .service(routes::babamul::surveys::get_object),
+            ),
+        )
+        .await;
+
+        let (stacked, number, ra, dec, stacked_bytes) =
+            AlertRandomizer::new_randomized(Survey::Roman)
+                .path("tests/data/alerts/roman/stack.avro")
+                .get()
+                .await;
+        let (single, _, _, _, single_bytes) = AlertRandomizer::new_randomized(Survey::Roman)
+            .objectid(number.clone())
+            .ra(ra)
+            .dec(dec)
+            .get()
+            .await;
+        let object_id = format!("ROMAN-{number}");
+
+        for (candid, bytes, in_single_images) in
+            [(stacked, &stacked_bytes, 0), (single, &single_bytes, 28)]
+        {
+            let status = alert_worker.process_alert(bytes).await.unwrap();
+            assert_eq!(status, ProcessAlertStatus::Added(candid));
+            enrichment_worker.process_alerts(&[candid]).await.unwrap();
+
+            let req = test::TestRequest::get()
+                .uri(&format!("/babamul/surveys/roman/objects/{object_id}"))
+                .insert_header(("Authorization", format!("Bearer {}", test_user.token)))
+                .to_request();
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = read_json_response(resp).await;
+            let cadences = |field: &str| -> Vec<Option<i64>> {
+                let points = body["data"][field].as_array().unwrap().iter();
+                points.map(|point| point["cadence"].as_i64()).collect()
+            };
+            let mut others = cadences("prv_candidates");
+            others.extend(cadences("fp_hists"));
+            assert_eq!(others, vec![None; in_single_images]);
+            assert_eq!(cadences("stack_candidates"), [Some(604_800); 2]);
+            assert_eq!(cadences("stack_fp_hists"), [Some(604_800); 3]);
+        }
+
+        for candid in [single, stacked] {
+            drop_alert_from_collections(candid, &Survey::Roman)
+                .await
+                .unwrap();
+        }
     }
 
     #[actix_rt::test]
@@ -2670,6 +2740,68 @@ mod tests {
                 .await
                 .ok();
         }
+    }
+
+    #[actix_rt::test]
+    async fn test_get_decam_object_with_stacks() {
+        load_dotenv();
+        let database: Database = get_test_db_api().await;
+        let auth_app_data = get_test_auth(&database).await.unwrap();
+        let test_user = TestUser::create(&database, &auth_app_data).await;
+        database
+            .collection::<BabamulUser>("babamul_users")
+            .update_one(
+                doc! { "_id": &test_user.user.id },
+                doc! { "$set": { "acls": ["decam"] } },
+            )
+            .await
+            .unwrap();
+
+        let packet = std::fs::read("tests/data/alerts/decam/stack.avro").unwrap();
+        let mut alert_worker = boom::utils::testing::decam_alert_worker().await;
+        let status = alert_worker.process_alert(&packet).await.unwrap();
+        let ProcessAlertStatus::Added(candid) = status else {
+            panic!("the alert was already there: {status:?}")
+        };
+        boom::enrichment::DecamEnrichmentWorker::new(TEST_CONFIG_FILE, None)
+            .await
+            .unwrap()
+            .process_alerts(&[candid])
+            .await
+            .unwrap();
+        let alert = database
+            .collection::<mongodb::bson::Document>("DECAM_alerts")
+            .find_one(doc! { "_id": candid })
+            .await
+            .unwrap()
+            .unwrap();
+        let object_id = alert.get_str("objectId").unwrap();
+
+        let app = test::init_service(
+            App::new().service(
+                actix_web::web::scope("/babamul")
+                    .app_data(web::Data::new(database.clone()))
+                    .app_data(web::Data::new(auth_app_data.clone()))
+                    .wrap(from_fn(babamul_auth_middleware))
+                    .service(routes::babamul::surveys::get_object),
+            ),
+        )
+        .await;
+        let req = test::TestRequest::get()
+            .uri(&format!("/babamul/surveys/decam/objects/{object_id}"))
+            .insert_header(("Authorization", format!("Bearer {}", test_user.token)))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = read_json_response(resp).await;
+        let points = |field: &str| body["data"][field].as_array().unwrap().len();
+        assert_eq!(points("prv_candidates") + points("fp_hists"), 0);
+        assert_eq!(points("stack_candidates"), 1);
+        assert_eq!(points("stack_fp_hists"), 2);
+
+        drop_alert_from_collections(candid, &Survey::Decam)
+            .await
+            .unwrap();
     }
 
     #[actix_rt::test]

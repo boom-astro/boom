@@ -207,6 +207,7 @@ pub async fn load_unknown(
             "candidate.jd": jd,
             "candidate.reliability": { "$gte": 0.5 },
             "candidate.snr": { "$gte": 5.0 },
+            "candidate.stack": null,
             "properties.stationary": false,
             "properties.detection_history.n_det": { "$lte": 1 },
             "properties.sso.is_sso": { "$ne": true },
