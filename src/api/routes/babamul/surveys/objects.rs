@@ -187,6 +187,9 @@ struct DecamObj {
     properties: Option<DecamAlertProperties>,
     prv_candidates: Vec<DecamCandidate>,
     fp_hists: Vec<DecamForcedPhot>,
+    /// The same of stacked images, of every length together.
+    stack_candidates: Vec<DecamCandidate>,
+    stack_fp_hists: Vec<DecamForcedPhot>,
     cross_matches: serde_json::Value,
     best_host: Option<ObjHost>,
     survey_matches: GroundSurveyMatches,
@@ -432,6 +435,8 @@ pub async fn get_object(
                 properties: newest_alert.properties,
                 prv_candidates: aux_entry.prv_candidates,
                 fp_hists: aux_entry.fp_hists,
+                stack_candidates: aux_entry.stack_candidates,
+                stack_fp_hists: aux_entry.stack_fp_hists,
                 cross_matches: serde_json::json!(aux_entry.cross_matches),
                 best_host: best_host_of(aux_entry.host_galaxy.as_ref()),
                 survey_matches,

@@ -199,6 +199,119 @@ async fn test_skydiff_alert_through_all_workers() {
         .unwrap();
 }
 
+/// A packet with one of its ids replaced by another.
+fn renumbered(packet: &[u8], [from, to]: [i64; 2]) -> Vec<u8> {
+    let [from, to] = [from, to].map(|id| {
+        let long = apache_avro::types::Value::Long(id);
+        apache_avro::to_avro_datum(&apache_avro::Schema::Long, long).unwrap()
+    });
+    assert_eq!(from.len(), to.len());
+    let mut packet = packet.to_vec();
+    for i in 0..=packet.len() - from.len() {
+        if packet[i..].starts_with(&from) {
+            packet[i..i + to.len()].copy_from_slice(&to);
+        }
+    }
+    packet
+}
+
+/// A stack has its own light curve next to that of the single images, whichever comes first.
+#[tokio::test]
+async fn test_stacked_skydiff_alert_through_every_worker() {
+    let object = 8000001000900745;
+    let object_id = format!("DECAM-{object}");
+    let [single, stacked] = [8000001000903406, 8000001000903807];
+    let read = |name: &str, ids: [[i64; 2]; 2]| {
+        let packet = std::fs::read(format!("tests/data/alerts/decam/{name}.avro")).unwrap();
+        ids.iter()
+            .fold(packet, |packet, ids| renumbered(&packet, *ids))
+    };
+    let packets = [
+        read(
+            "skydiff",
+            [[8000001000000889, object], [8000001000003406, single]],
+        ),
+        read(
+            "stack",
+            [[8000001000000745, object], [8000000000003807, stacked]],
+        ),
+    ];
+
+    let mut alert_worker = decam_alert_worker().await;
+    let mut enrichment_worker = DecamEnrichmentWorker::new(TEST_CONFIG_FILE, None)
+        .await
+        .unwrap();
+    let filter_id = insert_custom_test_filter(
+        &Survey::Decam,
+        r#"[{"$match": {"prv_candidates.0": {"$exists": true}}}, {"$project": {"objectId": 1, "annotations.points": {"$size": "$fp_hists"}}}]"#,
+    )
+    .await
+    .unwrap();
+    let mut filter_worker = DecamFilterWorker::new(TEST_CONFIG_FILE, Some(vec![filter_id.clone()]))
+        .await
+        .unwrap();
+    let db = get_test_db().await;
+
+    for stack_first in [false, true] {
+        let mut order = [0, 1];
+        if stack_first {
+            order.reverse();
+        }
+        for i in order {
+            alert_worker.process_alert(&packets[i]).await.unwrap();
+        }
+        let aux = db
+            .collection::<Document>("DECAM_alerts_aux")
+            .find_one(doc! {"_id": &object_id})
+            .await
+            .unwrap()
+            .unwrap();
+        let cadences = |field: &str| -> Vec<Option<i32>> {
+            let points = aux.get_array(field).unwrap().iter();
+            points
+                .map(|p| p.as_document().unwrap().get_i32("cadence").ok())
+                .collect()
+        };
+        assert_eq!(cadences("prv_candidates"), [None; 3]);
+        assert_eq!(cadences("fp_hists"), [None; 7]);
+        assert_eq!(cadences("stack_candidates"), [Some(604_800)]);
+        assert_eq!(cadences("stack_fp_hists"), [Some(604_800); 2]);
+
+        enrichment_worker
+            .process_alerts(&[single, stacked])
+            .await
+            .unwrap();
+        let alert = db
+            .collection::<Document>("DECAM_alerts")
+            .find_one(doc! {"_id": stacked})
+            .await
+            .unwrap()
+            .unwrap();
+        let properties = alert.get_document("properties").unwrap();
+        assert!(properties.get_bool("stationary").unwrap());
+
+        let candids = [single.to_string(), stacked.to_string()];
+        let mut alerts = filter_worker.process_alerts(&candids).await.unwrap();
+        alerts.sort_by_key(|alert| alert.candid);
+        let points = |i: usize| alerts[i].photometry.len();
+        assert_eq!([points(0), points(1)], [10, 3]);
+        assert_eq!(alerts[0].filters[0].annotations, r#"{"points":7}"#);
+        assert_eq!(alerts[1].filters[0].annotations, r#"{"points":2}"#);
+        assert!(alerts[1].cutout_science.is_empty());
+        assert!(!alerts[1].cutout_difference.is_empty());
+        alert_to_avro_bytes(&alerts[1], &load_alert_schema().unwrap()).unwrap();
+
+        for candid in [single, stacked] {
+            drop_alert_from_collections(candid, &Survey::Decam)
+                .await
+                .unwrap();
+        }
+    }
+    remove_test_filter(&filter_id, &Survey::Decam)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn test_filter_decam_alert_with_ztf_and_lsst_matches() {
     // Inside both the ZTF and the LSST dec ranges, so both matches are attempted.

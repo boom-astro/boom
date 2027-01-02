@@ -82,8 +82,8 @@ subset of alerts and has its own access restrictions.
 For example,
 ZTF has a public stream, a partnership stream, and a Caltech-only stream.
 
-Roman and JWST also have streams of detections in stacked images, one for each
-length of time.
+Roman, JWST and DECam also have streams of detections in stacked images, one for
+each length of time.
 Those alerts go to the same catalog, and the same object, as the ones from
 single images, with two differences:
 

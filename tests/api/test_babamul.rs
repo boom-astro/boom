@@ -2743,6 +2743,68 @@ mod tests {
     }
 
     #[actix_rt::test]
+    async fn test_get_decam_object_with_stacks() {
+        load_dotenv();
+        let database: Database = get_test_db_api().await;
+        let auth_app_data = get_test_auth(&database).await.unwrap();
+        let test_user = TestUser::create(&database, &auth_app_data).await;
+        database
+            .collection::<BabamulUser>("babamul_users")
+            .update_one(
+                doc! { "_id": &test_user.user.id },
+                doc! { "$set": { "acls": ["decam"] } },
+            )
+            .await
+            .unwrap();
+
+        let packet = std::fs::read("tests/data/alerts/decam/stack.avro").unwrap();
+        let mut alert_worker = boom::utils::testing::decam_alert_worker().await;
+        let status = alert_worker.process_alert(&packet).await.unwrap();
+        let ProcessAlertStatus::Added(candid) = status else {
+            panic!("the alert was already there: {status:?}")
+        };
+        boom::enrichment::DecamEnrichmentWorker::new(TEST_CONFIG_FILE, None)
+            .await
+            .unwrap()
+            .process_alerts(&[candid])
+            .await
+            .unwrap();
+        let alert = database
+            .collection::<mongodb::bson::Document>("DECAM_alerts")
+            .find_one(doc! { "_id": candid })
+            .await
+            .unwrap()
+            .unwrap();
+        let object_id = alert.get_str("objectId").unwrap();
+
+        let app = test::init_service(
+            App::new().service(
+                actix_web::web::scope("/babamul")
+                    .app_data(web::Data::new(database.clone()))
+                    .app_data(web::Data::new(auth_app_data.clone()))
+                    .wrap(from_fn(babamul_auth_middleware))
+                    .service(routes::babamul::surveys::get_object),
+            ),
+        )
+        .await;
+        let req = test::TestRequest::get()
+            .uri(&format!("/babamul/surveys/decam/objects/{object_id}"))
+            .insert_header(("Authorization", format!("Bearer {}", test_user.token)))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = read_json_response(resp).await;
+        let points = |field: &str| body["data"][field].as_array().unwrap().len();
+        assert_eq!(points("prv_candidates") + points("fp_hists"), 0);
+        assert_eq!(points("stack_candidates"), 1);
+        assert_eq!(points("stack_fp_hists"), 2);
+
+        drop_alert_from_collections(candid, &Survey::Decam)
+            .await
+            .unwrap();
+    }
+
+    #[actix_rt::test]
     async fn test_cone_search_objects() {
         use boom::utils::spatial::Coordinates;
 
