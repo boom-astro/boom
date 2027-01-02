@@ -1515,6 +1515,11 @@ mod positioning_tests {
         initialize_topic(server, &topic, PARTITIONS as usize)
             .await
             .unwrap();
+        // Wait until every partition has a leader.
+        while count_messages(server, &topic, &KafkaSecurity::default())
+            .unwrap()
+            .is_none()
+        {}
 
         let consumer: BaseConsumer = ClientConfig::new()
             .set("bootstrap.servers", server)
@@ -1522,11 +1527,15 @@ mod positioning_tests {
             .set("auto.offset.reset", "earliest")
             .create()
             .unwrap();
+        // Without an offset, a broker that has just started may leave them unseekable.
         let mut partitions = TopicPartitionList::new();
-        partitions.add_partition_range(&topic, 0, PARTITIONS - 1);
+        for partition in 0..PARTITIONS {
+            partitions
+                .add_partition_offset(&topic, partition, rdkafka::Offset::Beginning)
+                .unwrap();
+        }
         consumer.assign(&partitions).unwrap();
-        // A seek needs a partition that is being fetched, and a new topic may
-        // first answer that it is unknown.
+        // A new topic may first answer that it is unknown.
         while consumer.poll(Duration::from_secs(2)).is_some() {}
 
         let producer: BaseProducer = ClientConfig::new()
