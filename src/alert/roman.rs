@@ -415,6 +415,19 @@ pub struct RomanStack {
     pub ref_diff_flux_err: Option<f32>,
 }
 
+impl RomanStack {
+    /// Days to add to its time. Stacks of two lengths can have the same images, so each length
+    /// counts as a moment later.
+    pub(super) fn later(&self) -> f64 {
+        f64::from(self.alert_cadence) * 1e-12
+    }
+
+    /// Whether its images span more than 0.01 day (about 15 minutes).
+    pub fn is_long(&self) -> bool {
+        self.obs_end_mjd - self.obs_start_mjd > 0.01
+    }
+}
+
 /// A Roman or JWST detection, or one of skydiff's for ZTF; `jdstarthist`, `ndethist` and `stack` are only set on the triggering one.
 #[serde_as]
 #[skip_serializing_none]
@@ -808,15 +821,17 @@ struct AlertAuxForUpdate {
 }
 
 /// What an alert adds to the light curves of its object.
-struct LightCurve {
-    prv_candidates: Vec<RomanCandidate>,
-    fp_hists: Vec<RomanForcedPhot>,
-    stacked: bool,
+pub(super) struct LightCurve<C, F> {
+    pub(super) prv_candidates: Vec<C>,
+    pub(super) fp_hists: Vec<F>,
+    pub(super) stacked: bool,
 }
 
-impl LightCurve {
+type RomanLightCurve = LightCurve<RomanCandidate, RomanForcedPhot>;
+
+impl<C, F> LightCurve<C, F> {
     /// Where the aux document has the two.
-    fn fields(&self) -> [&'static str; 2] {
+    pub(super) fn fields(&self) -> [&'static str; 2] {
         if self.stacked {
             ["stack_candidates", "stack_fp_hists"]
         } else {
@@ -1027,7 +1042,7 @@ impl<S: RapidSurvey> RapidAlertWorker<S> {
     async fn update_aux_fallback(
         &mut self,
         object_id: &str,
-        light_curve: &LightCurve,
+        light_curve: &RomanLightCurve,
         survey_matches: &Option<RomanAliases>,
         now: f64,
     ) -> Result<(), AlertError> {
@@ -1050,7 +1065,7 @@ impl<S: RapidSurvey> RapidAlertWorker<S> {
     async fn lower_programids(
         &self,
         object_id: &str,
-        light_curve: &LightCurve,
+        light_curve: &RomanLightCurve,
         programid: Option<i32>,
     ) -> Result<(), AlertError> {
         let Some(programid) = programid.filter(|id| *id < 3) else {
@@ -1074,7 +1089,7 @@ impl<S: RapidSurvey> RapidAlertWorker<S> {
     async fn update_aux_inner(
         &mut self,
         object_id: &str,
-        light_curve: &LightCurve,
+        light_curve: &RomanLightCurve,
         survey_matches: &Option<RomanAliases>,
         now: f64,
         existing_alert_aux: &AlertAuxForUpdate,
@@ -1126,7 +1141,7 @@ impl<S: RapidSurvey> RapidAlertWorker<S> {
     async fn update_aux(
         &mut self,
         object_id: &str,
-        light_curve: &LightCurve,
+        light_curve: &RomanLightCurve,
         survey_matches: &Option<RomanAliases>,
         now: f64,
         existing_alert_aux: &AlertAuxForUpdate,
@@ -1240,8 +1255,7 @@ impl<S: RapidSurvey> AlertWorker for RapidAlertWorker<S> {
         let cadence = stack.as_ref().map(|stack| stack.alert_cadence);
         let mut candidate =
             RomanCandidate::new(avro_alert.dia_source, avro_alert.dia_object, &S::SURVEY)?;
-        // Stacks of two lengths can have the same images, so each length counts as a moment later.
-        let later = f64::from(cadence.unwrap_or(0)) * 1e-12;
+        let later = stack.as_ref().map_or(0.0, RomanStack::later);
         candidate.cadence = cadence;
         candidate.jd += later;
 
@@ -1471,7 +1485,7 @@ mod tests {
     async fn apply_update(
         worker: &mut RomanAlertWorker,
         object_id: &str,
-        light_curve: LightCurve,
+        light_curve: RomanLightCurve,
         survey_matches: &Option<RomanAliases>,
         existing_aux: &AlertAuxForUpdate,
     ) {
@@ -1496,7 +1510,7 @@ mod tests {
         type Worker = RomanAlertWorker;
         type ExistingAux = AlertAuxForUpdate;
         type SurveyMatches = Option<RomanAliases>;
-        type Updates = LightCurve;
+        type Updates = RomanLightCurve;
 
         async fn load_existing(&self, worker: &Self::Worker, object_id: &str) -> Self::ExistingAux {
             load_aux(worker, object_id).await

@@ -86,11 +86,10 @@ fn timeseries_fields(survey: &Survey) -> &'static [&'static str] {
     match survey {
         Survey::Ztf => &["prv_candidates", "prv_nondetections", "fp_hists"],
         Survey::Lsst => &["prv_candidates", "fp_hists"],
-        Survey::Decam => &["prv_candidates", "fp_hists"],
         Survey::Winter => &["prv_candidates"],
         Survey::Askap => &["prv_candidates", "fp_hists"],
         Survey::Argus => &[],
-        Survey::Roman | Survey::Jwst | Survey::ZtfSkydiff => &[
+        Survey::Decam | Survey::Roman | Survey::Jwst | Survey::ZtfSkydiff => &[
             "prv_candidates",
             "fp_hists",
             "stack_candidates",

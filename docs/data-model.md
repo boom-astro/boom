@@ -82,8 +82,8 @@ subset of alerts and has its own access restrictions.
 For example,
 ZTF has a public stream, a partnership stream, and a Caltech-only stream.
 
-Roman, JWST and ZTFSKYDIFF (below) also have streams of detections in stacked
-images, one for each length of time.
+Roman, JWST, DECam and ZTFSKYDIFF (below) also have streams of detections in
+stacked images, one for each length of time.
 Those alerts go to the same catalog, and the same object, as the ones from
 single images, with two differences:
 
@@ -93,6 +93,10 @@ single images, with two differences:
 - `prv_candidates` and `fp_hists` have the fluxes in stacks of that length.
   Objects keep them apart from the fluxes in single images, as
   `stack_candidates` and `stack_fp_hists`.
+
+In the alerts that pass a filter, `cadence` of each point of `photometry` is the
+length of its stack in seconds, and null for single images.
+Argus sets it too.
 
 ZTFSKYDIFF is what [skydiff](https://github.com/boom-astro/skydiff) finds in the
 images of ZTF, singly and stacked.

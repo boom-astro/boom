@@ -676,6 +676,8 @@ fn simulated_decam_object(
         object_id: object_id.to_string(),
         prv_candidates,
         fp_hists: Vec::new(),
+        stack_candidates: Vec::new(),
+        stack_fp_hists: Vec::new(),
         cross_matches: Some(surroundings.cross_matches.clone()),
         host_galaxy: surroundings.host_galaxy.clone(),
         aliases: Some(DecamAliases {

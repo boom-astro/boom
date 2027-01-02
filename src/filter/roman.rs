@@ -48,6 +48,7 @@ fn roman_photometry(
                 survey: survey.clone(),
                 ra: doc.ra,
                 dec: doc.dec,
+                cadence: doc.cadence,
             });
         }
     }

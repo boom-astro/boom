@@ -38,6 +38,9 @@ pub struct RomanPhotometry {
     pub ra: Option<f64>,
     pub dec: Option<f64>,
     pub snr_psf: Option<f64>,
+    /// Length of the stack in seconds; single images have none.
+    #[serde(default)]
+    pub cadence: Option<i32>,
     /// ZTF only.
     pub programid: Option<i32>,
 }
@@ -376,8 +379,7 @@ impl<S: RapidSurvey> RapidEnrichmentWorker<S> {
             || alert.candidate.dia_source.is_ss_candidate == Some(true);
 
         let (photstats, _, stationary) = analyze_photometry(&light_curve(alert));
-        let stack = alert.candidate.stack.as_ref();
-        let long = stack.is_some_and(|stack| stack.obs_end_mjd - stack.obs_start_mjd > 0.01);
+        let long = alert.candidate.stack.as_ref().is_some_and(|s| s.is_long());
 
         Ok(RomanAlertProperties {
             rock: is_rock,
