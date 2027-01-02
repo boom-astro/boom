@@ -8,7 +8,7 @@ use crate::{
             LightcurveJdOnly, ProcessAlertStatus, SchemaCache,
         },
         lsst,
-        roman::{self, decode_roman_alert, RomanRawAvroAlert},
+        roman::{self, decode_roman_alert, LightCurve, RomanRawAvroAlert, RomanStack},
         winter, ztf, TimeSeries,
     },
     conf::{self, AppConfig},
@@ -89,6 +89,10 @@ pub struct DecamCandidate {
     // Computed detection SNR (DECam packets carry flux, not snr); enables the
     // same snr-based filtering as ZTF/LSST. None when the uncertainty is zero.
     pub snr: Option<f64>,
+    /// Length of the stack, if the detection is not in a single image [s].
+    pub cadence: Option<i32>,
+    /// Only set on the triggering detection.
+    pub stack: Option<RomanStack>,
 }
 
 impl TryFrom<Candidate> for DecamCandidate {
@@ -103,6 +107,8 @@ impl TryFrom<Candidate> for DecamCandidate {
         Ok(DecamCandidate {
             jd: candidate.mjd + 2400000.5,
             snr,
+            cadence: None,
+            stack: None,
             candidate,
         })
     }
@@ -168,6 +174,8 @@ pub struct DecamForcedPhot {
     // Computed detection SNR (see DecamCandidate::snr); used by the enrichment
     // pipeline's fp_hists snr>=3 detection cut.
     pub snr: Option<f64>,
+    /// Length of the stack, if the flux is not from a single image [s].
+    pub cadence: Option<i32>,
 }
 
 impl TryFrom<FpHist> for DecamForcedPhot {
@@ -182,6 +190,7 @@ impl TryFrom<FpHist> for DecamForcedPhot {
         Ok(DecamForcedPhot {
             jd: fp_hist.mjd + 2400000.5,
             snr,
+            cadence: None,
             fp_hist,
         })
     }
@@ -272,25 +281,38 @@ impl TryFrom<RomanRawAvroAlert> for DecamRawAvroAlert {
             .dia_source
             .dia_object_id
             .ok_or(AlertError::MissingObjectId)?;
-        let fp_hists = alert
+        let mut fp_hists = alert
             .fp_hists
             .unwrap_or_default()
             .into_iter()
             .map(|point| point.dia_forced_source)
             .filter(|point| point.psf_flux.is_some())
             .map(|p| from_rapid(p.midpoint_mjd, p.psf_flux, p.psf_flux_err, p.band)?.try_into())
-            .collect::<Result<_, AlertError>>()?;
+            .collect::<Result<Vec<DecamForcedPhot>, AlertError>>()?;
+        let mut candidate = DecamCandidate::try_from(alert.dia_source)?;
+        let mut prv_candidates = alert
+            .prv_dia_sources
+            .unwrap_or_default()
+            .into_iter()
+            .map(DecamCandidate::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(stack) = &alert.stack {
+            for point in prv_candidates.iter_mut().chain([&mut candidate]) {
+                point.cadence = Some(stack.alert_cadence);
+                point.jd += stack.later();
+            }
+            for point in &mut fp_hists {
+                point.cadence = Some(stack.alert_cadence);
+                point.jd += stack.later();
+            }
+        }
+        candidate.stack = alert.stack;
         Ok(DecamRawAvroAlert {
             publisher: "skydiff".to_string(),
             object_id: format!("{STREAM_NAME}-{object}"),
             candid: alert.candid,
-            candidate: alert.dia_source.try_into()?,
-            prv_candidates: alert
-                .prv_dia_sources
-                .unwrap_or_default()
-                .into_iter()
-                .map(DecamCandidate::try_from)
-                .collect::<Result<_, _>>()?,
+            candidate,
+            prv_candidates,
             fp_hists,
             cutout_science: gzip(&alert.cutout_science)?,
             cutout_template: gzip(&alert.cutout_reference)?,
@@ -299,8 +321,11 @@ impl TryFrom<RomanRawAvroAlert> for DecamRawAvroAlert {
     }
 }
 
-/// DECam's cutouts are gzipped in the packets and in storage.
+/// DECam's cutouts are gzipped in the packets and in storage. Those that a stack lacks stay empty.
 fn gzip(cutout: &[u8]) -> Result<Vec<u8>, AlertError> {
+    if cutout.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder
         .write_all(cutout)
@@ -308,14 +333,14 @@ fn gzip(cutout: &[u8]) -> Result<Vec<u8>, AlertError> {
         .map_err(|e| AlertError::DecodeError(e.to_string()))
 }
 
-/// Two pipelines send alerts of DECam: DESIRT Avro files, and skydiff packets that start with
-/// the number of RAPID's schema 00.10.
+/// Two pipelines send alerts of DECam: DESIRT Avro files, and skydiff packets that start with a
+/// zero and the number of their schema.
 fn decode_decam_alert(
     schema_cache: &mut SchemaCache,
     avro_bytes: &[u8],
 ) -> Result<DecamRawAvroAlert, AlertError> {
     match avro_bytes {
-        [0, 0, 0, 0, 10, ..] => decode_roman_alert(schema_cache, avro_bytes)?.try_into(),
+        [0, ..] => decode_roman_alert(schema_cache, avro_bytes)?.try_into(),
         _ => schema_cache.alert_from_avro_bytes(avro_bytes),
     }
 }
@@ -343,6 +368,11 @@ pub struct DecamObject {
     pub object_id: String,
     pub prv_candidates: Vec<DecamCandidate>,
     pub fp_hists: Vec<DecamForcedPhot>,
+    /// The same of stacked images, of every length together.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack_candidates: Vec<DecamCandidate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack_fp_hists: Vec<DecamForcedPhot>,
     pub cross_matches: Option<HashMap<String, Vec<Document>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_galaxy: Option<HostGalaxyAssociation>,
@@ -371,9 +401,15 @@ struct AlertAuxForUpdate {
     #[serde(default)]
     pub fp_hists: Vec<LightcurveJdOnly>,
     #[serde(default)]
+    pub stack_candidates: Vec<LightcurveJdOnly>,
+    #[serde(default)]
+    pub stack_fp_hists: Vec<LightcurveJdOnly>,
+    #[serde(default)]
     pub aliases: Option<Bson>,
     pub version: Option<i32>,
 }
+
+type DecamLightCurve = LightCurve<DecamCandidate, DecamForcedPhot>;
 
 pub struct DecamAlertWorker {
     xmatch_configs: Vec<conf::CatalogXmatchConfig>,
@@ -470,28 +506,33 @@ impl DecamAlertWorker {
         let result = self
             .alert_aux_collection_update
             .find_one(doc! { "_id": object_id })
-            .projection(
-                doc! { "prv_candidates.jd": 1, "fp_hists.jd": 1, "version": 1, "aliases": 1 },
-            )
+            .projection(doc! {
+                "prv_candidates.jd": 1,
+                "fp_hists.jd": 1,
+                "stack_candidates.jd": 1,
+                "stack_fp_hists.jd": 1,
+                "version": 1,
+                "aliases": 1,
+            })
             .await
             .inspect_err(as_error!())?;
         Ok(result)
     }
 
-    #[instrument(skip(self, prv_candidates, fp_hists, survey_matches), err)]
+    #[instrument(skip(self, light_curve, survey_matches), err)]
     async fn update_aux_fallback(
         &mut self,
         object_id: &str,
-        prv_candidates: &Vec<DecamCandidate>,
-        fp_hists: &Vec<DecamForcedPhot>,
+        light_curve: &DecamLightCurve,
         survey_matches: &Option<DecamAliases>,
         now: f64,
     ) -> Result<(), AlertError> {
+        let [candidates, forced] = light_curve.fields();
         Self::db_only_aux_update(
             object_id,
             doc! {
-                "prv_candidates": update_timeseries_op("prv_candidates", "jd", &mongify_vec(prv_candidates)),
-                "fp_hists": update_timeseries_op("fp_hists", "jd", &mongify_vec(fp_hists)),
+                candidates: update_timeseries_op(candidates, "jd", &mongify_vec(&light_curve.prv_candidates)),
+                forced: update_timeseries_op(forced, "jd", &mongify_vec(&light_curve.fp_hists)),
             },
             survey_matches,
             now,
@@ -500,33 +541,45 @@ impl DecamAlertWorker {
         .await
     }
 
-    #[instrument(skip(self, prv_candidates, fp_hists, survey_matches, existing_alert_aux))]
+    #[instrument(skip(self, light_curve, survey_matches, existing_alert_aux))]
     async fn update_aux_inner(
         &mut self,
         object_id: &str,
-        prv_candidates: &Vec<DecamCandidate>,
-        fp_hists: &Vec<DecamForcedPhot>,
+        light_curve: &DecamLightCurve,
         survey_matches: &Option<DecamAliases>,
         now: f64,
         existing_alert_aux: &AlertAuxForUpdate,
     ) -> Result<(), AlertError> {
         let current_version = existing_alert_aux.version;
 
-        let prepared_prv_candidates = DecamCandidate::prepare_timeseries_update(
-            prv_candidates,
-            &existing_alert_aux.prv_candidates,
-            "prv_candidates",
+        let (existing_candidates, existing_forced) = if light_curve.stacked {
+            (
+                &existing_alert_aux.stack_candidates,
+                &existing_alert_aux.stack_fp_hists,
+            )
+        } else {
+            (
+                &existing_alert_aux.prv_candidates,
+                &existing_alert_aux.fp_hists,
+            )
+        };
+        let [candidates, forced] = light_curve.fields();
+
+        let prepared_candidates = DecamCandidate::prepare_timeseries_update(
+            &light_curve.prv_candidates,
+            existing_candidates,
+            candidates,
         )?;
 
-        let prepared_fp_hists = DecamForcedPhot::prepare_timeseries_update(
-            fp_hists,
-            &existing_alert_aux.fp_hists,
-            "fp_hists",
+        let prepared_forced = DecamForcedPhot::prepare_timeseries_update(
+            &light_curve.fp_hists,
+            existing_forced,
+            forced,
         )?;
 
         let mut push_updates = Document::new();
-        Self::add_to_push_aux_update(&mut push_updates, "prv_candidates", prepared_prv_candidates);
-        Self::add_to_push_aux_update(&mut push_updates, "fp_hists", prepared_fp_hists);
+        Self::add_to_push_aux_update(&mut push_updates, candidates, prepared_candidates);
+        Self::add_to_push_aux_update(&mut push_updates, forced, prepared_forced);
 
         Self::finalize_aux_update(
             object_id,
@@ -543,8 +596,7 @@ impl DecamAlertWorker {
     async fn update_aux(
         &mut self,
         object_id: &str,
-        prv_candidates: &Vec<DecamCandidate>,
-        fp_hists: &Vec<DecamForcedPhot>,
+        light_curve: &DecamLightCurve,
         survey_matches: &Option<DecamAliases>,
         now: f64,
         existing_alert_aux: &AlertAuxForUpdate,
@@ -552,8 +604,7 @@ impl DecamAlertWorker {
         match self
             .update_aux_inner(
                 object_id,
-                prv_candidates,
-                fp_hists,
+                light_curve,
                 survey_matches,
                 now,
                 existing_alert_aux,
@@ -569,7 +620,7 @@ impl DecamAlertWorker {
                     AlertError::InvalidTimeseriesInput(_) => warn!(error = %e),
                     _ => error!(error = %e),
                 }
-                self.update_aux_fallback(object_id, prv_candidates, fp_hists, survey_matches, now)
+                self.update_aux_fallback(object_id, light_curve, survey_matches, now)
                     .await
             }
         }
@@ -661,12 +712,20 @@ impl AlertWorker for DecamAlertWorker {
         let dec = avro_alert.candidate.candidate.dec;
 
         let mut prv_candidates = avro_alert.prv_candidates;
-        prv_candidates.push(avro_alert.candidate.clone());
+        prv_candidates.push(DecamCandidate {
+            stack: None,
+            ..avro_alert.candidate.clone()
+        });
         let mut fp_hists = avro_alert.fp_hists;
 
         // Sort and deduplicate time series data by jd
         DecamCandidate::sanitize_timeseries(&mut prv_candidates);
         DecamForcedPhot::sanitize_timeseries(&mut fp_hists);
+        let light_curve = LightCurve {
+            prv_candidates,
+            fp_hists,
+            stacked: avro_alert.candidate.stack.is_some(),
+        };
 
         let alert = DecamAlert {
             candid,
@@ -688,7 +747,8 @@ impl AlertWorker for DecamAlertWorker {
         let existing_alert_aux = self.get_existing_aux(&object_id).await?;
 
         let (match_ra, match_dec) = mean_position(
-            prv_candidates
+            light_curve
+                .prv_candidates
                 .iter()
                 .map(|p| (p.candidate.ra, p.candidate.dec)),
         )
@@ -710,16 +770,9 @@ impl AlertWorker for DecamAlertWorker {
         }
 
         if let Some(existing) = existing_alert_aux {
-            self.update_aux(
-                &object_id,
-                &prv_candidates,
-                &fp_hists,
-                &survey_matches,
-                now,
-                &existing,
-            )
-            .await
-            .inspect_err(as_error!())?;
+            self.update_aux(&object_id, &light_curve, &survey_matches, now, &existing)
+                .await
+                .inspect_err(as_error!())?;
         } else {
             let xmatches = xmatch(
                 ra,
@@ -741,10 +794,12 @@ impl AlertWorker for DecamAlertWorker {
                 &self.db,
             )
             .await;
-            let obj = DecamObject {
+            let mut obj = DecamObject {
                 object_id: object_id.clone(),
-                prv_candidates,
-                fp_hists,
+                prv_candidates: Vec::new(),
+                fp_hists: Vec::new(),
+                stack_candidates: Vec::new(),
+                stack_fp_hists: Vec::new(),
                 cross_matches: Some(xmatches),
                 host_galaxy,
                 aliases: survey_matches,
@@ -752,21 +807,24 @@ impl AlertWorker for DecamAlertWorker {
                 created_at: now,
                 updated_at: now,
             };
+            let points = (
+                light_curve.prv_candidates.clone(),
+                light_curve.fp_hists.clone(),
+            );
+            if light_curve.stacked {
+                (obj.stack_candidates, obj.stack_fp_hists) = points;
+            } else {
+                (obj.prv_candidates, obj.fp_hists) = points;
+            }
             let result = self.insert_aux(&obj, &self.alert_aux_collection).await;
             if let Err(AlertError::AlertAuxExists) = result {
                 debug!(
                     "Alert aux document for object_id {} already exists. Using fallback update.",
                     object_id
                 );
-                self.update_aux_fallback(
-                    &object_id,
-                    &obj.prv_candidates,
-                    &obj.fp_hists,
-                    &obj.aliases,
-                    now,
-                )
-                .await
-                .inspect_err(as_error!())?;
+                self.update_aux_fallback(&object_id, &light_curve, &obj.aliases, now)
+                    .await
+                    .inspect_err(as_error!())?;
             } else {
                 result.inspect_err(as_error!())?;
             }
@@ -863,16 +921,14 @@ mod tests {
     async fn apply_update(
         worker: &mut DecamAlertWorker,
         object_id: &str,
-        prv_candidates: Vec<DecamCandidate>,
-        fp_hists: Vec<DecamForcedPhot>,
+        light_curve: DecamLightCurve,
         survey_matches: &Option<DecamAliases>,
         existing_aux: &AlertAuxForUpdate,
     ) {
         worker
             .update_aux(
                 object_id,
-                &prv_candidates,
-                &fp_hists,
+                &light_curve,
                 survey_matches,
                 Time::now().to_jd(),
                 existing_aux,
@@ -891,7 +947,7 @@ mod tests {
         type Worker = DecamAlertWorker;
         type ExistingAux = AlertAuxForUpdate;
         type SurveyMatches = Option<DecamAliases>;
-        type Updates = (Vec<DecamCandidate>, Vec<DecamForcedPhot>);
+        type Updates = DecamLightCurve;
 
         async fn load_existing(&self, worker: &Self::Worker, object_id: &str) -> Self::ExistingAux {
             load_aux(worker, object_id).await
@@ -912,15 +968,20 @@ mod tests {
         }
 
         fn empty_updates(&self) -> Self::Updates {
-            (vec![], vec![])
+            LightCurve {
+                prv_candidates: vec![],
+                fp_hists: vec![],
+                stacked: false,
+            }
         }
 
         fn updates_at_jds(&mut self, jds: &[f64]) -> Self::Updates {
             assert_eq!(jds.len(), 2);
-            (
-                vec![self.prv_gen.at_jd(jds[0])],
-                vec![self.fp_gen.at_jd(jds[1])],
-            )
+            LightCurve {
+                prv_candidates: vec![self.prv_gen.at_jd(jds[0])],
+                fp_hists: vec![self.fp_gen.at_jd(jds[1])],
+                stacked: false,
+            }
         }
 
         async fn inject_corrupted_existing(&self, worker: &Self::Worker, object_id: &str) {
@@ -973,16 +1034,7 @@ mod tests {
             survey_matches: &Self::SurveyMatches,
             existing_aux: &Self::ExistingAux,
         ) {
-            let (prv_candidates, fp_hists) = updates;
-            apply_update(
-                worker,
-                object_id,
-                prv_candidates,
-                fp_hists,
-                survey_matches,
-                existing_aux,
-            )
-            .await;
+            apply_update(worker, object_id, updates, survey_matches, existing_aux).await;
         }
     }
 
@@ -1067,9 +1119,29 @@ mod tests {
             assert_eq!(buffer_to_image(cutout).unwrap().len(), 63 * 63);
         }
 
-        // the schema of stacked images
-        packet[1..5].copy_from_slice(&1_000_010u32.to_be_bytes());
+        // a schema that is not known
+        packet[1..5].copy_from_slice(&11u32.to_be_bytes());
         assert!(decode_decam_alert(&mut schema_cache, &packet).is_err());
+    }
+
+    #[test]
+    fn test_decam_alert_of_a_stack() {
+        let packet = std::fs::read("tests/data/alerts/decam/stack.avro").unwrap();
+        let alert = decode_decam_alert(&mut SchemaCache::default(), &packet).unwrap();
+        assert_eq!(alert.object_id, "DECAM-8000001000000745");
+
+        let stack = alert.candidate.stack.as_ref().unwrap();
+        assert_eq!(stack.n_images, 3);
+        assert!(stack.is_long());
+        let week = Some(604_800);
+        assert_eq!(alert.candidate.cadence, week);
+        assert!(!alert.fp_hists.is_empty());
+        assert!(alert.fp_hists.iter().all(|p| p.cadence == week));
+        assert!(alert.prv_candidates.iter().all(|p| p.cadence == week));
+
+        assert!(alert.cutout_science.is_empty() && alert.cutout_template.is_empty());
+        let difference = buffer_to_image(&alert.cutout_difference).unwrap();
+        assert_eq!(difference.len(), 63 * 63);
     }
 
     #[tokio::test]

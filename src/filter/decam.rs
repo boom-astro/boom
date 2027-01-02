@@ -2,7 +2,7 @@ use mongodb::bson::{doc, Document};
 use std::collections::HashMap;
 use tracing::{debug, info, instrument, warn};
 
-use crate::alert::DecamCandidate;
+use crate::alert::{own_light_curve, DecamCandidate};
 use crate::conf::AppConfig;
 use crate::enrichment::fetch_alerts;
 use crate::filter::{
@@ -199,6 +199,12 @@ pub struct DecamAlertForFilter {
     pub host_galaxy: Option<HostGalaxyAssociation>,
 }
 
+/// The points of the alert's own kind up to its time.
+fn up_to_alert(single: &str, stacked: &str) -> Document {
+    let points = |field| fetch_timeseries_op(field, "candidate.jd", 1000, None);
+    own_light_curve(points(single), points(stacked))
+}
+
 /// Pipeline used to fetch full DECam alert data (candidate + lightcurve) to
 /// build the alert packets emitted after filtering.
 pub fn create_decam_filter_alert_pipeline() -> Vec<Document> {
@@ -227,18 +233,8 @@ pub fn create_decam_filter_alert_pipeline() -> Vec<Document> {
                 "objectId": 1,
                 "candidate": 1,
                 "host_galaxy": { "$arrayElemAt": ["$aux.host_galaxy", 0] },
-                "prv_candidates": fetch_timeseries_op(
-                    "aux.prv_candidates",
-                    "candidate.jd",
-                    1000,
-                    None
-                ),
-                "fp_hists": fetch_timeseries_op(
-                    "aux.fp_hists",
-                    "candidate.jd",
-                    1000,
-                    None
-                ),
+                "prv_candidates": up_to_alert("aux.prv_candidates", "aux.stack_candidates"),
+                "fp_hists": up_to_alert("aux.fp_hists", "aux.stack_fp_hists"),
             }
         },
     ];
@@ -402,18 +398,22 @@ pub async fn build_decam_filter_pipeline(
     let mut aux_add_fields = doc! {
         "aux": mongodb::bson::Bson::Null,
     };
+    // The light curves of stacks, which those fields read too.
+    let mut aux_fields = Document::new();
 
     if use_prv_candidates_index.is_some() {
         aux_add_fields.insert(
             "prv_candidates".to_string(),
-            fetch_timeseries_op("aux.prv_candidates", "candidate.jd", 1000, None),
+            up_to_alert("aux.prv_candidates", "aux.stack_candidates"),
         );
+        aux_fields.insert("stack_candidates", 1);
     }
     if use_fp_hists_index.is_some() {
         aux_add_fields.insert(
             "fp_hists".to_string(),
-            fetch_timeseries_op("aux.fp_hists", "candidate.jd", 1000, None),
+            up_to_alert("aux.fp_hists", "aux.stack_fp_hists"),
         );
+        aux_fields.insert("stack_fp_hists", 1);
     }
     if use_cross_matches_index.is_some() {
         aux_add_fields.insert(
@@ -484,7 +484,8 @@ pub async fn build_decam_filter_pipeline(
         let x = mongodb::bson::to_document(&filter_pipeline[i])?;
 
         if insert_aux_pipeline && i == insert_aux_index {
-            pipeline.push(aux_lookup("DECAM_alerts_aux", &aux_add_fields));
+            aux_fields.extend(aux_add_fields.clone());
+            pipeline.push(aux_lookup("DECAM_alerts_aux", &aux_fields));
             pipeline.push(doc! {
                 "$addFields": &aux_add_fields
             });

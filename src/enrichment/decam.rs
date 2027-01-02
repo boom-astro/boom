@@ -1,4 +1,4 @@
-use crate::alert::DecamCandidate;
+use crate::alert::{own_light_curve, DecamCandidate};
 use crate::conf::AppConfig;
 use crate::enrichment::known::KnownObjects;
 use crate::enrichment::lsst::{lsst_detections, lsst_nondetections, LsstMatch};
@@ -22,6 +22,12 @@ use std::collections::HashMap;
 use tracing::{instrument, warn};
 
 const SSO_MATCH_RADIUS_ARCSEC: f64 = 8.0;
+
+/// The points of the alert's own kind up to its time, over a year.
+fn up_to_alert(single: &str, stacked: &str, conditions: Option<Vec<Document>>) -> Document {
+    let points = |field| fetch_timeseries_op(field, "candidate.jd", 365, conditions.clone());
+    own_light_curve(points(single), points(stacked))
+}
 
 pub fn create_decam_alert_pipeline() -> Vec<Document> {
     vec![
@@ -99,27 +105,15 @@ pub fn create_decam_alert_pipeline() -> Vec<Document> {
                         }
                     }
                 },
-                "prv_candidates": fetch_timeseries_op(
-                    "aux.prv_candidates",
-                    "candidate.jd",
-                    365,
-                    None
-                ),
-                "fp_hists": fetch_timeseries_op(
+                "prv_candidates": up_to_alert("aux.prv_candidates", "aux.stack_candidates", None),
+                "fp_hists": up_to_alert(
                     "aux.fp_hists",
-                    "candidate.jd",
-                    365,
-                    Some(vec![doc! {
-                        "$gte": [
-                            "$$x.snr",
-                            SNT
-                        ]
-                    }]),
+                    "aux.stack_fp_hists",
+                    Some(vec![doc! { "$gte": [ "$$x.snr", SNT ] }]),
                 ),
-                "fp_nondetections": fetch_timeseries_op(
+                "fp_nondetections": up_to_alert(
                     "aux.fp_hists",
-                    "candidate.jd",
-                    365,
+                    "aux.stack_fp_hists",
                     Some(below_threshold()),
                 ),
                 "host_galaxy": {"$arrayElemAt": ["$aux.host_galaxy", 0]},
@@ -345,7 +339,8 @@ pub struct DecamSsoAssociation {
 pub struct DecamAlertProperties {
     #[serde(default)]
     pub rock: bool,
-    /// Detections at this position span more than 0.01 day (about 15 minutes).
+    /// Detections at this position, or the images of the stack, span more than 0.01 day (about
+    /// 15 minutes).
     pub stationary: bool,
     /// Absent means never evaluated for a host, not evaluated and hostless.
     #[serde(default)]
@@ -366,6 +361,11 @@ pub struct DecamAlertProperties {
     pub sso: Option<DecamSsoAssociation>,
 }
 
+/// What moves does not add up in such a stack.
+fn in_long_stack(alert: &DecamAlertForEnrichment) -> bool {
+    alert.candidate.stack.as_ref().is_some_and(|s| s.is_long())
+}
+
 fn known_associations(
     known: &KnownObjects,
     alerts: &[DecamAlertForEnrichment],
@@ -377,6 +377,7 @@ fn known_associations(
     };
     let detections: Vec<Detection> = alerts
         .iter()
+        .filter(|alert| !in_long_stack(alert))
         .map(|alert| Detection {
             id: alert.candid,
             jd: alert.candidate.jd,
@@ -589,8 +590,9 @@ impl DecamEnrichmentWorker {
             .iter()
             .filter_map(|p| Some((p.time, p.ra?, p.dec?)))
             .collect();
-        let stationary = is_stationary(times())
-            && !moves_within_night(times(), &positions, DECAM.astrometric_sigma_arcsec);
+        let stationary = in_long_stack(alert)
+            || is_stationary(times())
+                && !moves_within_night(times(), &positions, DECAM.astrometric_sigma_arcsec);
 
         let jd = alert.candidate.jd;
         let decam_points = lightcurve.len();
