@@ -98,7 +98,7 @@ pub(crate) fn record_filter_result(
 }
 
 // Surveys that require permissions to be defined in filters
-pub const SURVEYS_REQUIRING_PERMISSIONS: [Survey; 1] = [Survey::Ztf];
+pub const SURVEYS_REQUIRING_PERMISSIONS: [Survey; 2] = [Survey::Ztf, Survey::ZtfSkydiff];
 
 // Valid ZTF programids: 1 = public, 2 = partnership, 3 = Caltech.
 pub const VALID_ZTF_PROGRAMIDS: [i32; 3] = [1, 2, 3];
@@ -625,7 +625,9 @@ fn candidate_fields(survey: &Survey) -> std::collections::HashSet<String> {
         Survey::Decam => crate::alert::DecamCandidate::get_schema(),
         Survey::Askap => crate::alert::AskapCandidate::get_schema(),
         Survey::Argus => return crate::alert::argus_candidate_fields(),
-        Survey::Roman | Survey::Jwst => crate::alert::RomanCandidate::get_schema(),
+        Survey::Roman | Survey::Jwst | Survey::ZtfSkydiff => {
+            crate::alert::RomanCandidate::get_schema()
+        }
         Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
             crate::alert::SpectrumCandidate::get_schema()
         }
@@ -1081,7 +1083,7 @@ pub async fn build_filter_pipeline(
         Survey::Winter => build_winter_filter_pipeline(pipeline, permissions).await?,
         Survey::Askap => build_askap_filter_pipeline(pipeline, permissions).await?,
         Survey::Argus => build_argus_filter_pipeline(pipeline, permissions).await?,
-        Survey::Roman | Survey::Jwst => {
+        Survey::Roman | Survey::Jwst | Survey::ZtfSkydiff => {
             build_roman_filter_pipeline(survey, pipeline, permissions).await?
         }
         Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {

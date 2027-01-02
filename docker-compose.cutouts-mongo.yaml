@@ -78,6 +78,8 @@ services:
     <<: *mongo_cutouts_env
   consumer-jwst:
     <<: *mongo_cutouts_env
+  consumer-ztf-skydiff:
+    <<: *mongo_cutouts_env
   scheduler-ztf:
     <<: *mongo_cutouts_env
   scheduler-lsst:
@@ -91,6 +93,8 @@ services:
   scheduler-roman:
     <<: *mongo_cutouts_env
   scheduler-jwst:
+    <<: *mongo_cutouts_env
+  scheduler-ztf-skydiff:
     <<: *mongo_cutouts_env
   task-worker:
     <<: *mongo_cutouts_env

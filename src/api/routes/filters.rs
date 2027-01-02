@@ -1279,7 +1279,7 @@ async fn build_test_filter_pipeline(
     }
 
     if SURVEYS_REQUIRING_PERMISSIONS.contains(&survey) {
-        // ZTF survey uses programid for permissions
+        // ZTF's permissions are programids
         match_stage.insert(
             "candidate.programid",
             doc! { "$in": permissions.get(&survey).unwrap() },
@@ -2073,7 +2073,7 @@ fn filter_schema(survey: &Survey) -> apache_avro::Schema {
         Survey::Decam => DecamAlertToFilter::get_schema(),
         Survey::Askap => AskapAlertToFilter::get_schema(),
         Survey::Argus => ARGUS_FILTER_SCHEMA.clone(),
-        Survey::Roman => RomanAlertToFilter::get_schema(),
+        Survey::Roman | Survey::ZtfSkydiff => RomanAlertToFilter::get_schema(),
         Survey::Jwst => JwstAlertToFilter::get_schema(),
         Survey::Fritz | Survey::Desi | Survey::Sdss | Survey::Lamost | Survey::Fourmost => {
             SpectraAlertToFilter::get_schema()

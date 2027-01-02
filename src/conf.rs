@@ -290,7 +290,10 @@ async fn build_cutout_storage(
                     ))?;
             let cache = CutoutCache::new(redis_conn, s3_conf.cache.ttl_seconds, key_prefix.clone());
 
-            let compress_stamps = matches!(survey, Survey::Lsst | Survey::Roman | Survey::Jwst);
+            let compress_stamps = matches!(
+                survey,
+                Survey::Lsst | Survey::Roman | Survey::Jwst | Survey::ZtfSkydiff
+            );
             CutoutStorage::from_s3(
                 rustfs_client,
                 bucket_name,
@@ -2037,13 +2040,19 @@ pub fn load_config(config_path: Option<&str>) -> Result<AppConfig, BoomConfigErr
 
     let config = load_raw_config(config_file)?;
 
-    let app_config: AppConfig = config.try_deserialize()?;
+    let mut app_config: AppConfig = config.try_deserialize()?;
 
     if let Err(e) = app_config.validate_secrets() {
         return Err(BoomConfigError::InvalidSecretError(e));
     }
     if let Some(fallback) = &app_config.host_galaxy.ps1_fallback {
         fallback.validate().map_err(config::ConfigError::Message)?;
+    }
+
+    // The images are ZTF's, so its catalogs fit.
+    if let Some(ztf) = app_config.crossmatch.get(&Survey::Ztf).cloned() {
+        let catalogs = app_config.crossmatch.entry(Survey::ZtfSkydiff);
+        catalogs.or_insert(ztf);
     }
 
     // A misspelled crossmatch catalog does not fail at query time -- it matches

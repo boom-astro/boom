@@ -213,7 +213,7 @@ async fn run(
             .await
         }
         Survey::Argus => consume_argus_lanes(&args, start, &date_label).await,
-        Survey::Roman | Survey::Jwst => {
+        Survey::Roman | Survey::Jwst | Survey::ZtfSkydiff => {
             consume_with(
                 RomanAlertConsumer::new(args.survey.clone(), None),
                 &args,

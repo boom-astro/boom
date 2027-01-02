@@ -855,20 +855,24 @@ fn aliases_over_stored(aliases: &Document) -> Document {
     merge_with_stored_aliases(merged, literal)
 }
 
-/// Nearest first, then objects linked through them, then previously known aliases.
+/// Nearest first, then objects linked through them, then previously known aliases. None in the
+/// survey itself.
 #[instrument(skip_all, fields(survey = %survey))]
-pub async fn find_survey_matches(
+pub async fn find_survey_matches<const N: usize>(
     survey: &Survey,
     ra: f64,
     dec: f64,
     known: Option<&Bson>,
-    targets: [(Survey, &Collection<Document>); 6],
-) -> [Vec<String>; 6] {
-    let found = join_all(targets.iter().map(|(target, collection)| {
-        objects_within(ra, dec, target, xmatch_radius(survey, target), collection)
+    targets: [(Survey, &Collection<Document>); N],
+) -> [Vec<String>; N] {
+    let found = join_all(targets.iter().map(|(target, collection)| async move {
+        if target == survey {
+            return Vec::new();
+        }
+        objects_within(ra, dec, target, xmatch_radius(survey, target), collection).await
     }))
     .await;
-    let mut matches: [Vec<String>; 6] = Default::default();
+    let mut matches = [const { Vec::new() }; N];
     for (ids, docs) in matches.iter_mut().zip(&found) {
         ids.extend(
             docs.iter()
@@ -885,7 +889,9 @@ pub async fn find_survey_matches(
     };
     for aliases in linked.chain(known) {
         for (ids, (target, _)) in matches.iter_mut().zip(&targets) {
-            add_aliases(ids, aliases, target);
+            if target != survey {
+                add_aliases(ids, aliases, target);
+            }
         }
     }
     for ids in matches.iter_mut() {
@@ -1429,11 +1435,11 @@ pub trait AlertWorker {
     }
 
     #[instrument(skip_all, err)]
-    async fn link_counterparts(
+    async fn link_counterparts<const N: usize>(
         &self,
         object_id: &str,
         survey: &Survey,
-        counterparts: [(&[String], &Collection<Document>, Survey); 6],
+        counterparts: [(&[String], &Collection<Document>, Survey); N],
     ) -> Result<(), AlertError> {
         let own = [object_id.to_string()];
         let mut group: Vec<(&Survey, &[String])> = vec![(survey, &own[..])];

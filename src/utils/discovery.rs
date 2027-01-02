@@ -232,6 +232,7 @@ pub async fn load_unknown(
         Survey::Askap
         | Survey::Argus
         | Survey::Jwst
+        | Survey::ZtfSkydiff
         | Survey::Fritz
         | Survey::Desi
         | Survey::Sdss
@@ -411,6 +412,7 @@ fn projection(survey: &Survey) -> Document {
         Survey::Askap
         | Survey::Argus
         | Survey::Jwst
+        | Survey::ZtfSkydiff
         | Survey::Fritz
         | Survey::Desi
         | Survey::Sdss
@@ -451,6 +453,7 @@ fn detection_from(survey: &Survey, doc: &Document) -> Option<Detection> {
         Survey::Askap
         | Survey::Argus
         | Survey::Jwst
+        | Survey::ZtfSkydiff
         | Survey::Fritz
         | Survey::Desi
         | Survey::Sdss

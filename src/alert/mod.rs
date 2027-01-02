@@ -38,7 +38,7 @@ pub use roman::{
     own_light_curve, Jwst, JwstAlertWorker, RapidAlertWorker, RapidSurvey, Roman, RomanAlert,
     RomanAlertWorker, RomanAliases, RomanCandidate, RomanDiaForcedSource, RomanDiaObject,
     RomanDiaSource, RomanForcedPhot, RomanObject, RomanRawAvroAlert, RomanSsMatch, RomanStack,
-    ROMAN_DEC_RANGE,
+    ZtfSkydiff, ZtfSkydiffAlertWorker, ROMAN_DEC_RANGE,
 };
 pub use simulation::{
     simulated_object, simulated_surroundings, SimulatedAlert, SimulatedEpoch, SimulatedObject,

@@ -43,6 +43,7 @@ pub use lsst::{
 use lsst::{build_lsst_aux_data, insert_lsst_aux_pipeline_if_needed, lsst_survey_match};
 pub use roman::{
     build_roman_filter_pipeline, JwstFilterWorker, RapidFilterWorker, RomanFilterWorker,
+    ZtfSkydiffFilterWorker,
 };
 use roman::{roman_survey_match, RomanMatch};
 use shared_aux::{aux_lookup, run_filters};

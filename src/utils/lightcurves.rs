@@ -42,11 +42,11 @@ pub fn diffmaglim2fluxerr(diffmaglim: f32, zp: f32) -> f32 {
 #[apache_avro_macros::serdavro]
 #[derive(Debug, PartialEq, Clone, Deserialize, Serialize, Eq, Hash, PartialOrd, Ord, ToSchema)]
 pub enum Band {
-    #[serde(rename = "g")]
+    #[serde(rename = "g", alias = "ZTF_g")]
     G,
-    #[serde(rename = "r")]
+    #[serde(rename = "r", alias = "ZTF_r")]
     R,
-    #[serde(rename = "i")]
+    #[serde(rename = "i", alias = "ZTF_i")]
     I,
     #[serde(rename = "z")]
     Z,
