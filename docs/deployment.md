@@ -270,7 +270,7 @@ volume paths, and the specific env keys injected into containers) belong here.
 | `BOOM_KAFKA__CONSUMER__DECAM__SSL_CA_FILE` | No | Host path of the CA certificate that signs the DECam broker's certificate. It is mounted read-only into the DECam consumer. The certificate stays on the host, never in the repo. |
 | `BOOM_DECAM_SKYDIFF_SERVER` | No | Kafka bootstrap server of the alerts that skydiff makes from DECam images, next to or without those of DESIRT. Setting it adds the `decam-skydiff` compose profile, which starts their consumer and the DECam scheduler. |
 | `BOOM_DECAM_SKYDIFF_GROUP_ID` | No | Group ID of that consumer; defaults to `boom-decam-skydiff`. |
-| `BOOM_DECAM_SKYDIFF_TOPIC` | No | Topic to read; defaults to `decam_alerts`. |
+| `BOOM_DECAM_SKYDIFF_TOPIC` | No | Topics to read, separated by commas; defaults to `decam_alerts`. Topics of stacked images, such as `decam_alerts_7d`, can be added. |
 | `BOOM_KAFKA__CONSUMER__ROMAN__SERVER` | No | Roman (RAPID) Kafka bootstrap server. Setting it adds the `roman` compose profile, which starts the Roman consumer. |
 | `BOOM_KAFKA__CONSUMER__ROMAN__GROUP_ID` | No | Roman consumer group ID. The broker only accepts group IDs that start with the account name and a dash, and each deployment needs its own. |
 | `BOOM_KAFKA__CONSUMER__ROMAN__USERNAME` | No | Roman SASL username. |
