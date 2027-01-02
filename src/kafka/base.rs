@@ -711,6 +711,14 @@ fn position_partitions(
     if to_resolve.count() == 0 {
         return Ok(());
     }
+    // Read the ends before looking up the timestamp, so that a message arriving in
+    // between is found by the lookup and not skipped.
+    let mut ends = std::collections::HashMap::new();
+    for elem in to_resolve.elements() {
+        let (_, end) =
+            consumer.fetch_watermarks(elem.topic(), elem.partition(), KAFKA_TIMEOUT_SECS)?;
+        ends.insert((elem.topic().to_string(), elem.partition()), end);
+    }
     let resolved = consumer.offsets_for_times(to_resolve, KAFKA_TIMEOUT_SECS)?;
     // Commit the resolved position: with the eager assignor a new daily topic
     // revokes and reassigns everything, and an uncommitted skipped topic would
@@ -719,13 +727,9 @@ fn position_partitions(
     for elem in resolved.elements() {
         let offset = match elem.offset() {
             rdkafka::Offset::Offset(offset) => offset,
-            // No message at/after the timestamp (an old or empty topic): resolve
-            // the end offset numerically so it can be committed and skipped.
-            _ => {
-                consumer
-                    .fetch_watermarks(elem.topic(), elem.partition(), KAFKA_TIMEOUT_SECS)?
-                    .1
-            }
+            // No message at/after the timestamp (an old or empty topic): use the
+            // numeric end offset so it can be committed and skipped.
+            _ => ends[&(elem.topic().to_string(), elem.partition())],
         };
         consumer.seek(
             elem.topic(),
@@ -1493,6 +1497,65 @@ mod rollover_tests {
             d(2026, 8, 14),
             "rolls to today, not merely one day forward"
         );
+    }
+}
+
+#[cfg(test)]
+mod positioning_tests {
+    use super::*;
+    use rdkafka::producer::{BaseProducer, BaseRecord};
+    use std::time::Duration;
+
+    // Messages that reach an empty topic while it is being positioned are read.
+    #[tokio::test]
+    async fn test_messages_arriving_while_positioning_are_read() {
+        const PARTITIONS: i32 = 64;
+        let server = "localhost:9092";
+        let topic = format!("positioning-{}", uuid::Uuid::new_v4());
+        initialize_topic(server, &topic, PARTITIONS as usize)
+            .await
+            .unwrap();
+
+        let consumer: BaseConsumer = ClientConfig::new()
+            .set("bootstrap.servers", server)
+            .set("group.id", &topic)
+            .set("auto.offset.reset", "earliest")
+            .create()
+            .unwrap();
+        let mut partitions = TopicPartitionList::new();
+        partitions.add_partition_range(&topic, 0, PARTITIONS - 1);
+        consumer.assign(&partitions).unwrap();
+        // A seek needs a partition that is being fetched, and a new topic may
+        // first answer that it is unknown.
+        while consumer.poll(Duration::from_secs(2)).is_some() {}
+
+        let producer: BaseProducer = ClientConfig::new()
+            .set("bootstrap.servers", server)
+            .create()
+            .unwrap();
+        let sent_to = topic.clone();
+        let midnight = current_day_midnight() * 1000;
+        let sender = std::thread::spawn(move || {
+            for partition in (0..PARTITIONS).rev() {
+                let record = BaseRecord::<(), str>::to(&sent_to)
+                    .partition(partition)
+                    .payload("alert");
+                producer.send(record).unwrap();
+                producer.flush(Duration::from_secs(10)).unwrap();
+            }
+        });
+        position_partitions(&consumer, &partitions, midnight).unwrap();
+        sender.join().unwrap();
+
+        let mut read = 0;
+        while read < PARTITIONS {
+            match consumer.poll(Duration::from_secs(5)) {
+                Some(message) => message.map(|_| read += 1).unwrap(),
+                None => break,
+            }
+        }
+        delete_topic(server, &topic).await.unwrap();
+        assert_eq!(read, PARTITIONS);
     }
 }
 
