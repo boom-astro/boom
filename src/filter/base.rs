@@ -168,6 +168,9 @@ pub struct Photometry {
     pub survey: Survey,
     pub ra: Option<f64>,
     pub dec: Option<f64>,
+    /// Length in seconds of the stack the point comes from; single images have none.
+    #[serde(default)]
+    pub cadence: Option<i32>,
 }
 
 impl Photometry {

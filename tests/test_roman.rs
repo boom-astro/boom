@@ -302,6 +302,9 @@ async fn test_stacked_roman_alert_through_every_worker() {
             bands(1),
             HashSet::from(["romanF106", "romanF129", "romanF184"])
         );
+        for (alert, cadence) in alerts.iter().zip([None, Some(604_800)]) {
+            assert!(alert.photometry.iter().all(|p| p.cadence == cadence));
+        }
         assert!(alerts[1].cutout_science.is_empty());
         assert!(!alerts[1].cutout_difference.is_empty());
         alert_to_avro_bytes(&alerts[1], &load_alert_schema().unwrap()).unwrap();

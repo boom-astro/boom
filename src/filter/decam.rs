@@ -70,6 +70,7 @@ fn decam_photometry(
                 survey: Survey::Decam,
                 ra: doc.ra,
                 dec: doc.dec,
+                cadence: None,
             });
         }
     }

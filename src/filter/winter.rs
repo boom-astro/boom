@@ -51,6 +51,7 @@ fn winter_photometry(prv_candidates: &[WinterPhotometry]) -> Vec<Photometry> {
             survey: Survey::Winter,
             ra: doc.ra,
             dec: doc.dec,
+            cadence: None,
         });
     }
     photometry.sort_by(|a, b| a.jd.partial_cmp(&b.jd).unwrap());

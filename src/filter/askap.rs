@@ -70,6 +70,7 @@ fn askap_photometry(
                 survey: Survey::Askap,
                 ra: doc.ra,
                 dec: doc.dec,
+                cadence: None,
             });
         }
     }
