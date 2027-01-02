@@ -578,7 +578,7 @@ pub struct RomanForcedPhot {
     pub snr_psf: Option<f32>,
     /// Length of the stack, if the flux is not from a single image [s].
     pub cadence: Option<i32>,
-    /// That of the alert it came with, as no flux of skydiff's tells its own.
+    /// The lowest of the alerts it came with, as no flux of skydiff's tells its own.
     pub programid: Option<i32>,
 }
 
@@ -1045,6 +1045,31 @@ impl<S: RapidSurvey> RapidAlertWorker<S> {
         .await
     }
 
+    /// A flux in a public alert is public, also if an alert for fewer people had it first.
+    #[instrument(skip(self, light_curve), err)]
+    async fn lower_programids(
+        &self,
+        object_id: &str,
+        light_curve: &LightCurve,
+        programid: Option<i32>,
+    ) -> Result<(), AlertError> {
+        let Some(programid) = programid.filter(|id| *id < 3) else {
+            return Ok(());
+        };
+        let [_, forced] = light_curve.fields();
+        let jds: Vec<f64> = light_curve.fp_hists.iter().map(|p| p.jd).collect();
+        self.alert_aux_collection
+            .update_one(
+                doc! { "_id": object_id },
+                doc! { "$set": { format!("{forced}.$[point].programid"): programid } },
+            )
+            .array_filters([
+                doc! { "point.jd": { "$in": jds }, "point.programid": { "$gt": programid } },
+            ])
+            .await?;
+        Ok(())
+    }
+
     #[instrument(skip(self, light_curve, survey_matches, existing_alert_aux))]
     async fn update_aux_inner(
         &mut self,
@@ -1360,6 +1385,10 @@ impl<S: RapidSurvey> AlertWorker for RapidAlertWorker<S> {
                 result.inspect_err(as_error!())?;
             }
         }
+
+        self.lower_programids(&object_id, &light_curve, alert.candidate.programid)
+            .await
+            .inspect_err(as_error!())?;
 
         let uncompress = |cutout: Vec<u8>| match cutout.is_empty() {
             true => Ok(cutout),

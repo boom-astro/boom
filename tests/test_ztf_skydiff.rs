@@ -19,10 +19,15 @@ use mongodb::bson::{doc, Document};
 
 const LIGHT_CURVE_FILTER: &str = r#"[
     {"$match": {"candidate.reliability": {"$gt": 0.5}, "prv_candidates.0": {"$exists": true}}},
-    {"$project": {"objectId": 1, "annotations.detections": {"$size": "$prv_candidates"}}}
+    {"$project": {
+        "objectId": 1,
+        "annotations.detections": {"$size": "$prv_candidates"},
+        "annotations.fluxes": {"$size": "$fp_hists"}
+    }}
 ]"#;
 
-/// The alert of an image of this program, a day earlier and without a history.
+/// The alert of an image of this program, a day earlier, as is the first of its forced fluxes.
+/// The others are the same.
 fn earlier(packet: &[u8], program: &str) -> Vec<u8> {
     let reader = Reader::new(packet).unwrap();
     let schema = reader.writer_schema().clone();
@@ -31,8 +36,19 @@ fn earlier(packet: &[u8], program: &str) -> Vec<u8> {
     };
     for (name, value) in &mut alert {
         match (name.as_str(), value) {
-            ("prvDiaSources" | "prvDiaForcedSources", Value::Union(_, history)) => {
-                **history = Value::Array(Vec::new());
+            ("prvDiaSources", Value::Union(_, history)) => **history = Value::Array(Vec::new()),
+            ("prvDiaForcedSources", Value::Union(_, history)) => {
+                let Value::Array(fluxes) = &mut **history else {
+                    panic!("the alert must have forced fluxes")
+                };
+                let Value::Record(first) = &mut fluxes[0] else {
+                    panic!("a flux must be a record")
+                };
+                for (name, value) in first {
+                    if let ("midpointMjd", Value::Double(mjd)) = (name.as_str(), value) {
+                        *mjd -= 1.0;
+                    }
+                }
             }
             ("diaSource", Value::Record(source)) => {
                 for (name, value) in source {
@@ -94,7 +110,7 @@ async fn test_ztf_skydiff_alerts_through_every_worker() {
         .await;
     ztf_worker.process_alert(&ztf_bytes).await.unwrap();
 
-    for bytes in [&single_bytes, &stacked_bytes, &private_bytes] {
+    for bytes in [&private_bytes, &single_bytes, &stacked_bytes] {
         alert_worker.process_alert(bytes).await.unwrap();
     }
 
@@ -116,7 +132,10 @@ async fn test_ztf_skydiff_alerts_through_every_worker() {
         points("prv_candidates"),
         [public, public, (Some(2), None), public]
     );
-    assert_eq!(points("fp_hists"), [public; 7]);
+    let mut fluxes = points("fp_hists");
+    fluxes.sort();
+    assert_eq!(fluxes[..7], [public; 7]);
+    assert_eq!(fluxes[7..], [(Some(2), None)]);
     assert_eq!(points("stack_candidates"), [(Some(1), Some(604_800))]);
     assert_eq!(points("stack_fp_hists"), [(Some(1), Some(604_800))]);
     let aliases = aux.get_document("aliases").unwrap();
@@ -168,17 +187,19 @@ async fn test_ztf_skydiff_alerts_through_every_worker() {
     alerts.sort_by_key(|alert| alert.candid != single);
     let passed: Vec<i64> = alerts.iter().map(|alert| alert.candid).collect();
     assert_eq!(passed, [single, stacked]);
-    for (alert, annotations) in alerts
-        .iter()
-        .zip([r#"{"detections":3}"#, r#"{"detections":1}"#])
-    {
+    for (alert, annotations) in alerts.iter().zip([
+        r#"{"detections":3,"fluxes":7}"#,
+        r#"{"detections":1,"fluxes":1}"#,
+    ]) {
         assert_eq!(alert.filters[0].annotations, annotations);
         assert!(alert.photometry.iter().all(|p| p.band == "ztfr"));
         assert!(!alert.cutout_difference.is_empty());
         alert_to_avro_bytes(alert, &load_alert_schema().unwrap()).unwrap();
     }
     assert_eq!(programids(&alerts[0], Origin::Alert), [1, 1, 2, 1]);
-    assert_eq!(programids(&alerts[0], Origin::ForcedPhot), [1; 7]);
+    let mut fluxes = programids(&alerts[0], Origin::ForcedPhot);
+    fluxes.sort();
+    assert_eq!(fluxes, [1, 1, 1, 1, 1, 1, 1, 2]);
     assert_eq!(programids(&alerts[1], Origin::Alert), [1]);
 
     for candid in candids {
