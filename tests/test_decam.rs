@@ -297,6 +297,9 @@ async fn test_stacked_skydiff_alert_through_every_worker() {
         assert_eq!([points(0), points(1)], [10, 3]);
         assert_eq!(alerts[0].filters[0].annotations, r#"{"points":7}"#);
         assert_eq!(alerts[1].filters[0].annotations, r#"{"points":2}"#);
+        for (alert, cadence) in alerts.iter().zip([None, Some(604_800)]) {
+            assert!(alert.photometry.iter().all(|p| p.cadence == cadence));
+        }
         assert!(alerts[1].cutout_science.is_empty());
         assert!(!alerts[1].cutout_difference.is_empty());
         alert_to_avro_bytes(&alerts[1], &load_alert_schema().unwrap()).unwrap();

@@ -34,6 +34,8 @@ pub struct DecamPhotometry {
     pub ra: Option<f64>,
     #[serde(default)]
     pub dec: Option<f64>,
+    #[serde(default)]
+    pub cadence: Option<i32>,
 }
 
 impl DecamPhotometry {
@@ -70,7 +72,7 @@ fn decam_photometry(
                 survey: Survey::Decam,
                 ra: doc.ra,
                 dec: doc.dec,
-                cadence: None,
+                cadence: doc.cadence,
             });
         }
     }
