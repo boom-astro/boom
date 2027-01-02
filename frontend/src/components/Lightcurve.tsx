@@ -21,7 +21,7 @@ function toColor(band?: string) {
     return BAND_COLORS[k] ?? BAND_COLORS.default;
 }
 
-type Detection = { jd?: number; magpsf?: number | undefined; sigmapsf?: number | undefined; diffmaglim?: number; band?: string; source?: 'candidate' | 'fphist' | 'survey_match' | 'main', snr_psf?: number | undefined, snr?: number | undefined, objectId?: string | null };
+type Detection = { jd?: number; magpsf?: number | undefined; sigmapsf?: number | undefined; diffmaglim?: number; band?: string; source?: 'candidate' | 'fphist' | 'survey_match' | 'main' | 'stack', snr_psf?: number | undefined, snr?: number | undefined, objectId?: string | null, cadence?: number };
 
 type TnsPoint = {
     jd?: number;
@@ -41,6 +41,8 @@ type LightcurveData = {
     tns_photometry?: { name?: string; photometry?: TnsPoint[] } | null;
     prv_candidates?: Detection[];
     fp_hists?: Detection[];
+    stack_candidates?: Detection[];
+    stack_fp_hists?: Detection[];
     prv_nondetections?: Detection[];
     survey_matches?: Record<string, {
         objectId?: string | null;
@@ -52,6 +54,15 @@ type LightcurveData = {
 
 function jd2mjd(jd: number) {
     return jd - 2400000.5;
+}
+
+function stackOrigin(d: Detection) {
+    return d.source === 'stack' && d.cadence ? `${d.cadence / 86400}-day stack` : undefined;
+}
+
+/** Hollow for a stack, filled for a single image. */
+function markerStyle(source: Detection['source'], color: string) {
+    return source === 'stack' ? { fill: 'none', stroke: color, strokeWidth: 1.5 } : { fill: color };
 }
 
 function tnsBand(filter?: string | null) {
@@ -70,9 +81,13 @@ function LightcurveInternal({ data, fitCurves, setExpandedDialogOpen, setHelpDia
     const candidates: Detection[] = data?.prv_candidates ?? [];
     const fpHists: Detection[] = data?.fp_hists ?? [];
     const nondets: Detection[] = data?.prv_nondetections ?? [];
+    const stackCandidates = data?.stack_candidates;
+    const stackFpHists = data?.stack_fp_hists;
+    const hasStacks = Boolean(stackCandidates?.length || stackFpHists?.length);
     const survey_matches = data?.survey_matches;
     const [includeSurveyMatches, setIncludeSurveyMatches] = useState(true);
     const [includeForcedPhot, setIncludeForcedPhot] = useState(true);
+    const [includeStacks, setIncludeStacks] = useState(true);
     const [includeUpperLimits, setIncludeUpperLimits] = useState(true);
     const [includeFit, setIncludeFit] = useState(true);
     const [includeTns, setIncludeTns] = useState(true);
@@ -100,6 +115,12 @@ function LightcurveInternal({ data, fitCurves, setExpandedDialogOpen, setHelpDia
         if (!includeForcedPhot) return [];
         return fpHists.filter(d => d.diffmaglim !== undefined && d.magpsf === undefined);
     }, [fpHists, includeForcedPhot]);
+
+    const stackPoints = useMemo(() => {
+        if (!includeStacks) return [];
+        return [...(stackCandidates ?? []), ...((includeForcedPhot && stackFpHists) || [])]
+            .map(d => ({ ...d, source: 'stack' as const, objectId: data.objectId }));
+    }, [stackCandidates, stackFpHists, includeStacks, includeForcedPhot, data?.objectId]);
 
     // extract survey_match match detections (candidates only)
     const surveyMatchDetections = useMemo(() => {
@@ -185,7 +206,7 @@ function LightcurveInternal({ data, fitCurves, setExpandedDialogOpen, setHelpDia
             ...d,
             source: 'survey_match' as const,
         }));
-        arr = [...candidates_arr, ...fphists_arr, ...survey_candidates_arr, ...survey_fphists_arr] as Detection[];
+        arr = [...candidates_arr, ...fphists_arr, ...stackPoints, ...survey_candidates_arr, ...survey_fphists_arr] as Detection[];
         return arr
             .map(d => ({
                 t: d.jd !== undefined ? jd2mjd(Number(d.jd)) : NaN,
@@ -195,15 +216,17 @@ function LightcurveInternal({ data, fitCurves, setExpandedDialogOpen, setHelpDia
                 snr: d.snr_psf !== undefined ? Number(d.snr_psf) : (d.snr !== undefined ? Number(d.snr) : NaN),
                 source: d.source,
                 objectId: d.objectId,
+                origin: stackOrigin(d),
             }))
             .filter(d => Number.isFinite(d.t) && Number.isFinite(d.mag) && d.snr > 3); // filter out invalid and low SNR points
-    }, [candidates, fpHists, surveyMatchDetections, surveyMatchFpHists, includeForcedPhot]);
+    }, [candidates, fpHists, stackPoints, surveyMatchDetections, surveyMatchFpHists, includeForcedPhot]);
 
     const nondetectionsSeries = useMemo(() => {
         // Get non-detections from survey_match matches if included
         const allNondets: Detection[] = [
             ...nondets.map(d => ({ ...d, source: 'main' as const, objectId: data.objectId })),
             ...nondetsFromFpHists.map(d => ({ ...d, source: 'fphist' as const, objectId: data.objectId })),
+            ...stackPoints.filter(d => d.magpsf === undefined),
             ...surveyMatchNondetections.map(d => ({ ...d, source: 'survey_match' as const })),
             ...surveyMatchNondetectionsFromFpHists.map(d => ({ ...d, source: 'survey_match' as const })),
         ];
@@ -215,9 +238,10 @@ function LightcurveInternal({ data, fitCurves, setExpandedDialogOpen, setHelpDia
                 band: d.band ?? 'unknown',
                 source: d.source,
                 objectId: d.objectId,
+                origin: stackOrigin(d),
             }))
             .filter(d => Number.isFinite(d.t) && Number.isFinite(d.mag));
-    }, [nondets, nondetsFromFpHists, surveyMatchNondetections, surveyMatchNondetectionsFromFpHists]);
+    }, [nondets, nondetsFromFpHists, stackPoints, surveyMatchNondetections, surveyMatchNondetectionsFromFpHists]);
 
     const bands = useMemo(() => {
         const set = new Set<string>();
@@ -546,6 +570,17 @@ function LightcurveInternal({ data, fitCurves, setExpandedDialogOpen, setHelpDia
                         />
                         <span className="text-gray-600 dark:text-gray-300">ForcedPhot</span>
                     </label>
+                    {hasStacks && (
+                        <label className="flex items-center gap-2 text-xs cursor-pointer select-none px-2 py-1 rounded hover:bg-gray-100 dark:hover:bg-slate-700">
+                            <input
+                                type="checkbox"
+                                checked={includeStacks}
+                                onChange={(e) => setIncludeStacks(e.target.checked)}
+                                className="w-4 h-4"
+                            />
+                            <span className="text-gray-600 dark:text-gray-300">Stacks</span>
+                        </label>
+                    )}
                     <label className="flex items-center gap-2 text-xs cursor-pointer select-none px-2 py-1 rounded hover:bg-gray-100 dark:hover:bg-slate-700">
                         <input
                             type="checkbox"
@@ -695,7 +730,7 @@ function LightcurveInternal({ data, fitCurves, setExpandedDialogOpen, setHelpDia
                                     const clientY = e.clientY;
                                     const x = rect ? clientX - rect.left : clientX;
                                     const y = rect ? clientY - rect.top : clientY;
-                                    setTooltip({ visible: true, x, y, mag: pt.mag, t: pt.t, band: pt.band, sigma: Number(pt.sigma), nondet: false, snr: pt.snr, objectId: pt.objectId });
+                                    setTooltip({ visible: true, x, y, mag: pt.mag, t: pt.t, band: pt.band, sigma: Number(pt.sigma), nondet: false, snr: pt.snr, objectId: pt.objectId, origin: pt.origin });
                                 }}
                                 onMouseMove={(e: React.MouseEvent<SVGCircleElement>) => {
                                     const rect = containerRef.current?.getBoundingClientRect();
@@ -722,7 +757,7 @@ function LightcurveInternal({ data, fitCurves, setExpandedDialogOpen, setHelpDia
                                     cx={px}
                                     cy={py}
                                     r={size}
-                                    fill={color}
+                                    {...markerStyle(pt.source, color)}
                                     style={{ opacity, transition: 'opacity 200ms ease, r 120ms ease', pointerEvents: 'none' }}
                                 />
                             )}
@@ -760,7 +795,7 @@ function LightcurveInternal({ data, fitCurves, setExpandedDialogOpen, setHelpDia
                                     const clientY = e.clientY;
                                     const x = rect ? clientX - rect.left : clientX;
                                     const y = rect ? clientY - rect.top : clientY;
-                                    setTooltip({ visible: true, x, y, mag: pt.mag, t: pt.t, band: pt.band, nondet: true, sigma: undefined, snr: undefined, objectId: pt.objectId });
+                                    setTooltip({ visible: true, x, y, mag: pt.mag, t: pt.t, band: pt.band, nondet: true, sigma: undefined, snr: undefined, objectId: pt.objectId, origin: pt.origin });
                                 }}
                                 onMouseMove={(e: React.MouseEvent<SVGCircleElement>) => {
                                     const rect = containerRef.current?.getBoundingClientRect();
@@ -775,7 +810,7 @@ function LightcurveInternal({ data, fitCurves, setExpandedDialogOpen, setHelpDia
                             {/* visible polygon */}
                             <polygon
                                 points={path}
-                                fill={color}
+                                {...markerStyle(pt.source, color)}
                                 style={{ opacity, transition: 'opacity 200ms ease', pointerEvents: 'none' }}
                             />
                         </g>
@@ -861,7 +896,7 @@ function LightcurveInternal({ data, fitCurves, setExpandedDialogOpen, setHelpDia
                         {!tooltip.nondet && (
                             <>
                                 <div>Mag: {tooltip.mag?.toFixed(3)} {tooltip.sigma !== undefined && Number.isFinite(tooltip.sigma) && tooltip.sigma > 0 ? `± ${tooltip.sigma?.toFixed(3)}` : ''}</div>
-                                {!tooltip.origin && <div>SNR: {tooltip.snr !== undefined && !isNaN(tooltip.snr) ? tooltip.snr.toFixed(2) : 'N/A'}</div>}
+                                {tooltip.snr !== undefined && <div>SNR: {isNaN(tooltip.snr) ? 'N/A' : tooltip.snr.toFixed(2)}</div>}
                             </>
                         )}
                         <div>Lim mag: {tooltip.mag?.toFixed(3)}</div>
@@ -936,6 +971,10 @@ export default function Lightcurve({ data }: { data: LightcurveData }) {
                                     <div className="flex items-start gap-2">
                                         <span className="font-medium">Squares:</span>
                                         <span>Detections from other surveys (when "Matches" is enabled).</span>
+                                    </div>
+                                    <div className="flex items-start gap-2">
+                                        <span className="font-medium">Hollow circles and triangles:</span>
+                                        <span>Detections and non-detections in stacks of several days of images (when "Stacks" is enabled).</span>
                                     </div>
                                     <div className="flex items-start gap-2">
                                         <span className="font-medium">Triangles:</span>
